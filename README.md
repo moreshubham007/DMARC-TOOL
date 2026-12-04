@@ -5,8 +5,8 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0, 1 and 4 done; Phase 3 done at the service level (its API
-endpoints wait for Phase 2). Phase 2 (authentication and tenancy) is next.
+**Current phase:** Phases 0, 1, 2 and 4 done; Phase 3 done at the service level. Next: the
+Phase 3 domain API endpoints, then Phase 5 (report parsing).
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 
 ## Layout
@@ -69,6 +69,14 @@ uvicorn app.main:app --reload --port 8000
 - Liveness: <http://localhost:8000/api/v1/health>
 - Readiness (checks PostgreSQL + Redis): <http://localhost:8000/api/v1/health/ready>
 - API docs (development only): <http://localhost:8000/docs>
+
+**Trying the auth API locally:** `POST /api/v1/auth/register`, then open the newest file
+in `data/outbox/` (development writes emails there when `SMTP_HOST` is empty). It's a
+standard `.eml` file, so open it in a mail client or decode it. The body is
+quoted-printable, so a raw `token=3D...` means the token starts after `3D`. Then call
+`POST /api/v1/auth/verify-email` with the token and `POST /api/v1/auth/login`.
+State-changing requests need the `X-CSRF-Token` header (value from the login response
+or the `dmarc_csrf` cookie).
 
 ### 4. Frontend
 

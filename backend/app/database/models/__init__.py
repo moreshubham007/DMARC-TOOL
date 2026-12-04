@@ -1,6 +1,7 @@
 """All ORM models. Importing this package registers every table on Base.metadata."""
 
 from app.database.models.audit import AuditLog
+from app.database.models.auth import OrganizationInvitation, UserSession, UserToken
 from app.database.models.base import Base
 from app.database.models.domain import DnsCheck, Domain, ReportingEndpoint
 from app.database.models.ingestion import (
@@ -24,8 +25,11 @@ __all__ = [
     "EmailIngestion",
     "MailboxAccount",
     "Organization",
+    "OrganizationInvitation",
     "OrganizationMember",
     "ProcessingJob",
     "ReportingEndpoint",
     "User",
+    "UserSession",
+    "UserToken",
 ]

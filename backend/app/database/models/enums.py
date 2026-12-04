@@ -131,3 +131,8 @@ class AuthResultValue(StrEnum):
 class SpfScope(StrEnum):
     MFROM = "mfrom"
     HELO = "helo"
+
+
+class UserTokenPurpose(StrEnum):
+    EMAIL_VERIFICATION = "email_verification"
+    PASSWORD_RESET = "password_reset"  # noqa: S105  # token purpose, not a password

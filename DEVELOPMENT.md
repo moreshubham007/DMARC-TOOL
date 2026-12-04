@@ -14,7 +14,7 @@ Record of what has been built, per phase, and the decisions made along the way.
 | ----- | ------------------------------------ | ----------- | ---------- |
 | 0     | Repository and local environment     | Done        | 2026-12-04 |
 | 1     | Database foundation                  | Done        | 2026-12-04 |
-| 2     | Authentication and SaaS tenancy      | Next        |            |
+| 2     | Authentication and SaaS tenancy      | Done (backend) | 2026-12-04 |
 | 3     | Domain onboarding and DNS            | Services done; API waits for Phase 2 | 2026-12-04 |
 | 4     | Central mailbox and ingestion        | Done (simulated mailbox) | 2026-12-04 |
 | 5     | Parser and normalized report storage | Not started |            |
@@ -518,3 +518,151 @@ against a real IMAP provider.**
 - [ ] **Encrypting the mailbox password at rest** relies on the deployment's secret
   mechanism. The database never holds it. Revisit if credentials ever have to be stored
   in the database (customer mailboxes are out of scope for v1).
+
+---
+
+## Phase 2: Authentication and SaaS tenancy
+
+**Status:** Done (2026-12-04), backend only. The login and registration screens are
+Phase 7.
+
+### Endpoints (all under `/api/v1`)
+
+| Method and path                                   | Who                         | Notes |
+| ------------------------------------------------- | --------------------------- | ----- |
+| `POST /auth/register`                             | anyone                      | Creates the user and their organization (as owner). Always `202` with the same message. |
+| `POST /auth/verify-email`                         | anyone with the link        | Single-use, expires after 48 h. |
+| `POST /auth/resend-verification`                  | signed in                   | Earlier links stop working. |
+| `POST /auth/login`                                | anyone                      | Sets the session and CSRF cookies; returns the user, their organizations and the CSRF token. |
+| `POST /auth/logout`                               | signed in                   | Revokes the session. |
+| `POST /auth/forgot-password`                      | anyone                      | Always `202`; emails only existing accounts. |
+| `POST /auth/reset-password`                       | anyone with the link        | Single-use, 60 min. Signs the user out everywhere. |
+| `GET /auth/me`                                    | signed in                   | Also works before email verification. |
+| `GET /organizations`                              | verified                    | The user's own organizations only. |
+| `POST /organizations/current` `{slug}`            | verified member             | Switch organization (not in plan §9; needed for multi-org users). |
+| `GET /organizations/current`                      | any role                    | |
+| `PATCH /organizations/current`                    | owner                       | Rename. |
+| `GET /organizations/current/members`              | any role                    | |
+| `POST /organizations/current/invitations`         | owner, admin                | Admins can't invite owners. |
+| `PATCH /organizations/current/members/{id}`       | owner, admin                | Admins can't change owners or grant the owner role. |
+| `DELETE /organizations/current/members/{id}`      | owner/admin, or yourself    | Any member may leave. |
+| `POST /invitations/accept`                        | verified, matching email    | Not in plan §9; needed to complete invitations. |
+
+### Roles ([services/permissions.py](backend/app/services/permissions.py))
+
+| Permission                     | viewer | analyst | admin | owner |
+| ------------------------------ | :----: | :-----: | :---: | :---: |
+| View organization, members, domains, reports | ✓ | ✓ | ✓ | ✓ |
+| Run a DNS check                |        | ✓       | ✓     | ✓     |
+| Manage domains                 |        |         | ✓     | ✓     |
+| Manage members (non-owners)    |        |         | ✓     | ✓     |
+| Manage owners, rename organization |    |         |       | ✓     |
+
+- Permissions are checked by route dependencies ([api/deps.py](backend/app/api/deps.py))
+  **and** again inside the services.
+- An organization always keeps at least one owner. Demoting or removing the last owner
+  returns `409`, and the check runs under row locks so two concurrent requests can't
+  both succeed.
+
+### How it works
+
+- **Passwords:**
+  - Argon2id (`argon2-cffi`, RFC 9106 low-memory profile). Hashes are upgraded on login
+    if the parameters change.
+  - 12 to 128 characters, and not the user's email address.
+  - Logging in with an unknown email still checks a dummy hash, so response time doesn't
+    reveal whether an account exists.
+- **Sessions** ([models/auth.py](backend/app/database/models/auth.py)):
+  - A random 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie, `Secure` outside
+    development. Only its SHA-256 is stored.
+  - Sessions end after 72 h of inactivity or 14 days in total, both configurable.
+  - Revoked on logout; a password reset revokes all of them.
+- **CSRF:**
+  - Every state-changing request with a session must send `X-CSRF-Token`.
+  - Its value is `HMAC(APP_SECRET_KEY, session hash)`, delivered in the login response
+    and in the readable `dmarc_csrf` cookie, and compared in constant time.
+- **Email verification:**
+  - Unverified users can sign in and call `/auth/me` and `/auth/resend-verification`,
+    nothing else.
+  - Every organization endpoint requires a verified email.
+- **Organization context:**
+  - The selected organization is stored on the session and re-checked against live
+    membership on **every** request.
+  - Removed members lose access immediately, and suspended organizations are refused.
+  - Organizations appear in API responses by `slug` only; internal IDs are never exposed.
+- **Account enumeration:**
+  - `register` and `forgot-password` return identical responses whether or not the
+    account exists.
+  - Registering an existing address sends that address an "account already exists"
+    notice instead of creating anything.
+- **Rate limits** ([core/rate_limit.py](backend/app/core/rate_limit.py)):
+  - Redis fixed windows; keys are hashed, so no emails or IPs are stored in clear.
+  - Login: 10 per email and 30 per IP per 15 min. Register: 10 per IP per hour.
+    Forgot-password: 5 per email and 10 per IP per hour. Also verify, reset, resend and
+    invite.
+  - If Redis is down, requests are let through (see decisions).
+- **Email** ([services/email.py](backend/app/services/email.py)):
+  - SMTP with STARTTLS. In development without SMTP, emails go to
+    `data/outbox/*.eml` (gitignored) and are never logged, because they contain tokens.
+  - Emails are sent after the database commit, as a background task; a send failure is
+    logged by type only.
+- **Audit** events: `user.registered`, `user.email_verified`, `user.login`,
+  `user.password_reset`, `organization.created`, `organization.updated`,
+  `member.invited`, `member.joined`, `member.role_changed`, `member.removed`,
+  `member.left`.
+
+### Database
+
+Migration `133b0f1f21f8` adds three tables:
+- `user_sessions`;
+- `user_tokens` (purpose: `email_verification` or `password_reset`);
+- `organization_invitations`, with at most one open invitation per email per
+  organization (partial unique index).
+
+All tokens are stored as SHA-256 hashes with a format CHECK. Sessions and tokens are
+deleted along with their user; invitations block deleting their organization.
+
+### Decisions and deviations from the plan
+
+1. **No `POST /auth/refresh`.** Plan §9 lists it as "if token-based". Sessions are
+   server-side cookies with a sliding inactivity timeout, so there is nothing to refresh.
+2. **Two endpoints added to plan §9:** `POST /organizations/current` (switch
+   organization) and `POST /invitations/accept`. Without them, multi-organization users
+   and invitations can't work.
+3. **Unverified users can sign in but see no organization data.** This lets them resend
+   the verification email, and avoids a separate "pending" login state.
+4. **A password reset also marks the email as verified,** because using a link sent to
+   the address proves the user controls it.
+5. **The rate limiter fails open.** If Redis is down, auth requests are allowed (with a
+   warning in the log) instead of locking every user out. The Argon2 hashing cost still
+   slows brute-force attempts. Revisit in Phase 8 if stricter behaviour is wanted.
+6. **Client IP** is `request.client.host`. Behind Nginx (Phase 8), uvicorn must run with
+   `--proxy-headers` and a trusted `--forwarded-allow-ips`, or every user shares the
+   proxy's IP for rate limiting.
+7. **Email addresses are lowercased in full,** including the part before the `@`.
+   That's standard for SaaS logins, and matches the Phase 1 CHECK constraint.
+
+### Verification (2026-12-04)
+
+| Check | Result |
+| ----- | ------ |
+| [test_auth_api.py](backend/tests/test_auth_api.py) (16 tests, real HTTP and PostgreSQL) | Register/verify/login flow, Argon2id hash, cookie flags, unverified users blocked from organization data, identical response for an existing email, invalid input, generic login errors, forged session, CSRF required, password reset (single-use, revokes sessions, old password rejected), expired links, resend invalidates the old link, idle and absolute expiry, rate limiting, **no passwords or tokens in logs or audit data** |
+| [test_organizations_api.py](backend/tests/test_organizations_api.py) (12 tests) | Users see only their own organizations, can't switch into another tenant's organization, **cross-tenant member update and delete return 404**, no internal IDs in responses, suspended organization refused, invitation bound to the invited email and verified users, invitations single-use and replaced on resend, admins can't manage owners or settings, viewers are read-only but can leave, last-owner protection, removed member loses access immediately |
+| Mutation check | Disabling the CSRF check, or removing the tenant filter on member lookups, makes the matching test fail |
+| Live smoke test (dev API, dev database, real Redis, outbox email) | register → verify → login → members → logout with and without CSRF → rate limit `429` after 10 attempts: all as expected |
+| Full suite | **171 passed**; ruff and strict mypy (62 files) clean; `alembic check` clean |
+
+### Known issues and follow-ups
+
+- [ ] **Phase 3 API endpoints are now unblocked.** Wire them to `domain_service` using
+  `require(Permission.DOMAINS_MANAGE)`, `DOMAINS_VIEW` and `DNS_CHECK_RUN`.
+- [ ] **No way to list or revoke pending invitations.** Re-sending replaces the open one.
+  Add list/revoke endpoints with the members UI (Phase 7).
+- [ ] **No "change password while signed in" or "sign out other sessions".** Not
+  required by the plan; consider for Phase 7.
+- [ ] **No "create another organization" endpoint.** Users get one organization when
+  they register, and more only by invitation. Not in plan §9.
+- [ ] **Row-Level Security** (plan §4.3, defense in depth) is still not enabled. The
+  organization context exists now, so it could be set per transaction in Phase 8.
+- [ ] **The smoke test left a `smoke@example.com` account** ("Smoke Test Org") in the
+  local dev database. Remove it with `docker compose down -v` if you want a clean start.

@@ -7,8 +7,8 @@
 > **Audience:** Developers and AI coding agents working in this
 > repository.
 >
-> **Project status:** Phases 0, 1 and 4 complete; Phase 3 service layer complete
-> (2026-12-04). Phase 2 is next. See
+> **Project status:** Phases 0, 1, 2 and 4 complete; Phase 3 service layer complete
+> (2026-12-04). Next: Phase 3 API endpoints, then Phase 5. See
 > `DEVELOPMENT.md` for the implementation log.
 >
 > **Working rule:** Treat this document as the source of truth. Read it
@@ -856,26 +856,29 @@ Acceptance criteria:
 
 ### Phase 2 --- Authentication and SaaS tenancy
 
+**Status:** Complete (2026-12-04), backend only (screens are Phase 7). See
+`DEVELOPMENT.md` → Phase 2.
+
 Tasks:
 
--   [ ] Registration.
--   [ ] Email verification.
--   [ ] Argon2id password hashing.
--   [ ] Secure login/logout/session handling.
--   [ ] Password reset flow.
--   [ ] Organization creation.
--   [ ] Organization membership and roles.
--   [ ] Current organization selection.
--   [ ] Backend authorization dependencies.
--   [ ] Tenant isolation tests.
+-   [x] Registration.
+-   [x] Email verification.
+-   [x] Argon2id password hashing.
+-   [x] Secure login/logout/session handling.
+-   [x] Password reset flow.
+-   [x] Organization creation.
+-   [x] Organization membership and roles.
+-   [x] Current organization selection.
+-   [x] Backend authorization dependencies.
+-   [x] Tenant isolation tests.
 
 Acceptance criteria:
 
--   [ ] A user can register and create an organization.
--   [ ] A user can access only organizations they belong to.
--   [ ] Role permissions are enforced by the backend.
--   [ ] Cross-tenant read/update/delete attempts fail.
--   [ ] Passwords and session secrets are never logged.
+-   [x] A user can register and create an organization.
+-   [x] A user can access only organizations they belong to.
+-   [x] Role permissions are enforced by the backend.
+-   [x] Cross-tenant read/update/delete attempts fail.
+-   [x] Passwords and session secrets are never logged.
 
 ### Phase 3 --- Domain onboarding and DNS
 

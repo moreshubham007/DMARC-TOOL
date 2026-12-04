@@ -59,9 +59,36 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000"]
 
+    # --- Authentication and sessions (Phase 2) ---
+    frontend_base_url: str = "http://localhost:3000"  # used to build links in emails
+    session_cookie_name: str = "dmarc_session"
+    csrf_cookie_name: str = "dmarc_csrf"
+    # None = Secure cookies everywhere except APP_ENV=development
+    session_cookie_secure: bool | None = None
+    session_idle_timeout_hours: int = Field(default=72, ge=1)
+    session_max_age_days: int = Field(default=14, ge=1)
+    email_verification_ttl_hours: int = Field(default=48, ge=1)
+    password_reset_ttl_minutes: int = Field(default=60, ge=5)
+    invitation_ttl_days: int = Field(default=7, ge=1)
+
+    # --- Outgoing email (Phase 2) ---
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    smtp_from_address: str = "no-reply@example-saas.com"
+    # Development only, when SMTP_HOST is empty: emails are written here as .eml files.
+    email_outbox_dir: Path = _REPO_ROOT / "data" / "outbox"
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def cookies_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.app_env != "development"
 
     @property
     def max_email_bytes(self) -> int:

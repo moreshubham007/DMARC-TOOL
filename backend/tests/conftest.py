@@ -6,17 +6,21 @@ development database is never touched. Tests are skipped if PostgreSQL is
 not reachable (start it with `docker compose up -d`).
 """
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import URL, Connection, Engine, create_engine, make_url, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+from app.core.rate_limit import InMemoryRateLimiter
+from app.services.email import OutgoingEmail
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -105,3 +109,81 @@ def db(migrated_engine: Engine) -> Iterator[Session]:
         session.close()
         outer.rollback()
         conn.close()
+
+
+# --------------------------------------------------------------------------- API harness
+
+
+class CapturingSender:
+    def __init__(self) -> None:
+        self.sent: list[OutgoingEmail] = []
+
+    def send(self, email: OutgoingEmail) -> None:
+        self.sent.append(email)
+
+    def to(self, address: str) -> list[OutgoingEmail]:
+        return [m for m in self.sent if m.to == address]
+
+    def token_for(self, address: str) -> str:
+        """Token from the most recent email with a link sent to `address`."""
+        for message in reversed(self.to(address)):
+            match = re.search(r"token=([A-Za-z0-9_-]+)", message.body)
+            if match:
+                return match.group(1)
+        raise AssertionError(f"no email with a token sent to {address}")
+
+
+PASSWORD = "correct horse battery staple"
+
+
+class ApiHarness:
+    def __init__(self, sessions: sessionmaker[Session]) -> None:
+        from app.main import app
+
+        self.app = app
+        self.sessions = sessions
+        self.mailer = CapturingSender()
+        self.limiter = InMemoryRateLimiter()
+
+    def client(self) -> TestClient:
+        return TestClient(self.app)
+
+    def signup(self, email: str, organization: str = "Acme", *, verify: bool = True) -> TestClient:
+        """Register, (optionally) verify and log in. Returns a client with CSRF header set."""
+        client = self.client()
+        body = {"email": email, "password": PASSWORD, "organization_name": organization}
+        assert client.post("/api/v1/auth/register", json=body).status_code == 202
+        if verify:
+            token = self.mailer.token_for(email)
+            assert (
+                client.post("/api/v1/auth/verify-email", json={"token": token}).status_code == 200
+            )
+        return self.login(client, email)
+
+    def login(self, client: TestClient, email: str, password: str = PASSWORD) -> TestClient:
+        resp = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+        assert resp.status_code == 200, resp.text
+        client.headers["X-CSRF-Token"] = resp.json()["csrf_token"]
+        return client
+
+
+@pytest.fixture
+def api(session_factory: sessionmaker[Session]) -> Iterator[ApiHarness]:
+    from app.core.rate_limit import get_rate_limiter
+    from app.database.session import get_db
+    from app.services.email import get_email_sender
+
+    harness = ApiHarness(session_factory)
+
+    def _db() -> Iterator[Session]:
+        session = session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    harness.app.dependency_overrides[get_db] = _db
+    harness.app.dependency_overrides[get_email_sender] = lambda: harness.mailer
+    harness.app.dependency_overrides[get_rate_limiter] = lambda: harness.limiter
+    yield harness
+    harness.app.dependency_overrides.clear()

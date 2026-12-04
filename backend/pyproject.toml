@@ -19,6 +19,8 @@ dependencies = [
     "dnspython>=2.6",
     "idna>=3.7",
     "celery[redis]>=5.4",
+    "argon2-cffi>=23.1",
+    "email-validator>=2.1",
 ]
 
 [project.optional-dependencies]

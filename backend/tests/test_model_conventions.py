@@ -10,7 +10,14 @@ from app.database.models import Base
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 
 # Tables that are not owned by a single tenant.
-GLOBAL_TABLES = {"organizations", "users", "mailbox_accounts"}
+# Account-level tables (sessions/tokens) belong to a user, not a tenant.
+GLOBAL_TABLES = {
+    "organizations",
+    "users",
+    "mailbox_accounts",
+    "user_sessions",
+    "user_tokens",
+}
 # Tenant is unknown/optional for some rows (unmatched mail, account-level audit events).
 NULLABLE_TENANT_TABLES = {"email_ingestion", "audit_logs"}
 # Tables whose rows belong to a tenant and can be referenced by other tenant rows.
