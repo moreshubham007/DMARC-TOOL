@@ -201,6 +201,8 @@ def rotate_reporting_endpoint(
     """
     settings = settings or get_settings()
     domain = get_domain(db, organization_id, domain_id)
+    if domain.status == DomainStatus.DISABLED:
+        raise ConflictError("This domain is disabled.")
     current = get_active_endpoint(db, organization_id, domain_id)
 
     current.status = EndpointStatus.REVOKED
@@ -221,6 +223,32 @@ def rotate_reporting_endpoint(
     )
     db.flush()
     return DomainCreated(domain, endpoint, reporting_address(endpoint, settings))
+
+
+def disable_domain(
+    db: Session,
+    *,
+    organization_id: uuid.UUID,
+    domain_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None = None,
+) -> Domain:
+    """Stop accepting reports for a domain. History is kept (plan §5.3: no cascading
+    deletion without an explicit retention workflow). The collector already refuses
+    mail for disabled domains."""
+    domain = get_domain(db, organization_id, domain_id)
+    if domain.status != DomainStatus.DISABLED:
+        domain.status = DomainStatus.DISABLED
+        record_audit(
+            db,
+            action="domain.disabled",
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            target_type="domain",
+            target_id=domain.id,
+            details={"domain_name": domain.domain_name},
+        )
+        db.flush()
+    return domain
 
 
 def run_dns_check(

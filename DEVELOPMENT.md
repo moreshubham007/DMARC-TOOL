@@ -15,9 +15,9 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 0     | Repository and local environment     | Done        | 2026-12-04 |
 | 1     | Database foundation                  | Done        | 2026-12-04 |
 | 2     | Authentication and SaaS tenancy      | Done (backend) | 2026-12-04 |
-| 3     | Domain onboarding and DNS            | Services done; API waits for Phase 2 | 2026-12-04 |
+| 3     | Domain onboarding and DNS            | Done (backend) | 2026-12-04 |
 | 4     | Central mailbox and ingestion        | Done (simulated mailbox) | 2026-12-04 |
-| 5     | Parser and normalized report storage | Not started |            |
+| 5     | Parser and normalized report storage | Next        |            |
 | 6     | Analytics APIs                       | Not started |            |
 | 7     | Frontend dashboard                   | Not started |            |
 | 8     | Production hardening                 | Not started |            |
@@ -261,8 +261,8 @@ by accident.
 
 ## Phase 3: Domain onboarding and DNS
 
-**Status:** Service layer done (2026-12-04). The HTTP endpoints in plan §9 ("Domains and
-DNS") wait for Phase 2.
+**Status:** Done (2026-12-04). The service layer was built first. The HTTP endpoints were
+added after Phase 2 (see *API endpoints* below).
 
 ### Why the API endpoints are not built yet
 
@@ -374,16 +374,62 @@ placeholder security controls. So this phase delivers the complete, tenant-scope
 
 ### Known issues and follow-ups
 
-- [ ] **API endpoints:** add them in or right after Phase 2. They're thin wrappers over
-  the service functions above.
+- [x] **API endpoints:** done after Phase 2 (see *API endpoints* below).
 - [ ] **Confirm decisions 1 and 2**, and update plan §6.1 and §6.3 to match.
 - [ ] **Operations:** publish the wildcard authorization record for the real
   `REPORTING_DOMAIN`.
 - [ ] **Domains without their own `_dmarc` record** fall back to their organizational
   domain's policy (RFC 7489 §6.6.3). We show them as "missing". Showing the inherited
   policy needs a Public Suffix List lookup. Not in v1 scope.
-- [ ] **Domain deletion/disable (`DELETE /domains/{id}`)** waits for the retention
-  workflow.
+- [ ] **Permanent domain deletion** (purging report data) waits for the retention
+  workflow. `DELETE` only disables, and there is no re-enable endpoint yet.
+
+### API endpoints (added after Phase 2)
+
+All are under `/api/v1/domains` ([api/v1/domains.py](backend/app/api/v1/domains.py)).
+Each resolves the domain through the caller's current organization, so another tenant's
+domain returns `404`, exactly like a missing one, and no DNS query is made for it.
+
+| Method and path                              | Permission (roles)                  | Behaviour |
+| -------------------------------------------- | ----------------------------------- | --------- |
+| `POST /domains` `{domain}`                   | `domains:manage` (owner, admin)     | Adds the domain, commits, then runs the first DNS check in the request. Returns `201` with the domain and its setup instructions. A DNS timeout doesn't fail the request. |
+| `GET /domains`                               | `domains:view` (all roles)          | Domains of the current organization. |
+| `GET /domains/{id}`                          | `domains:view`                      | |
+| `DELETE /domains/{id}`                       | `domains:manage`                    | **Disables** the domain (`204`). History is kept, the collector refuses its mail, and rotation is blocked (`409`). |
+| `POST /domains/{id}/dns-check`               | `dns:check` (owner, admin, analyst) | Runs both checks in the request; returns the updated setup. Max 10 per domain per 15 min. |
+| `GET /domains/{id}/dns-checks?limit=`        | `domains:view`                      | Check history, newest first (max 200). |
+| `GET /domains/{id}/reporting-setup`          | `domains:view`                      | Address, the `_dmarc` record to publish (`value` is null when no safe suggestion exists), the authorization record (published by the platform), `dns_record_detected`, `verified`, `reports_received`. |
+| `POST /domains/{id}/reporting-endpoint/rotate` | `domains:manage`                  | New address. The old one stops resolving and the domain returns to `pending`. |
+
+**Decisions:**
+- **DNS checks run inside the request**, not through Celery, so onboarding and the
+  "check now" button get an immediate answer. At most two TXT lookups with a 5 s timeout
+  each; the scheduled Celery recheck still runs every 6 h. The resolver is a FastAPI
+  dependency (`get_resolver`), so tests replace it with a fake.
+- **`DELETE` disables instead of deleting** (plan §5.3: no cascading deletion without a
+  retention workflow).
+- **Domain IDs (UUIDs) appear in URLs and responses.** These are resource IDs.
+  Organization IDs and token hashes are never exposed.
+
+**Verification:**
+- [test_domains_api.py](backend/tests/test_domains_api.py), 10 tests:
+  - onboarding with DNS discovery;
+  - the suggestion keeps the existing policy and `rua`;
+  - verification via `dns-check`;
+  - a timeout still creates the domain;
+  - rotation;
+  - disable;
+  - invalid input and duplicates;
+  - role permissions per endpoint;
+  - **another tenant gets `404` on all six domain routes, with no DNS lookups**;
+  - rate limit;
+  - unverified users blocked.
+- **Mutation check:** removing the tenant filter from `get_domain` makes the
+  cross-tenant test fail.
+- **Live:** adding `Example.COM` through the running API used real DNS. It was
+  normalized to `example.com`, read as valid with `p=reject`/`sp=reject`, and the
+  suggestion kept `p=reject`. Authorization is `missing` for the placeholder reporting
+  domain, as expected.
 
 ---
 
@@ -654,8 +700,7 @@ deleted along with their user; invitations block deleting their organization.
 
 ### Known issues and follow-ups
 
-- [ ] **Phase 3 API endpoints are now unblocked.** Wire them to `domain_service` using
-  `require(Permission.DOMAINS_MANAGE)`, `DOMAINS_VIEW` and `DNS_CHECK_RUN`.
+- [x] **Phase 3 API endpoints:** done (see Phase 3, *API endpoints*).
 - [ ] **No way to list or revoke pending invitations.** Re-sending replaces the open one.
   Add list/revoke endpoints with the members UI (Phase 7).
 - [ ] **No "change password while signed in" or "sign out other sessions".** Not

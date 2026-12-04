@@ -6,6 +6,7 @@ development database is never touched. Tests are skipped if PostgreSQL is
 not reachable (start it with `docker compose up -d`).
 """
 
+import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import get_settings
 from app.core.rate_limit import InMemoryRateLimiter
 from app.services.email import OutgoingEmail
+from tests.helpers import FakeResolver
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -46,7 +48,10 @@ def database_url() -> Iterator[URL]:
             conn.execute(text(f"CREATE DATABASE {quoted}"))
     except OperationalError:
         admin.dispose()
-        pytest.skip("PostgreSQL is not reachable; run `docker compose up -d`")
+        message = "PostgreSQL is not reachable; run `docker compose up -d`"
+        if os.environ.get("REQUIRE_DATABASE") == "1":  # CI / verification runs
+            pytest.fail(message)
+        pytest.skip(message)
 
     yield test_url
 
@@ -144,6 +149,7 @@ class ApiHarness:
         self.sessions = sessions
         self.mailer = CapturingSender()
         self.limiter = InMemoryRateLimiter()
+        self.resolver = FakeResolver()
 
     def client(self) -> TestClient:
         return TestClient(self.app)
@@ -169,6 +175,7 @@ class ApiHarness:
 
 @pytest.fixture
 def api(session_factory: sessionmaker[Session]) -> Iterator[ApiHarness]:
+    from app.api.v1.domains import get_resolver
     from app.core.rate_limit import get_rate_limiter
     from app.database.session import get_db
     from app.services.email import get_email_sender
@@ -185,5 +192,6 @@ def api(session_factory: sessionmaker[Session]) -> Iterator[ApiHarness]:
     harness.app.dependency_overrides[get_db] = _db
     harness.app.dependency_overrides[get_email_sender] = lambda: harness.mailer
     harness.app.dependency_overrides[get_rate_limiter] = lambda: harness.limiter
+    harness.app.dependency_overrides[get_resolver] = lambda: harness.resolver
     yield harness
     harness.app.dependency_overrides.clear()

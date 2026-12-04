@@ -7,8 +7,8 @@
 > **Audience:** Developers and AI coding agents working in this
 > repository.
 >
-> **Project status:** Phases 0, 1, 2 and 4 complete; Phase 3 service layer complete
-> (2026-12-04). Next: Phase 3 API endpoints, then Phase 5. See
+> **Project status:** Phases 0-4 complete (2026-12-04); Phase 5 (report parsing)
+> is next. See
 > `DEVELOPMENT.md` for the implementation log.
 >
 > **Working rule:** Treat this document as the source of truth. Read it
@@ -882,9 +882,8 @@ Acceptance criteria:
 
 ### Phase 3 --- Domain onboarding and DNS
 
-**Status:** Service layer complete (2026-12-04). HTTP endpoints (§9
-"Domains and DNS") are deferred until Phase 2 provides authentication and
-the current-organization context. See `DEVELOPMENT.md` → Phase 3.
+**Status:** Complete (2026-12-04): services and the §9 "Domains and DNS"
+endpoints. See `DEVELOPMENT.md` → Phase 3.
 
 Tasks:
 

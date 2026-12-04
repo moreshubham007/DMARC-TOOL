@@ -5,8 +5,7 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0, 1, 2 and 4 done; Phase 3 done at the service level. Next: the
-Phase 3 domain API endpoints, then Phase 5 (report parsing).
+**Current phase:** Phases 0-4 done (backend); Phase 5 (report parsing) is next.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 
 ## Layout
@@ -145,7 +144,12 @@ mypy app               # type check
 
 Database tests create a temporary `dmarc_test` database on the same server and drop it
 afterwards. Your development database is never touched. If PostgreSQL isn't running,
-those tests are skipped.
+those tests are skipped. Set `REQUIRE_DATABASE=1` (e.g. in CI) to make that a failure,
+so a run can't look green just because the database was down:
+
+```bash
+REQUIRE_DATABASE=1 pytest
+```
 
 Frontend (from `frontend/`):
 
