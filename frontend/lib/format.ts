@@ -49,8 +49,10 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** "member.invited" / "duplicate_message" -> "Member invited". Audit actions use dots
+ * as a namespace separator (resource.action); other codes use underscores only. */
 export function humanize(code: string | null | undefined): string {
   if (!code) return "–";
-  const text = code.replace(/_/g, " ");
+  const text = code.replace(/[._]/g, " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -6,6 +6,7 @@ import { render } from "@testing-library/react";
 import { vi } from "vitest";
 
 import { AuthProvider } from "@/components/auth-provider";
+import { Toaster } from "@/components/ui/sonner";
 import type { Me, Role } from "@/lib/types";
 
 import { navigation } from "./navigation";
@@ -59,7 +60,13 @@ export function me(role: Role = "owner", overrides: Partial<Me["user"]> = {}): M
 }
 
 export function renderWithAuth(ui: React.ReactElement) {
-  return render(<AuthProvider>{ui}</AuthProvider>);
+  // <Toaster/> so tests can assert on toast.error/success messages, same as production.
+  return render(
+    <AuthProvider>
+      {ui}
+      <Toaster />
+    </AuthProvider>,
+  );
 }
 
 export function resetNavigation(path = "/dashboard", search = "", params: Record<string, string> = {}) {

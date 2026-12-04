@@ -5,7 +5,9 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next.
+**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. An owner-only
+"Danger zone" settings page (audit log, ownership transfer) was added outside the phase
+sequence — see [DEVELOPMENT.md](DEVELOPMENT.md) → *Additional: Owner danger zone*.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 
 ## Layout

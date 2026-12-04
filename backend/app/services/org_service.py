@@ -6,6 +6,8 @@ Rules enforced here (in addition to route-level permission checks):
 - An organization always keeps at least one owner (checked under row locks).
 - Invitations are bound to an email address and accepted only by a verified user
   with that address.
+- The owner-only "danger zone" (audit log, ownership transfer) never crosses the
+  tenant boundary: every query below is still scoped to ctx.organization.id.
 """
 
 import re
@@ -13,13 +15,15 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core import security
 from app.core.config import Settings, get_settings
 from app.database.models import (
+    AuditLog,
     Organization,
     OrganizationInvitation,
     OrganizationMember,
@@ -372,3 +376,92 @@ def accept_invitation(db: Session, user: User, token: str) -> Organization:
     )
     db.flush()
     return organization
+
+
+# --------------------------------------------------------------------------- owner danger zone
+
+AUDIT_LOG_MAX_PAGE_SIZE = 100
+
+
+def _audit_page_args(page: int, page_size: int) -> tuple[int, int]:
+    if page < 1 or not 1 <= page_size <= AUDIT_LOG_MAX_PAGE_SIZE:
+        raise ValidationError(f"page must be >= 1 and page_size 1-{AUDIT_LOG_MAX_PAGE_SIZE}.")
+    return page_size, (page - 1) * page_size
+
+
+@dataclass(frozen=True)
+class AuditLogEntry:
+    id: uuid.UUID
+    action: str
+    actor_email: str | None
+    target_type: str | None
+    target_id: uuid.UUID | None
+    details: dict[str, Any] | None
+    created_at: datetime
+
+
+def list_audit_log(
+    db: Session, ctx: OrgContext, *, page: int, page_size: int
+) -> tuple[list[AuditLogEntry], int]:
+    """Owner-only: every recorded security-relevant action for this organization."""
+    ctx.require(Permission.AUDIT_LOG_VIEW)
+    limit, offset = _audit_page_args(page, page_size)
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(AuditLog.organization_id == ctx.organization.id)
+        )
+        or 0
+    )
+    rows = db.execute(
+        select(AuditLog, User.email)
+        .outerjoin(User, User.id == AuditLog.actor_user_id)
+        .where(AuditLog.organization_id == ctx.organization.id)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    entries = [
+        AuditLogEntry(
+            id=log.id,
+            action=log.action,
+            actor_email=email,
+            target_type=log.target_type,
+            target_id=log.target_id,
+            details=log.details,
+            created_at=log.created_at,
+        )
+        for log, email in rows
+    ]
+    return entries, total
+
+
+def transfer_ownership(db: Session, ctx: OrgContext, member_id: uuid.UUID) -> OrganizationMember:
+    """Owner-only convenience: promote another member to owner and step down to admin,
+    atomically. Equivalent to two change_member_role calls, but never passes through a
+    state with zero owners and is one audit entry instead of two."""
+    ctx.require(Permission.OWNERSHIP_TRANSFER)
+    if member_id == ctx.membership.id:
+        raise ValidationError("You are already the owner.")
+    member = _get_member(db, ctx, member_id)
+    if member.role == MemberRole.OWNER:
+        raise ConflictError("This member is already an owner.")
+
+    previous_owner_user_id = ctx.user.id
+    member.role = MemberRole.OWNER
+    ctx.membership.role = MemberRole.ADMIN
+    record_audit(
+        db,
+        action="organization.ownership_transferred",
+        organization_id=ctx.organization.id,
+        actor_user_id=ctx.user.id,
+        target_type="user",
+        target_id=member.user_id,
+        details={
+            "previous_owner_user_id": str(previous_owner_user_id),
+            "new_owner_user_id": str(member.user_id),
+        },
+    )
+    db.flush()
+    return member

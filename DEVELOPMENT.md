@@ -21,6 +21,7 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 6     | Analytics APIs                       | Done        | 2026-12-04 |
 | 7     | Frontend dashboard                   | Done        | 2026-12-04 |
 | 8     | Production hardening                 | Next        |            |
+| —     | Owner danger zone (additional, not a plan phase) | Done | 2026-12-04 |
 
 ---
 
@@ -1048,3 +1049,73 @@ parser into the **dev** database for `smoke@example.com` / `example.com`.
 - [ ] **Mobile:** wide tables scroll horizontally inside their card instead of
   collapsing. That's usable, but a card layout for phones would read better.
 - [ ] **Upgrade Node to ≥ 22.13** on developer machines and in CI images (decision 5).
+
+---
+
+## Additional: Owner danger zone
+
+**Status:** Done (2026-12-04). This is not one of the plan's 8 phases — the product
+owner asked for it directly, mid-sequence, as "an admin panel for the owner." Scoped
+deliberately to stay inside the existing tenant-isolation model (see decision below):
+owner-only settings *within their own organization*, not a new cross-tenant role.
+
+### What was built
+
+| Area | Files |
+| ---- | ----- |
+| Permissions | [services/permissions.py](backend/app/services/permissions.py): `Permission.AUDIT_LOG_VIEW`, `Permission.OWNERSHIP_TRANSFER`. Both granted only to `MemberRole.OWNER` (its permission set is `frozenset(Permission)` — every permission — so a new owner-only permission needs no change there; it's simply never added to the viewer/analyst/admin sets). |
+| Service | [services/org_service.py](backend/app/services/org_service.py): `list_audit_log` (paginated, tenant-scoped read of the existing `AuditLog` table), `transfer_ownership` (promotes a target member to owner and demotes the caller to admin in one transaction and one audit entry). |
+| API | [api/v1/organizations.py](backend/app/api/v1/organizations.py): `GET /organizations/current/audit-log`, `POST /organizations/current/transfer-ownership`. |
+| Schemas | [schemas/organizations.py](backend/app/schemas/organizations.py): `AuditLogEntryOut`, `TransferOwnershipRequest`. Reuses the existing generic `Page[T]` from `schemas/analytics.py` rather than a second pagination type. |
+| Frontend | [app/(app)/settings/danger-zone/page.tsx](frontend/app/\(app\)/settings/danger-zone/page.tsx): audit log table (paginated) and a transfer-ownership control with a confirm dialog. Nav item in [components/app-shell.tsx](frontend/components/app-shell.tsx), hidden unless `currentOrg.role === "owner"` (cosmetic only — the backend enforces it regardless). |
+
+No migration: both features read/write existing tables (`audit_logs`, `organization_members`).
+
+### Decisions
+
+1. **Scope: owner-only settings in one organization, not a platform super-admin.**
+   Asked the product owner directly, since "admin panel for owner" could reasonably
+   mean either. A cross-tenant panel would need a new identity outside every
+   organization — the opposite of the tenant-isolation boundary enforced everywhere
+   else in this codebase (plan §4.3) — so it was called out explicitly rather than
+   assumed. Confirmed: in-organization only.
+2. **What "danger zone" means here:** the audit log (visibility into what happened) and
+   ownership transfer (the one action that changes who holds the top role). Deleting or
+   suspending the organization was deliberately left out — plan §5.3 already forbids
+   destructive actions without an explicit retention workflow (Phase 8), and that
+   applies here too.
+3. **`transfer_ownership` is one new function, not two `change_member_role` calls.**
+   Doing it as promote-then-demote from the API layer would need two separate
+   requests, both able to fail independently (leaving two owners, or racing against
+   the "keep at least one owner" check). The single service function always leaves
+   the organization with exactly one owner at the end, and records one audit entry
+   (`organization.ownership_transferred`) instead of two role-change entries.
+4. **Reused the existing `Page[T]` and `_page_args`-style pagination** from
+   `analytics_service.py` rather than inventing a second pattern, with its own
+   `AUDIT_LOG_MAX_PAGE_SIZE = 100` constant (same ceiling as analytics).
+5. **Frontend `humanize()` was extended to also split on `.`**, not just `_`
+   (`"member.invited"` → "Member invited"). Audit actions use a dotted
+   `resource.action` convention that the existing helper (built for `_`-separated
+   status codes) didn't handle. Checked every other call site first — none pass a
+   string where a literal dot matters.
+
+### Verification (2026-12-04)
+
+| Check | Result |
+| ----- | ------ |
+| [test_owner_danger_zone.py](backend/tests/test_owner_danger_zone.py) (7 tests, real PostgreSQL) | Owner sees their org's recorded actions, newest first, no secrets in the payload; **audit log is tenant-scoped** (another org's entries never appear) and paginated (`page_size` > 100 → 422); only owners can view it (admin and viewer get 403); ownership transfer promotes the target and demotes the caller, and the old owner immediately loses owner-only access; transferring to yourself or to an existing owner is rejected; admins/viewers can't transfer; **transferring to a member of another organization returns 404**, and that organization is untouched |
+| Mutation checks | Removing the tenant filter from the audit-log query fails `test_audit_log_is_tenant_scoped_and_paginated`; removing the self-transfer guard fails `test_transfer_ownership_rejects_self_and_existing_owners` |
+| Frontend: [tests/danger-zone.test.tsx](frontend/tests/danger-zone.test.tsx) (3 tests) + [tests/app-shell.test.tsx](frontend/tests/app-shell.test.tsx) (+1 test) | Audit log renders and ownership transfers through the real confirm dialog; "invite someone first" message when there's no one to transfer to; the backend's error (e.g. 409) is shown; **nav item shown only for the owner role** — removing that gate fails the test |
+| Live check (dev API restarted with the new code, dev database) | `GET /organizations/current/audit-log` as the real `smoke@example.com` owner returned their organization's actual history (`reporting_endpoint.rotated`, `domain.created` ×2, `organization.created`, `user.registered`), newest first; `POST /transfer-ownership` to an unknown member → 404 |
+| Browser screenshot (Playwright, scratchpad only) | The Danger Zone page, reached via the "Danger zone" nav link, shows the real audit table and correctly says "Invite another member before you can transfer ownership to them" because this dev organization has only one member |
+| Full suite | Backend: **248 passed** (`REQUIRE_DATABASE=1`); ruff and strict mypy (74 files) clean; `alembic check` clean. Frontend: **32 passed**; lint, typecheck and build clean. |
+
+### Known issues and follow-ups
+
+- [ ] **No "delete organization" or "suspend organization" action.** Out of scope by
+  design (decision 2) until Phase 8 defines a retention workflow.
+- [ ] **The audit log has no filtering (by action type or date) or CSV export yet.**
+  Pagination only. Add if the list grows unwieldy in practice.
+- [ ] **No notification email when ownership transfers.** The new owner and the former
+  owner both find out only by noticing the UI changed. Consider an email, similar to
+  the invitation/reset emails, if this is used for real handoffs.

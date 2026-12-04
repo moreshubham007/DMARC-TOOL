@@ -36,6 +36,16 @@ export interface Member {
   is_you: boolean;
 }
 
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  actor_email: string | null;
+  target_type: string | null;
+  target_id: string | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
 export interface Message {
   detail: string;
 }

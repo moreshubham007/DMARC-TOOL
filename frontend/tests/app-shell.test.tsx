@@ -33,6 +33,17 @@ describe("app shell", () => {
     expect(await screen.findByText("secret page content")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByText("Analyst")).toBeInTheDocument();
+    // Owner-only nav item hidden for everyone else (cosmetic; the backend enforces it).
+    expect(screen.queryByRole("link", { name: "Danger zone" })).not.toBeInTheDocument();
+  });
+
+  it("only shows Danger zone in the nav for owners", async () => {
+    fakeApi().on("GET", "/auth/me", { json: me("owner") });
+    renderWithAuth(<AppShell>{page}</AppShell>);
+    expect(await screen.findByRole("link", { name: "Danger zone" })).toHaveAttribute(
+      "href",
+      "/settings/danger-zone",
+    );
   });
 
   it("switches organization through the API", async () => {

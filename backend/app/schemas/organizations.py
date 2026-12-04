@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -41,3 +42,17 @@ class ChangeRoleRequest(BaseModel):
 
 class InvitationAccepted(BaseModel):
     organization: CurrentOrganization
+
+
+class TransferOwnershipRequest(BaseModel):
+    member_id: uuid.UUID
+
+
+class AuditLogEntryOut(BaseModel):
+    id: uuid.UUID
+    action: str
+    actor_email: str | None  # null for system actions
+    target_type: str | None
+    target_id: uuid.UUID | None
+    details: dict[str, Any] | None
+    created_at: datetime

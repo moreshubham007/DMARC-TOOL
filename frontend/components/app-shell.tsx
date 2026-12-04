@@ -11,6 +11,7 @@ import {
   Mail,
   Server,
   Settings,
+  ShieldAlert,
   User,
   Users,
 } from "lucide-react";
@@ -47,6 +48,10 @@ const SETTINGS_NAV = [
   { href: "/settings/organization", label: "Organization", icon: Building2 },
   { href: "/settings/members", label: "Members", icon: Users },
 ];
+
+// Hidden here for owners only (cosmetic); the backend is what actually enforces it,
+// so an admin hitting the URL directly still gets a 403 from every call it makes.
+const OWNER_NAV = [{ href: "/settings/danger-zone", label: "Danger zone", icon: ShieldAlert }];
 
 function NavLink({
   href,
@@ -260,6 +265,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {SETTINGS_NAV.map((item) => (
             <NavLink key={item.href} {...item} active={isActive(item.href)} />
           ))}
+          {currentOrg.role === "owner" &&
+            OWNER_NAV.map((item) => (
+              <NavLink key={item.href} {...item} active={isActive(item.href)} />
+            ))}
         </nav>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">

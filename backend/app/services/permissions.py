@@ -14,6 +14,10 @@ class Permission(StrEnum):
     DOMAINS_MANAGE = "domains:manage"
     DNS_CHECK_RUN = "dns:check"
     REPORTS_VIEW = "reports:view"
+    # Owner-only: granted only via MemberRole.OWNER's frozenset(Permission) below,
+    # never added to _VIEW or the admin set.
+    AUDIT_LOG_VIEW = "audit_log:view"
+    OWNERSHIP_TRANSFER = "organization:transfer_ownership"
 
 
 _VIEW = {

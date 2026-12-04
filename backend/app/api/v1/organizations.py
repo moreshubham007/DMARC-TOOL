@@ -1,22 +1,28 @@
-"""Organization, membership and invitation endpoints (plan §9)."""
+"""Organization, membership and invitation endpoints (plan §9).
+
+The owner-only "danger zone" (audit log, ownership transfer) lives at the bottom.
+"""
 
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from app.api.deps import CurrentOrg, DbSession, VerifiedAuth, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import Organization
 from app.database.models.enums import MemberRole
+from app.schemas.analytics import Page
 from app.schemas.auth import Message, OrganizationSummary, TokenRequest
 from app.schemas.organizations import (
+    AuditLogEntryOut,
     ChangeRoleRequest,
     CurrentOrganization,
     InvitationAccepted,
     InviteRequest,
     MemberOut,
     SwitchOrganizationRequest,
+    TransferOwnershipRequest,
     UpdateOrganizationRequest,
 )
 from app.services import org_service
@@ -28,6 +34,9 @@ router = APIRouter(tags=["organizations"])
 
 Limiter = Annotated[RateLimiter, Depends(get_rate_limiter)]
 Mailer = Annotated[EmailSender, Depends(get_email_sender)]
+Owner = Annotated[OrgContext, Depends(require(Permission.AUDIT_LOG_VIEW))]
+PageNo = Annotated[int, Query(ge=1)]
+PageSize = Annotated[int, Query(ge=1, le=org_service.AUDIT_LOG_MAX_PAGE_SIZE)]
 
 
 def _current(organization: Organization, role: MemberRole) -> CurrentOrganization:
@@ -134,3 +143,37 @@ def accept_invitation(body: TokenRequest, auth: VerifiedAuth, db: DbSession) -> 
     ctx = org_service.switch_organization(db, auth.session, auth.user, organization.slug)
     db.commit()
     return InvitationAccepted(organization=_current(ctx.organization, ctx.role))
+
+
+# --------------------------------------------------------------------------- owner danger zone
+
+
+@router.get("/organizations/current/audit-log", response_model=Page[AuditLogEntryOut])
+def list_audit_log(
+    ctx: Owner, db: DbSession, page: PageNo = 1, page_size: PageSize = 50
+) -> Page[AuditLogEntryOut]:
+    entries, total = org_service.list_audit_log(db, ctx, page=page, page_size=page_size)
+    items = [
+        AuditLogEntryOut(
+            id=e.id,
+            action=e.action,
+            actor_email=e.actor_email,
+            target_type=e.target_type,
+            target_id=e.target_id,
+            details=e.details,
+            created_at=e.created_at,
+        )
+        for e in entries
+    ]
+    return Page(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.post("/organizations/current/transfer-ownership", response_model=Message)
+def transfer_ownership(
+    body: TransferOwnershipRequest,
+    ctx: Annotated[OrgContext, Depends(require(Permission.OWNERSHIP_TRANSFER))],
+    db: DbSession,
+) -> Message:
+    org_service.transfer_ownership(db, ctx, body.member_id)
+    db.commit()
+    return Message(detail="Ownership transferred. You are now an admin.")
