@@ -4,14 +4,18 @@ from the database before doing anything (plan §4.3)."""
 import logging
 import uuid
 
+from celery import Task
 from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
 from app.database.session import get_sessionmaker, session_scope
+from app.ingestion.storage import LocalFileStorage
+from app.parser.parsedmarc_adapter import ParsedmarcParser
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.errors import NotFoundError
-from app.workers.celery_app import celery_app
+from app.services.report_processing import JobOutcome, process_parse_job
+from app.workers.celery_app import PARSE_TASK_NAME, celery_app
 from app.workers.jobs import CeleryDispatcher, dispatch_jobs, jobs_needing_dispatch
 
 logger = logging.getLogger(__name__)
@@ -68,3 +72,32 @@ def requeue_undispatched_jobs() -> int:
     sent = dispatch_jobs(get_sessionmaker(), CeleryDispatcher(), job_ids)
     logger.info("Re-dispatched processing jobs", extra={"count": sent})
     return sent
+
+
+PARSE_RETRY_BACKOFF_SECONDS = (30, 120, 600, 1800)
+
+
+@celery_app.task(  # type: ignore[untyped-decorator]
+    name=PARSE_TASK_NAME,
+    bind=True,
+    max_retries=len(PARSE_RETRY_BACKOFF_SECONDS),
+    soft_time_limit=120,  # parser timeout (plan §7.3); prefork pool only, not -P solo
+    time_limit=180,
+)
+def parse_attachment(self: Task, job_id: str) -> str:
+    """Parse one stored attachment into reports. Safe to receive more than once."""
+    settings = get_settings()
+    result = process_parse_job(
+        get_sessionmaker(),
+        uuid.UUID(job_id),
+        storage=LocalFileStorage(settings.storage_dir),
+        parser=ParsedmarcParser(),
+        settings=settings,
+        max_attempts=len(PARSE_RETRY_BACKOFF_SECONDS) + 1,
+    )
+    if result.outcome == JobOutcome.RETRY:
+        delay = PARSE_RETRY_BACKOFF_SECONDS[
+            min(self.request.retries, len(PARSE_RETRY_BACKOFF_SECONDS) - 1)
+        ]
+        raise self.retry(countdown=delay)
+    return result.outcome.value

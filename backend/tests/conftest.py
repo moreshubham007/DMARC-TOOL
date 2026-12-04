@@ -92,7 +92,8 @@ def session_factory(migrated_engine: Engine) -> Iterator[sessionmaker[Session]]:
     """
     from app.database.models import Base
 
-    yield sessionmaker(bind=migrated_engine, expire_on_commit=False)
+    # Same settings as app.database.session.get_sessionmaker(), so tests behave like production.
+    yield sessionmaker(bind=migrated_engine, autoflush=False, expire_on_commit=False)
     tables = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
     with migrated_engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} CASCADE"))
@@ -107,7 +108,9 @@ def db(migrated_engine: Engine) -> Iterator[Session]:
     """
     conn: Connection = migrated_engine.connect()
     outer = conn.begin()
-    session = Session(bind=conn, join_transaction_mode="create_savepoint")
+    session = Session(
+        bind=conn, join_transaction_mode="create_savepoint", autoflush=False, expire_on_commit=False
+    )
     try:
         yield session
     finally:

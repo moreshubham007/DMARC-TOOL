@@ -60,6 +60,16 @@ def detect_type(data: bytes) -> DetectedType | None:
 
 
 def validate_attachment(data: bytes, limits: SafetyLimits) -> ValidatedAttachment:
+    kind, documents = extract_xml_documents(data, limits)
+    return ValidatedAttachment(kind, sum(len(d) for d in documents))
+
+
+def extract_xml_documents(data: bytes, limits: SafetyLimits) -> tuple[DetectedType, list[bytes]]:
+    """Decompress (in memory, capped) and safety-check; return the XML document(s).
+
+    Used at ingestion (Phase 4) and again by the parser (Phase 5), so stored
+    attachments are re-checked under the current limits before parsing.
+    """
     if len(data) > limits.max_attachment_bytes:
         raise AttachmentRejected("attachment_too_large")
     kind = detect_type(data)
@@ -70,16 +80,15 @@ def validate_attachment(data: bytes, limits: SafetyLimits) -> ValidatedAttachmen
         if len(data) > limits.max_decompressed_bytes:
             raise AttachmentRejected("xml_too_large")
         _check_xml(data)
-        return ValidatedAttachment(kind, len(data))
+        return kind, [data]
 
     if kind == DetectedType.GZIP:
         xml = _gunzip_capped(data, limits)
         _check_ratio(len(xml), len(data), limits)
         _check_xml(xml)
-        return ValidatedAttachment(kind, len(xml))
+        return kind, [xml]
 
-    total = _check_zip(data, limits)
-    return ValidatedAttachment(kind, total)
+    return kind, _unzip_checked(data, limits)
 
 
 def _check_ratio(uncompressed: int, compressed: int, limits: SafetyLimits) -> None:
@@ -130,7 +139,7 @@ def _unsafe_member_name(name: str) -> bool:
     )
 
 
-def _check_zip(data: bytes, limits: SafetyLimits) -> int:
+def _unzip_checked(data: bytes, limits: SafetyLimits) -> list[bytes]:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, ValueError) as exc:
@@ -144,6 +153,7 @@ def _check_zip(data: bytes, limits: SafetyLimits) -> int:
             raise AttachmentRejected("too_many_zip_members", quarantine=True)
 
         total = 0
+        documents: list[bytes] = []
         for member in members:
             if _unsafe_member_name(member.filename):
                 raise AttachmentRejected("zip_path_traversal", quarantine=True)
@@ -160,6 +170,7 @@ def _check_zip(data: bytes, limits: SafetyLimits) -> int:
                 raise AttachmentRejected("corrupt_zip") from exc
             _check_xml(bytes(content))
             total += len(content)
+            documents.append(bytes(content))
 
         _check_ratio(total, len(data), limits)
-        return total
+        return documents

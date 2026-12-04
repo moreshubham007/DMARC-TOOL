@@ -263,6 +263,9 @@ class Collector:
 
             ingestion.organization_id = endpoint.organization_id
             ingestion.reporting_endpoint_id = endpoint.id
+            # Write the tenant now: attachments reference (organization_id, ingestion_id)
+            # through a composite FK, and there is no ORM relationship to order the flush.
+            db.flush()
             if self._is_duplicate_delivery(db, ingestion):
                 return self._finish(db, ingestion, IngestionStatus.DUPLICATE, "duplicate_message")
 

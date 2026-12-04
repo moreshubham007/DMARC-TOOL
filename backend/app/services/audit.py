@@ -27,3 +27,4 @@ def record_audit(
             details=details,
         )
     )
+    db.flush()  # sessions use autoflush=False; never leave audit entries pending

@@ -173,6 +173,8 @@ class ProcessingJob(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
         server_default=JobStatus.QUEUED.value,
     )
     attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    # Machine-readable failure class (see app/parser/adapter.py ParseErrorCode).
+    error_code: Mapped[str | None] = mapped_column(String(64))
     last_error: Mapped[str | None] = mapped_column(Text)  # sanitized; no tokens or credentials
     celery_task_id: Mapped[str | None] = mapped_column(String(155))
     # Set after the job was handed to the queue. NULL + old created_at = dispatch failed.

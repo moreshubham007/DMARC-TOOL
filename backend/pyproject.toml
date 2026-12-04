@@ -21,6 +21,9 @@ dependencies = [
     "celery[redis]>=5.4",
     "argon2-cffi>=23.1",
     "email-validator>=2.1",
+    "parsedmarc>=11.3,<12",
+    "defusedxml>=0.7",
+    "publicsuffixlist>=1.0",
 ]
 
 [project.optional-dependencies]
@@ -33,6 +36,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+"app.parser" = ["resources/*.csv"]
 
 [tool.ruff]
 line-length = 100
@@ -51,7 +57,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["celery", "celery.*", "kombu.*"]
+module = ["celery", "celery.*", "kombu.*", "parsedmarc", "parsedmarc.*", "defusedxml", "defusedxml.*", "publicsuffixlist"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

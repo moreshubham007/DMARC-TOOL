@@ -7,7 +7,7 @@
 > **Audience:** Developers and AI coding agents working in this
 > repository.
 >
-> **Project status:** Phases 0-4 complete (2026-12-04); Phase 5 (report parsing)
+> **Project status:** Phases 0-5 complete (2026-12-04); Phase 6 (analytics APIs)
 > is next. See
 > `DEVELOPMENT.md` for the implementation log.
 >
@@ -941,28 +941,31 @@ Acceptance criteria:
 
 ### Phase 5 --- Parser and normalized report storage
 
+**Status:** Complete (2026-12-04). Raw-file retention *deletion* is Phase 8.
+See `DEVELOPMENT.md` → Phase 5.
+
 Tasks:
 
--   [ ] Integrate parsedmarc behind an adapter.
--   [ ] Add XML/ZIP/GZIP fixtures.
--   [ ] Normalize report metadata.
--   [ ] Normalize source records.
--   [ ] Preserve multiple SPF and DKIM results.
--   [ ] Preserve alignment and disposition information.
--   [ ] Validate report dates, IPs and counts.
--   [ ] Implement report identity and unique constraint.
--   [ ] Save report and records transactionally.
--   [ ] Add parser error classification.
--   [ ] Add replay-safe processing.
+-   [x] Integrate parsedmarc behind an adapter.
+-   [x] Add XML/ZIP/GZIP fixtures.
+-   [x] Normalize report metadata.
+-   [x] Normalize source records.
+-   [x] Preserve multiple SPF and DKIM results.
+-   [x] Preserve alignment and disposition information.
+-   [x] Validate report dates, IPs and counts.
+-   [x] Implement report identity and unique constraint.
+-   [x] Save report and records transactionally.
+-   [x] Add parser error classification.
+-   [x] Add replay-safe processing.
 
 Acceptance criteria:
 
--   [ ] Valid reports from multiple providers parse successfully.
--   [ ] Invalid reports fail with useful internal diagnostics.
--   [ ] Duplicate reports do not duplicate analytics.
--   [ ] Every report is linked to the correct tenant/domain.
--   [ ] DMARC pass calculation respects SPF/DKIM alignment.
--   [ ] Raw report data needed for audit/troubleshooting is preserved
+-   [x] Valid reports from multiple providers parse successfully.
+-   [x] Invalid reports fail with useful internal diagnostics.
+-   [x] Duplicate reports do not duplicate analytics.
+-   [x] Every report is linked to the correct tenant/domain.
+-   [x] DMARC pass calculation respects SPF/DKIM alignment.
+-   [x] Raw report data needed for audit/troubleshooting is preserved
     according to retention policy.
 
 ### Phase 6 --- Analytics APIs

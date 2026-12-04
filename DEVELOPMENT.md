@@ -17,8 +17,8 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 2     | Authentication and SaaS tenancy      | Done (backend) | 2026-12-04 |
 | 3     | Domain onboarding and DNS            | Done (backend) | 2026-12-04 |
 | 4     | Central mailbox and ingestion        | Done (simulated mailbox) | 2026-12-04 |
-| 5     | Parser and normalized report storage | Next        |            |
-| 6     | Analytics APIs                       | Not started |            |
+| 5     | Parser and normalized report storage | Done        | 2026-12-04 |
+| 6     | Analytics APIs                       | Next        |            |
 | 7     | Frontend dashboard                   | Not started |            |
 | 8     | Production hardening                 | Not started |            |
 
@@ -711,3 +711,144 @@ deleted along with their user; invitations block deleting their organization.
   organization context exists now, so it could be set per transaction in Phase 8.
 - [ ] **The smoke test left a `smoke@example.com` account** ("Smoke Test Org") in the
   local dev database. Remove it with `docker compose down -v` if you want a clean start.
+
+---
+
+## Phase 5: Parser and normalized report storage
+
+**Status:** Done (2026-12-04). Verified end to end through a real Redis and Celery
+worker. (The mailbox in that run was simulated; Phase 4 hasn't met a real IMAP
+provider yet.)
+
+### What was built
+
+| Area | Files | Notes |
+| ---- | ----- | ----- |
+| Parser package (plan §8.4) | [parser/adapter.py](backend/app/parser/adapter.py), [parsedmarc_adapter.py](backend/app/parser/parsedmarc_adapter.py), [normalizer.py](backend/app/parser/normalizer.py), [validator.py](backend/app/parser/validator.py), [schemas.py](backend/app/parser/schemas.py) | `ReportParser` interface and error codes; parsedmarc called offline; mapping to our own data model; data rules. |
+| Re-validation of stored files | [ingestion/safety.py](backend/app/ingestion/safety.py) | New `extract_xml_documents()`: the same capped, in-memory decompression and checks as ingestion. Returns every XML document, so one ZIP can hold several reports. |
+| Job processing | [services/report_processing.py](backend/app/services/report_processing.py) | Claim the job → re-check the tenant chain → read the file and check its SHA-256 → parse → validate → insert with deduplication → mark done. |
+| Worker task | [workers/tasks.py](backend/app/workers/tasks.py) `parse_attachment` | `parsing` queue; 120 s soft and 180 s hard time limit; retries after 30 s, 2 min, 10 min and 30 min. |
+| Migration | `a15cec3145f8` | `processing_jobs.error_code`. |
+| Fixtures | [tests/fixtures/reports/](backend/tests/fixtures/reports/) | Synthetic reports modeled on Google, Microsoft, Yahoo and RFC 9990 (see the README there). |
+
+### How a parse job runs
+
+1. **Claim.** `UPDATE ... SET status='running' WHERE id=:job AND status='queued' RETURNING`.
+   A second copy of the same queue message gets nothing and stops (`skipped`).
+2. **Check the tenant chain.** One query joins job → attachment → email → endpoint →
+   domain, matching `organization_id` at every step. The attachment must be `accepted`,
+   `parsed` or `failed`. Rejected or quarantined files never reach the parser.
+3. **Read the file and check its SHA-256** against the value stored at ingestion. A
+   missing file is `storage_missing`; a changed one is `storage_corrupt`.
+4. **Decompress again under the current limits,** then parse each XML document:
+   - First with **defusedxml** (DTDs and entities forbidden). parsedmarc only ever sees
+     documents that passed.
+   - Then with parsedmarc: `offline=True`, `always_use_local_files=True`, no
+     nameservers, and an empty local reverse-DNS map. A test blocks every socket while
+     parsing all fixtures and asserts there were zero connection attempts.
+5. **Validate** each report:
+   - it is for the registered domain or a subdomain of it, otherwise `domain_mismatch`;
+   - the period is plausible: ends after it begins, not before 2010, not more than
+     2 days in the future, at most 31 days long;
+   - counts, `pct` and domain lengths are in range;
+   - at most 200,000 records.
+6. **Store.** `INSERT ... ON CONFLICT ON CONSTRAINT uq_dmarc_reports_identity DO NOTHING
+   RETURNING id`:
+   - **A duplicate** (`id` comes back null) is counted and skipped.
+   - **Otherwise** its records and auth results are bulk-inserted.
+
+   Everything for the attachment commits in **one transaction**, together with
+   attachment `parsed` and job `succeeded`.
+
+### Failure classification ([adapter.py](backend/app/parser/adapter.py) `ParseErrorCode`)
+
+| Kind | Codes | Behaviour |
+| ---- | ----- | --------- |
+| Permanent | `unsafe_xml`, `invalid_xml`, `invalid_report`, `validation_failed`, `domain_mismatch`, `attachment_rejected`, `storage_missing`, `storage_corrupt`, `context_invalid`, `parse_timeout`, `internal_error` | Job `failed` with `error_code` and a `last_error` diagnostic (max 1,000 chars). Attachment set to `failed`. Not retried automatically; nothing partial is stored. |
+| Transient | database `OperationalError`, other `OSError` | Job goes back to `queued` with `error_code='transient'`, and Celery retries with backoff. After 5 attempts: `retries_exhausted`. |
+
+An operator can re-queue any job (`status='queued'`). Re-processing is safe because
+duplicates are dropped by the database.
+
+### Decisions and deviations from the plan
+
+1. **The report period comes from the XML's epoch seconds, not parsedmarc's dates.**
+   parsedmarc 11.3 converts `date_range` into *local-time* strings. On this machine
+   (UTC+5:30) a report starting `00:00 UTC` came back as `05:30`. Using those would have
+   shifted every report by the server's UTC offset.
+2. **A whole report is rejected if any record can't be parsed.** parsedmarc **silently
+   drops** records it can't parse (for example an invalid source IP); it logs a warning
+   and `errors` stays empty. Storing the rest would quietly undercount messages. The
+   adapter compares the number of `<record>` elements in the XML with what parsedmarc
+   returned, and fails with `validation_failed: N of M records could not be parsed`.
+   This is strict on purpose (correct analytics over partial data). Revisit if real
+   reporters often send one bad record.
+3. **Our own DMARC result and alignment, separate from parsedmarc's.**
+   - `derived_dmarc_pass` = the reporter's *aligned* `policy_evaluated` DKIM or SPF
+     passed (plan §8.3). Raw `<auth_results>` passes never count as DMARC pass.
+   - `auth_results.aligned` is our own check: relaxed = same organizational domain
+     (Public Suffix List, bundled, offline); strict = exact match.
+4. **The reverse-DNS map points to an empty local CSV.** We store raw source IPs only;
+   GeoIP and reverse-DNS enrichment aren't part of v1. This also avoids a parsedmarc
+   bug on Windows: its bundled CSV is read without an explicit encoding and fails with
+   cp1252.
+5. **parsedmarc normalizes `org_name`** (`Outlook.com` → `outlook.com`,
+   `mail.receiver.example` → `receiver.example`). It does so consistently, so report
+   identity and deduplication stay stable. Dashboards will show the normalized name.
+6. **DKIM selector `"none"` is stored as NULL.** parsedmarc writes `"none"` when the
+   selector is missing.
+7. **Parsed and failed attachments can be re-processed.** Re-processing is safe;
+   rejected or quarantined ones never can be.
+8. **The parser time limit needs the prefork pool.** Celery time limits use signals, so
+   on Windows (`-P solo`) the 120 s limit isn't enforced. In Linux containers (Phase 8)
+   it is.
+
+### Bug found and fixed during live verification (affected Phase 4)
+
+**The bug.** The live run (dev database, real Redis and worker) failed in the
+**collector** with a composite-FK violation. The attachment was inserted *before* the
+ingestion row's new `organization_id` had been written.
+
+**Why it happened.** We define no ORM relationships, so SQLAlchemy doesn't order
+writes between those two tables. The production sessions use `autoflush=False`.
+
+**Why the tests missed it.** The test fixture used SQLAlchemy's default
+`autoflush=True`, so an earlier query happened to write the update first.
+
+**Impact.** In production, every matched email would have failed and been retried
+until `failed`. It failed safely: the transaction rolled back, nothing was stored
+wrongly, and the message stayed unread.
+
+**Fixes:**
+- the collector flushes right after assigning the tenant;
+- `record_audit` flushes its row;
+- **the test sessions now use the same settings as production**
+  (`autoflush=False, expire_on_commit=False`). With that change alone, 19 tests failed
+  and reproduced the bug; all pass after the fix.
+
+### Verification (2026-12-04)
+
+| Check | Result |
+| ----- | ------ |
+| [test_parser.py](backend/tests/test_parser.py) (38 tests) | Each provider fixture's fields, including UTC dates and strict/relaxed alignment; all 4 fixtures × plain XML/GZIP/ZIP; a ZIP with two reports; **no network while parsing (sockets blocked)**; XXE refused before parsedmarc; error classes for malformed XML, a non-report, a bad IP (silent drop detected), a bad disposition, a bad date; domain mismatch in both directions; subdomain accepted; implausible periods; alignment table including Public Suffix List cases (`acme.co.uk` vs `other.co.uk`) |
+| [test_report_processing.py](backend/tests/test_report_processing.py) (12 tests, real PostgreSQL, full collector → parser pipeline) | 4 providers stored (4 reports, 5 records, 9 auth results); **DMARC pass is message-weighted and alignment-based** (Microsoft's raw SPF pass counted as fail); same report in another email → duplicate, records not repeated; replayed job safe; **3 workers × 2 duplicate messages in parallel → exactly 1 report**; same report for two tenants stays separate; invalid report → `failed` with diagnostics and nothing partial stored; foreign domain rejected; tampered and missing files detected; transient retry then `retries_exhausted` then a successful manual retry; quarantined attachment never parsed |
+| Mutation check | Removing `ON CONFLICT DO NOTHING` makes the 3 deduplication tests fail |
+| Live run | email → collector → Redis → Celery worker (`parsing` queue) → report in the dev database in 0.9 s; dates UTC; DMARC results correct |
+| Full suite | **231 passed** (`REQUIRE_DATABASE=1`, none skipped); ruff and strict mypy (71 files) clean; `alembic check` clean |
+
+### Known issues and follow-ups
+
+- [ ] **Raw attachments are kept forever.** Deleting them after `RAW_REPORT_RETENTION_DAYS`
+  is Phase 8 (retention procedures). The files and their `attachment_id` links are
+  already in place for that.
+- [ ] **No operator tooling to re-queue failed jobs.** Today it's an SQL update. Add a
+  command or admin endpoint in Phase 8 ("failed jobs can be diagnosed and retried
+  safely").
+- [ ] **Forged reports** are still possible: rua addresses are public, and the reporter
+  isn't authenticated (see Phase 4). `reporter_org` and `reporter_email` are stored for
+  later checks.
+- [ ] **RFC 9990 fields not stored yet:** `np`, `testing`, `discovery_method`,
+  `generator`. They're parsed but have no columns. Add them if Phase 6/7 needs them.
+- [ ] **Leftover row from the first, failing live run.** The dev database has one
+  `email_ingestion` row stuck in `received` (attempt 1, simulated mailbox, never
+  retried). Harmless; `docker compose down -v` resets it.

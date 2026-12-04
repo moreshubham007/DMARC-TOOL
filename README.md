@@ -5,7 +5,7 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-4 done (backend); Phase 5 (report parsing) is next.
+**Current phase:** Phases 0-5 done (backend); Phase 6 (analytics APIs) is next.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 
 ## Layout
@@ -100,6 +100,9 @@ Run each in its own terminal from `backend/` with the venv active:
 # Celery worker: DNS checks and re-sending undispatched jobs
 celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo is required on Windows
 
+# Celery worker: report parsing (separate queue so parsing can be scaled on its own)
+celery -A app.workers.celery_app worker -Q parsing -l info -P solo
+
 # Celery beat: scheduled DNS rechecks and job re-dispatch
 celery -A app.workers.celery_app beat -l info
 
@@ -107,8 +110,8 @@ celery -A app.workers.celery_app beat -l info
 python -m app.ingestion.collector
 ```
 
-Parse jobs go to a separate `parsing` queue. Nothing consumes it until the Phase 5
-parser worker exists, and jobs wait safely in PostgreSQL and Redis until then.
+Parse jobs go to the `parsing` queue. On Linux, drop `-P solo` so the parser time limit
+(120 s) is enforced. `-P solo` is only needed on Windows, where time limits don't apply.
 
 **Mailbox requirements** (production): a mailbox used *only* for reports (the collector
 marks messages as read), IMAP over TLS on port 993, delivery of every
