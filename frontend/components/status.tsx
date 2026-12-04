@@ -1,0 +1,103 @@
+// Status is never conveyed by color alone: every badge has an icon and a text label.
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleSlash,
+  Clock,
+  HelpCircle,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import type { DnsCheckStatus, DomainStatus } from "@/lib/types";
+
+type Tone = "good" | "warning" | "critical" | "neutral";
+
+const TONE_CLASS: Record<Tone, string> = {
+  good: "text-status-good",
+  warning: "text-status-warning",
+  critical: "text-status-critical",
+  neutral: "text-muted-foreground",
+};
+
+export function StatusBadge({
+  tone,
+  icon: Icon,
+  children,
+}: {
+  tone: Tone;
+  icon: LucideIcon;
+  children: React.ReactNode;
+}) {
+  return (
+    <Badge variant="outline" className="gap-1 font-normal">
+      <Icon className={`size-3.5 ${TONE_CLASS[tone]}`} aria-hidden />
+      {children}
+    </Badge>
+  );
+}
+
+const DOMAIN_STATUS: Record<DomainStatus, [Tone, LucideIcon, string]> = {
+  active: ["good", CheckCircle2, "Verified"],
+  pending: ["warning", Clock, "Setup pending"],
+  disabled: ["neutral", CircleSlash, "Disabled"],
+};
+
+export function DomainStatusBadge({ status }: { status: DomainStatus }) {
+  const [tone, icon, label] = DOMAIN_STATUS[status];
+  return (
+    <StatusBadge tone={tone} icon={icon}>
+      {label}
+    </StatusBadge>
+  );
+}
+
+const DNS_STATUS: Record<DnsCheckStatus, [Tone, LucideIcon, string]> = {
+  valid: ["good", CheckCircle2, "Found"],
+  missing: ["warning", HelpCircle, "Not found"],
+  malformed: ["critical", XCircle, "Invalid"],
+  multiple: ["critical", AlertTriangle, "Multiple records"],
+  timeout: ["warning", Clock, "Timed out"],
+  error: ["warning", AlertTriangle, "DNS error"],
+};
+
+export function DnsStatusBadge({ status }: { status: DnsCheckStatus | null }) {
+  if (status === null) {
+    return (
+      <StatusBadge tone="neutral" icon={Clock}>
+        Not checked
+      </StatusBadge>
+    );
+  }
+  const [tone, icon, label] = DNS_STATUS[status];
+  return (
+    <StatusBadge tone={tone} icon={icon}>
+      {label}
+    </StatusBadge>
+  );
+}
+
+export function PassFailBadge({ pass, label }: { pass: boolean | null; label?: string }) {
+  if (pass === null) {
+    return (
+      <StatusBadge tone="neutral" icon={HelpCircle}>
+        {label ? `${label} –` : "–"}
+      </StatusBadge>
+    );
+  }
+  return (
+    <StatusBadge tone={pass ? "good" : "critical"} icon={pass ? CheckCircle2 : XCircle}>
+      {label ? `${label} ` : ""}
+      {pass ? "pass" : "fail"}
+    </StatusBadge>
+  );
+}
+
+export function YesNo({ value, yes, no }: { value: boolean; yes: string; no: string }) {
+  return (
+    <StatusBadge tone={value ? "good" : "neutral"} icon={value ? CheckCircle2 : Clock}>
+      {value ? yes : no}
+    </StatusBadge>
+  );
+}

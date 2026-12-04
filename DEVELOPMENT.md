@@ -18,9 +18,9 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 3     | Domain onboarding and DNS            | Done (backend) | 2026-12-04 |
 | 4     | Central mailbox and ingestion        | Done (simulated mailbox) | 2026-12-04 |
 | 5     | Parser and normalized report storage | Done        | 2026-12-04 |
-| 6     | Analytics APIs                       | Next        |            |
-| 7     | Frontend dashboard                   | Not started |            |
-| 8     | Production hardening                 | Not started |            |
+| 6     | Analytics APIs                       | Done        | 2026-12-04 |
+| 7     | Frontend dashboard                   | Done        | 2026-12-04 |
+| 8     | Production hardening                 | Next        |            |
 
 ---
 
@@ -105,7 +105,8 @@ by accident.
    containers only listen on IPv4.
 3. **Extra environment variables.** The plan's variables are kept and these are added:
    - `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, used by Docker Compose.
-   - `NEXT_PUBLIC_API_BASE_URL`, used by the frontend.
+   - `NEXT_PUBLIC_API_BASE_URL`, used by the frontend. *Replaced in Phase 7* by
+     `API_INTERNAL_URL`, the server-side proxy target.
 
    Compose refuses to start if the `POSTGRES_*` values are missing, so there are no
    built-in default credentials.
@@ -852,3 +853,198 @@ wrongly, and the message stayed unread.
 - [ ] **Leftover row from the first, failing live run.** The dev database has one
   `email_ingestion` row stuck in `received` (attempt 1, simulated mailbox, never
   retried). Harmless; `docker compose down -v` resets it.
+
+---
+
+## Phase 6: Analytics APIs
+
+**Status:** Done (2026-12-04).
+
+### Endpoints
+
+All are under `/api/v1`, read-only, and open to every role (`reports:view`). Code:
+[api/v1/analytics.py](backend/app/api/v1/analytics.py) →
+[services/analytics_service.py](backend/app/services/analytics_service.py), with response
+schemas in [schemas/analytics.py](backend/app/schemas/analytics.py).
+
+| Endpoint | Returns |
+| -------- | ------- |
+| `GET /dashboard/overview` | Summary counts, report count, per-domain status (DNS state, `reports_received`, last report, messages and pass in the period), 5 recent reports, 5 top sources |
+| `GET /analytics/trends?interval=day\|week` | Zero-filled time series: messages, DMARC pass and fail, DKIM and SPF aligned pass |
+| `GET /reports` | Paginated report list with per-report message totals |
+| `GET /reports/{id}` | Report metadata, published policy, summary, paginated records with all SPF and DKIM results |
+| `GET /sources?only_failing=` | Paginated per-IP totals, sorted by messages |
+| `GET /sources/{ip}` | Per-IP summary, breakdowns by From domain and by reporter, paginated records |
+| `GET /ingestion/logs?status=` | Paginated report emails for the organization, with each attachment's status, job status, error code and reports created |
+
+**Shared parameters:**
+- `start` and `end`: inclusive UTC days. Default: the last 30 days; at most 366.
+- `domain_id`: must belong to the caller's organization, otherwise `404`.
+- `page` and `page_size`: `page_size` is at most 100. Lists are never unbounded.
+
+### Counting rules (Phase 6 acceptance criteria)
+
+- **Message counts, never row counts:** every figure is `SUM(message_count)`.
+- **DMARC pass** = `derived_dmarc_pass` (aligned DKIM OR aligned SPF, decided at parse
+  time). A message that passed both is counted **once**.
+- **Aligned vs raw results:**
+  - *Aligned* DKIM and SPF are the reporter's `policy_evaluated` results.
+  - *Raw* pass means at least one `auth_results` pass for that method. It's computed
+    with `EXISTS`, so a record with two DKIM passes counts its messages once.
+  - Raw passes are shown separately and **never** count as DMARC pass.
+- **Period:** a report belongs to the period when its `date_begin` falls inside it. Trend
+  buckets are UTC days or ISO weeks starting Monday.
+
+### Decisions
+
+1. **Two-step queries for lists.** The page of reports is fetched first, then one grouped
+   query aggregates records for just those report IDs. This avoids aggregating every
+   record of the tenant on each page request.
+2. **Ingestion logs only show mail that matched a tenant.** Unmatched mail has no
+   organization and is never visible to customers. Operators see it in the database
+   (and in Phase 8 monitoring).
+3. **No sender "providers" or reverse DNS.** "Top sending IPs/providers" (plan §10) shows
+   IPs only, because v1 stores no enrichment (Phase 5, decision 4).
+
+### Verification (2026-12-04)
+
+| Check | Result |
+| ----- | ------ |
+| [test_analytics_api.py](backend/tests/test_analytics_api.py) (10 tests, real PostgreSQL, exactly known seeded data) | Exact summary: 27 messages from 5 rows; the 10 "both aligned" messages counted once; raw SPF pass 20 vs aligned 13; dispositions. Period and domain filters, invalid ranges. Zero-filled daily and weekly trends. Pagination, ordering, `page_size` > 100 → 422. Report detail with auth results. Source grouping across reports, `only_failing`, IPv6, invalid IP → 400. Ingestion logs. **Another tenant sees zeros and empty lists everywhere, and gets 404 on the report and on a foreign `domain_id`.** Viewers can read; anonymous users get 401. |
+| Mutation checks | Counting rows instead of messages: 6 tests fail. Treating raw SPF/DKIM pass as DMARC pass: 3 fail. Removing the tenant filter: 1 fails. |
+| Full backend suite | **241 passed** (`REQUIRE_DATABASE=1`); ruff and strict mypy (74 files) clean |
+
+---
+
+## Phase 7: Frontend dashboard
+
+**Status:** Done (2026-12-04).
+
+### Pages
+
+| Area | Routes |
+| ---- | ------ |
+| Public ([app/(auth)/](frontend/app/(auth)/)) | `/login`, `/register`, `/forgot-password`, `/verify-email`, `/reset-password`, `/accept-invitation` |
+| Signed in ([app/(app)/](frontend/app/(app)/)) | `/dashboard`, `/domains`, `/domains/new`, `/domains/[id]`, `/domains/[id]/setup`, `/reports`, `/reports/[id]`, `/sources`, `/sources/[ip]`, `/ingestion`, `/settings/profile`, `/settings/organization`, `/settings/members` |
+
+`/` redirects to `/dashboard`. Everything in plan §10 is covered. Four pages were added
+because the backend flows need them: `/reset-password`, `/accept-invitation`,
+`/sources/[ip]` and `/ingestion`.
+
+### Architecture
+
+- **Same-origin API.** [next.config.ts](frontend/next.config.ts) rewrites `/api/*` to
+  `API_INTERNAL_URL`. The browser never talks to FastAPI directly, so:
+  - the session and CSRF cookies are first-party;
+  - no CORS is needed;
+  - production can do the same with Nginx (Phase 8).
+- **Data loads in the browser.** The server renders only the loading shell.
+  - Every route that reads URL state sits inside a `<Suspense>` boundary, as Next.js 16
+    Cache Components requires.
+  - [hooks/use-api.ts](frontend/hooks/use-api.ts) is a small fetch hook that ignores
+    stale responses. No extra data-fetching library was added.
+- **Auth.** [components/auth-provider.tsx](frontend/components/auth-provider.tsx) loads
+  `/auth/me`. [components/app-shell.tsx](frontend/components/app-shell.tsx) then shows
+  one of four things:
+  - **signed out:** redirects to `/login?next=<path and query>`;
+  - **email not verified:** a verify notice with a resend button;
+  - **no current organization:** an organization picker;
+  - **otherwise:** the app.
+
+  [lib/api.ts](frontend/lib/api.ts) adds `X-CSRF-Token` from the `dmarc_csrf` cookie to
+  every state-changing request.
+- **Security details:**
+  - `?next=` only accepts same-site paths (`safeNext`), so it can't be used as an open
+    redirect.
+  - The verify-email page submits its single-use token once, even under React
+    StrictMode.
+  - Role-based hiding of buttons ([lib/permissions.ts](frontend/lib/permissions.ts)) is
+    cosmetic. The backend enforces every permission.
+- **Shared filters live in the URL** (`?days=7|30|90|365&domain=<id>&page=`), so the
+  dashboard, reports and sources stay consistent and links keep the view
+  ([lib/filters.ts](frontend/lib/filters.ts)).
+- **UI kit:** shadcn/ui (Radix base, "nova" preset). The generated components live in
+  [components/ui/](frontend/components/ui/). shadcn now ships its class merger as the
+  `cn` package and its base CSS as the `shadcn` package; both are maintained by shadcn.
+
+### Charts and data display
+
+Built following the dataviz guidance:
+- **Pass/fail colours** are categorical slots 1 and 2 (blue `#2a78d6` and orange
+  `#eb6834`, with separate dark-mode steps). They were **run through the palette
+  validator** and passed every check in light and dark mode: CVD ΔE 24.7 and 26.8;
+  normal vision 33.6 and 31.8; contrast ≥ 3:1. The reserved status colours (good and
+  critical) are not used for chart series.
+- **Trend chart:**
+  - stacked columns at most 24px wide, with 4px rounded tops and a 2px surface-coloured
+    gap between segments;
+  - hairline horizontal grid only, and a legend whose square keys match the bars;
+  - a tooltip that leads with the values and uses line keys;
+  - a "Show table" view with every value;
+  - weekly buckets for ranges over 90 days.
+- **Statuses** always pair an icon with a text label ([components/status.tsx](frontend/components/status.tsx)),
+  so meaning never depends on colour alone.
+- **"DNS record detected" and "Reports received" are shown separately** on the dashboard
+  and on the setup page (plan §10).
+
+### Decisions and deviations
+
+1. **The org switcher and pages use organization slugs** from `/auth/me`. Domain,
+   report and record UUIDs appear in URLs; organization IDs and token hashes never
+   appear anywhere.
+2. **Dark mode tokens exist, but there's no theme toggle yet.** The app follows the
+   light theme.
+3. **Fixed time-range presets** (7/30/90/365 days) instead of a custom date picker. The
+   API accepts any range up to 366 days, so a picker can be added without backend work.
+4. **The domain "delete" button is labelled "Disable domain",** matching the backend
+   behaviour (history kept).
+5. **Test tooling compatible with Node 22.11:**
+   - `vitest@4.1` (5.x needs Node ≥ 22.12);
+   - `jsdom@26` (27 needs `require(esm)`, which Node only enables from 22.12);
+   - no `@vitejs/plugin-react` (its optional Babel peers conflict); Vitest's esbuild
+     compiles JSX.
+
+   **Recommendation:** upgrade Node to ≥ 22.13. Some ESLint packages already warn
+   (`EBADENGINE`) on 22.11.
+6. **npm 10.2.5 crashes resolving `vitest@4`** (`Cannot read properties of null
+   (reading 'edgesOut')`, a bug in npm's resolver). The dev dependencies were installed
+   with `npx npm@11`, which writes the same lockfile format. Plain `npm install` and
+   `npm ci` work with the result.
+
+### Bugs found during verification
+
+- **Filters were lost at sign-in.** The redirect to `/login` kept only the path, so
+  `/dashboard?days=7` came back as `/dashboard`. Found by the browser run; fixed, and the
+  unit test now asserts the query string is kept.
+- **Two header buttons failed WCAG 2.5.3 (label in name).** The organization switcher
+  and account menu had `aria-label`s that replaced their visible text. Found by axe-core
+  on every signed-in page. Fixed by keeping the visible text and adding the purpose as
+  screen-reader-only text.
+
+### Verification (2026-12-04)
+
+| Check | Result |
+| ----- | ------ |
+| `npm test`: Vitest + Testing Library, 28 tests in [frontend/tests/](frontend/tests/) (API mocked) | Login (success, `next` with query kept, error shown), open-redirect guard, registration success and API validation errors, CSRF header only on state-changing requests. App shell: signed out → login with `next`, unverified blocked, roles shown, **organization switching through the real Radix menu**, no current organization. Domain onboarding (create → setup, conflict error). Setup page: "detected" vs "received" kept separate, no replacement record when DNS is unsafe, DNS check refreshes status, viewers can't run checks. Viewers don't see "Add domain"; API 403 messages shown. Dashboard: empty organization, populated message-weighted tiles, empty period, URL filters sent to the API (7 inclusive days), error with retry. Reports: domain filter and server pagination, empty state, detail with alignment, 404 shown. |
+| Mutation checks | Removing the email-verification gate fails 1 test; not sending the CSRF header fails 1 test |
+| `npm run lint` / `npm run typecheck` / `npm run build` | Clean; 21 routes build (static shells, dynamic routes partially prerendered) |
+| Live run (production build on :3000 → proxy → API on :8000 → dev PostgreSQL) | `/` → 307 to `/dashboard`; pages 200; login through the proxy sets first-party cookies (session HttpOnly, CSRF readable); a POST without CSRF → 403 |
+| Browser run (Playwright + Chromium, scratchpad only) | Signed out → login → back to `/dashboard?days=7`; dashboard, chart hover, report detail, domain setup and mobile (390px) screenshots reviewed by eye; no console errors except the expected 401 from the signed-out session check |
+| Accessibility (axe-core, WCAG 2.0/2.1 A + AA rules) | **0 violations** on login, dashboard, reports, sources, domains, domain setup and members |
+
+**Dev data:** to make the screenshots meaningful, 28 synthetic report emails (4 reporters
+× 7 days, from the test fixtures, re-dated) were sent through the real collector and
+parser into the **dev** database for `smoke@example.com` / `example.com`.
+`docker compose down -v` removes them.
+
+### Known issues and follow-ups
+
+- [ ] **No end-to-end browser tests in the repo.** The Playwright run was a one-off
+  verification from the scratchpad. Adding a Playwright suite to CI belongs with Phase 8
+  (CI setup).
+- [ ] **No list or revoke for pending invitations, and no "create another organization"
+  page.** The backend endpoints don't exist yet (see Phase 2 follow-ups).
+- [ ] **No theme toggle, and no custom date range picker** (decisions 2 and 3).
+- [ ] **Mobile:** wide tables scroll horizontally inside their card instead of
+  collapsing. That's usable, but a card layout for phones would read better.
+- [ ] **Upgrade Node to ≥ 22.13** on developer machines and in CI images (decision 5).

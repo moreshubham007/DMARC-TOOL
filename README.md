@@ -5,14 +5,14 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-5 done (backend); Phase 6 (analytics APIs) is next.
+**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 
 ## Layout
 
 ```text
-backend/    FastAPI API, (later) IMAP collector and Celery workers - Python 3.11+
-frontend/   Next.js 16 + React + TypeScript + Tailwind
+backend/    FastAPI API, IMAP collector and Celery workers - Python 3.11+
+frontend/   Next.js 16 dashboard - React, TypeScript, Tailwind, shadcn/ui, Recharts
 docker-compose.yml   Local PostgreSQL 16 and Redis 7
 .env.example         Configuration template (copy to .env)
 ```
@@ -20,7 +20,7 @@ docker-compose.yml   Local PostgreSQL 16 and Redis 7
 ## Prerequisites
 
 - Python 3.11+
-- Node.js 22+ and npm
+- Node.js 22.12+ and npm (22.11 works, but some tooling warns; see DEVELOPMENT.md Phase 7)
 - Docker Desktop (with Docker Compose v2)
 
 ## First-time setup
@@ -87,10 +87,14 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:3000>. The page shows whether the API is reachable.
+Open <http://localhost:3000>, create an account and verify it with the link from
+`data/outbox/` (see above). Then add a domain to get its reporting address and DNS
+instructions.
 
-The frontend reads `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000/api/v1`).
-To override it, put it in `frontend/.env.local`.
+The browser only ever talks to the Next.js server. Next.js forwards `/api/*` to FastAPI,
+so session cookies stay first-party and no CORS setup is needed. The target is
+`API_INTERNAL_URL` (default `http://127.0.0.1:8000`). Next.js reads it from
+`frontend/.env.local` or the environment, not from the root `.env`.
 
 ### 5. Background services (optional for UI work)
 
@@ -157,6 +161,7 @@ REQUIRE_DATABASE=1 pytest
 Frontend (from `frontend/`):
 
 ```bash
+npm test             # component tests (Vitest + Testing Library, API mocked)
 npm run lint
 npm run typecheck
 npm run build

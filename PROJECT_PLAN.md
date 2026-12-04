@@ -7,8 +7,8 @@
 > **Audience:** Developers and AI coding agents working in this
 > repository.
 >
-> **Project status:** Phases 0-5 complete (2026-12-04); Phase 6 (analytics APIs)
-> is next. See
+> **Project status:** Phases 0-7 complete (2026-12-04); Phase 8 (production
+> hardening) is next. See
 > `DEVELOPMENT.md` for the implementation log.
 >
 > **Working rule:** Treat this document as the source of truth. Read it
@@ -970,49 +970,53 @@ Acceptance criteria:
 
 ### Phase 6 --- Analytics APIs
 
+**Status:** Complete (2026-12-04). See `DEVELOPMENT.md` → Phase 6.
+
 Tasks:
 
--   [ ] Overview summary endpoint.
--   [ ] Domain-specific analytics.
--   [ ] Report list and detail.
--   [ ] Sending source aggregation.
--   [ ] SPF/DKIM alignment summaries.
--   [ ] DMARC pass/fail trends.
--   [ ] Date and domain filters.
--   [ ] Pagination and query optimization.
+-   [x] Overview summary endpoint.
+-   [x] Domain-specific analytics.
+-   [x] Report list and detail.
+-   [x] Sending source aggregation.
+-   [x] SPF/DKIM alignment summaries.
+-   [x] DMARC pass/fail trends.
+-   [x] Date and domain filters.
+-   [x] Pagination and query optimization.
 
 Acceptance criteria:
 
--   [ ] Counts are based on message counts, not merely record row
+-   [x] Counts are based on message counts, not merely record row
     counts.
--   [ ] A message passing both SPF and DKIM is not double-counted.
--   [ ] DMARC pass is based on aligned SPF or aligned DKIM.
--   [ ] All queries are tenant-scoped.
--   [ ] Large result sets are paginated.
--   [ ] API responses have documented schemas.
+-   [x] A message passing both SPF and DKIM is not double-counted.
+-   [x] DMARC pass is based on aligned SPF or aligned DKIM.
+-   [x] All queries are tenant-scoped.
+-   [x] Large result sets are paginated.
+-   [x] API responses have documented schemas.
 
 ### Phase 7 --- Frontend dashboard
 
+**Status:** Complete (2026-12-04). See `DEVELOPMENT.md` → Phase 7.
+
 Tasks:
 
--   [ ] Authentication screens.
--   [ ] Organization selection.
--   [ ] Dashboard layout and navigation.
--   [ ] Domain list and onboarding flow.
--   [ ] DNS setup instructions.
--   [ ] Report list and detail pages.
--   [ ] Sending sources table.
--   [ ] Charts and date filters.
--   [ ] Settings and member management.
--   [ ] Loading/empty/error states.
+-   [x] Authentication screens.
+-   [x] Organization selection.
+-   [x] Dashboard layout and navigation.
+-   [x] Domain list and onboarding flow.
+-   [x] DNS setup instructions.
+-   [x] Report list and detail pages.
+-   [x] Sending sources table.
+-   [x] Charts and date filters.
+-   [x] Settings and member management.
+-   [x] Loading/empty/error states.
 
 Acceptance criteria:
 
--   [ ] Customer can complete onboarding without developer assistance.
--   [ ] Dashboard reflects persisted backend data.
--   [ ] Filters and pagination work.
--   [ ] UI never leaks another tenant's information.
--   [ ] Dashboard is responsive and accessible.
+-   [x] Customer can complete onboarding without developer assistance.
+-   [x] Dashboard reflects persisted backend data.
+-   [x] Filters and pagination work.
+-   [x] UI never leaks another tenant's information.
+-   [x] Dashboard is responsive and accessible.
 
 ### Phase 8 --- Production hardening
 

@@ -1,0 +1,89 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+
+import { api, ApiError } from "@/lib/api";
+import type { Me, OrganizationSummary } from "@/lib/types";
+
+type Status = "loading" | "authenticated" | "anonymous" | "error";
+
+interface AuthValue {
+  status: Status;
+  me: Me | null;
+  currentOrg: OrganizationSummary | null;
+  refresh: () => Promise<Me | null>;
+  setMe: (me: Me) => void;
+  logout: () => Promise<void>;
+  switchOrganization: (slug: string) => Promise<void>;
+}
+
+const AuthContext = createContext<AuthValue | null>(null);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [me, setMeState] = useState<Me | null>(null);
+  const [status, setStatus] = useState<Status>("loading");
+
+  const setMe = useCallback((value: Me) => {
+    setMeState(value);
+    setStatus("authenticated");
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const value = await api<Me>("/auth/me");
+      setMe(value);
+      return value;
+    } catch (error) {
+      setMeState(null);
+      setStatus(error instanceof ApiError && error.status === 401 ? "anonymous" : "error");
+      return null;
+    }
+  }, [setMe]);
+
+  useEffect(() => {
+    // Initial session check; state is only set from the async callbacks.
+    let cancelled = false;
+    api<Me>("/auth/me")
+      .then((value) => {
+        if (!cancelled) setMe(value);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setStatus(error instanceof ApiError && error.status === 401 ? "anonymous" : "error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [setMe]);
+
+  const logout = useCallback(async () => {
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } finally {
+      setMeState(null);
+      setStatus("anonymous");
+    }
+  }, []);
+
+  const switchOrganization = useCallback(
+    async (slug: string) => {
+      await api("/organizations/current", { method: "POST", body: { slug } });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const value = useMemo<AuthValue>(() => {
+    const currentOrg =
+      me?.organizations.find((o) => o.slug === me.current_organization) ?? null;
+    return { status, me, currentOrg, refresh, setMe, logout, switchOrganization };
+  }, [status, me, refresh, setMe, logout, switchOrganization]);
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthValue {
+  const value = useContext(AuthContext);
+  if (!value) throw new Error("useAuth must be used inside <AuthProvider>");
+  return value;
+}

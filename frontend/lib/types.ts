@@ -1,0 +1,263 @@
+// Mirrors backend/app/schemas/*.py. Keep in sync when the API changes.
+
+export type Role = "owner" | "admin" | "analyst" | "viewer";
+export type DmarcPolicy = "none" | "quarantine" | "reject";
+export type DomainStatus = "pending" | "active" | "disabled";
+export type DnsCheckStatus = "valid" | "missing" | "malformed" | "multiple" | "timeout" | "error";
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+// --- auth / organizations
+export interface OrganizationSummary {
+  slug: string;
+  name: string;
+  role: Role;
+  status: "active" | "suspended";
+}
+
+export interface Me {
+  user: { email: string; full_name: string | null; email_verified: boolean };
+  organizations: OrganizationSummary[];
+  current_organization: string | null;
+  csrf_token: string;
+}
+
+export interface Member {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+  joined_at: string;
+  is_you: boolean;
+}
+
+export interface Message {
+  detail: string;
+}
+
+// --- domains
+export interface Domain {
+  id: string;
+  domain_name: string;
+  status: DomainStatus;
+  dmarc_policy: DmarcPolicy | null;
+  subdomain_policy: DmarcPolicy | null;
+  pct: number | null;
+  dns_checked_at: string | null;
+  created_at: string;
+}
+
+export interface DnsRecordInstruction {
+  record_type: string;
+  name: string;
+  value: string | null;
+  publisher: "customer" | "platform";
+  note: string;
+}
+
+export interface ReportingSetup {
+  domain_name: string;
+  reporting_address: string;
+  dmarc_status: DnsCheckStatus | null;
+  authorization_status: DnsCheckStatus | null;
+  dmarc_record: DnsRecordInstruction;
+  authorization_record: DnsRecordInstruction;
+  dns_record_detected: boolean;
+  verified: boolean;
+  reports_received: boolean;
+  last_checked_at: string | null;
+}
+
+export interface DnsCheck {
+  check_type: "dmarc" | "report_authorization";
+  queried_name: string;
+  status: DnsCheckStatus;
+  value: string | null;
+  detail: string | null;
+  checked_at: string;
+}
+
+// --- analytics
+export interface Period {
+  start: string;
+  end: string;
+}
+
+export interface MessageSummary {
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+  dmarc_pass_rate: number | null;
+  dkim_aligned_pass: number;
+  spf_aligned_pass: number;
+  both_aligned_pass: number;
+  dkim_raw_pass: number;
+  spf_raw_pass: number;
+  disposition_none: number;
+  disposition_quarantine: number;
+  disposition_reject: number;
+}
+
+export interface DomainReportingStatus {
+  id: string;
+  domain_name: string;
+  status: DomainStatus;
+  dmarc_policy: DmarcPolicy | null;
+  dns_checked_at: string | null;
+  reports_received: boolean;
+  last_report_at: string | null;
+  messages: number;
+  dmarc_pass: number;
+}
+
+export interface ReportListItem {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  reporter_org: string;
+  external_report_id: string;
+  date_begin: string;
+  date_end: string;
+  policy_p: DmarcPolicy;
+  records: number;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+}
+
+export interface SourceSummary {
+  source_ip: string;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+  dmarc_pass_rate: number | null;
+  dkim_aligned_pass: number;
+  spf_aligned_pass: number;
+  reports: number;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface Overview {
+  period: Period;
+  domain_id: string | null;
+  summary: MessageSummary;
+  reports: number;
+  domains: DomainReportingStatus[];
+  recent_reports: ReportListItem[];
+  top_sources: SourceSummary[];
+}
+
+export interface TrendPoint {
+  date: string;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+  dkim_aligned_pass: number;
+  spf_aligned_pass: number;
+}
+
+export interface Trends {
+  period: Period;
+  interval: "day" | "week";
+  points: TrendPoint[];
+}
+
+export interface AuthResult {
+  method: "spf" | "dkim";
+  domain: string;
+  result: string;
+  selector: string | null;
+  scope: string | null;
+  human_result: string | null;
+  aligned: boolean | null;
+}
+
+export interface DmarcRecord {
+  id: string;
+  source_ip: string;
+  message_count: number;
+  header_from: string;
+  envelope_from: string | null;
+  envelope_to: string | null;
+  disposition: "none" | "quarantine" | "reject";
+  eval_dkim: "pass" | "fail" | null;
+  eval_spf: "pass" | "fail" | null;
+  dmarc_pass: boolean;
+  override_reasons: { type: string; comment: string }[];
+  auth_results: AuthResult[];
+}
+
+export interface ReportDetail {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  reporter_org: string;
+  reporter_email: string | null;
+  external_report_id: string;
+  date_begin: string;
+  date_end: string;
+  received_at: string;
+  policy: {
+    domain: string;
+    p: DmarcPolicy;
+    sp: DmarcPolicy | null;
+    pct: number | null;
+    adkim: "r" | "s" | null;
+    aspf: "r" | "s" | null;
+    fo: string | null;
+  };
+  summary: MessageSummary;
+  records: Page<DmarcRecord>;
+}
+
+export interface SourceRecord extends DmarcRecord {
+  report_id: string;
+  reporter_org: string;
+  domain_name: string;
+  date_begin: string;
+  date_end: string;
+}
+
+export interface Breakdown {
+  key: string;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+}
+
+export interface SourceDetail {
+  source_ip: string;
+  period: Period;
+  summary: MessageSummary;
+  header_from: Breakdown[];
+  reporters: Breakdown[];
+  records: Page<SourceRecord>;
+}
+
+export interface IngestionAttachment {
+  filename: string | null;
+  size_bytes: number;
+  detected_type: string | null;
+  status: string;
+  rejection_reason: string | null;
+  job_status: string | null;
+  job_error_code: string | null;
+  reports: number;
+}
+
+export interface IngestionLog {
+  id: string;
+  received_at: string;
+  message_date: string | null;
+  sender: string | null;
+  domain_name: string | null;
+  status: string;
+  error_code: string | null;
+  attachments: IngestionAttachment[];
+}

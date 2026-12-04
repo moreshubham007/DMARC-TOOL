@@ -1,0 +1,141 @@
+"use client";
+
+import { Check, ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { formatExact } from "@/lib/format";
+
+export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast.error("Copy failed. Select the text and copy it manually.");
+    }
+  }
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={copy} aria-label={label}>
+      {copied ? <Check /> : <Copy />}
+      {copied ? "Copied" : label}
+    </Button>
+  );
+}
+
+export function CodeValue({ value }: { value: string }) {
+  return (
+    <code className="block break-all rounded-md border bg-muted px-3 py-2 font-mono text-sm">
+      {value}
+    </code>
+  );
+}
+
+export function Pagination({
+  page,
+  pageSize,
+  total,
+  onPage,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPage: (page: number) => void;
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (total === 0) return null;
+  const first = (page - 1) * pageSize + 1;
+  const last = Math.min(total, page * pageSize);
+  return (
+    <nav
+      aria-label="Pagination"
+      className="flex items-center justify-between gap-2 pt-3 text-sm text-muted-foreground"
+    >
+      <span>
+        {formatExact(first)}–{formatExact(last)} of {formatExact(total)}
+      </span>
+      <div className="flex items-center gap-1">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={page <= 1}
+          onClick={() => onPage(page - 1)}
+          aria-label="Previous page"
+        >
+          <ChevronLeft />
+        </Button>
+        <span className="px-2">
+          Page {page} of {pages}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={page >= pages}
+          onClick={() => onPage(page + 1)}
+          aria-label="Next page"
+        >
+          <ChevronRight />
+        </Button>
+      </div>
+    </nav>
+  );
+}
+
+/** Stat tile: label · value · optional secondary line (sentence case, no trailing colon). */
+export function StatTile({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: string;
+  detail?: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border bg-card p-4">
+      <p className="text-sm text-muted-foreground">{label}</p>
+      <p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p>
+      {detail && <p className="mt-1 text-xs text-muted-foreground">{detail}</p>}
+    </div>
+  );
+}
+
+/** Single-value meter: fill = the share, track = a lighter step of the same hue. */
+export function Meter({
+  label,
+  value,
+  total,
+  hint,
+}: {
+  label: string;
+  value: number;
+  total: number;
+  hint?: string;
+}) {
+  const share = total > 0 ? value / total : 0;
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <span>{label}</span>
+        <span className="tabular-nums">
+          <span className="font-medium">{(share * 100).toFixed(1)}%</span>
+          <span className="text-muted-foreground"> · {formatExact(value)} msgs</span>
+        </span>
+      </div>
+      <div
+        className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-series-pass/15"
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(share * 100)}
+      >
+        <div className="h-full rounded-full bg-series-pass" style={{ width: `${share * 100}%` }} />
+      </div>
+      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}

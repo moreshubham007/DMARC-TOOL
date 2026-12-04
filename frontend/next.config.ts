@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { NextConfig } from "next";
 
+// Where the Next.js server forwards /api/* (server-side only; never sent to the browser).
+// The browser always calls the same origin, so session cookies stay first-party and no
+// CORS is needed. In production Nginx routes /api to FastAPI directly (Phase 8).
+const API_INTERNAL_URL = process.env.API_INTERNAL_URL ?? "http://127.0.0.1:8000";
+
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
@@ -13,6 +18,12 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
+  },
+  async redirects() {
+    return [{ source: "/", destination: "/dashboard", permanent: false }];
+  },
+  async rewrites() {
+    return [{ source: "/api/:path*", destination: `${API_INTERNAL_URL}/api/:path*` }];
   },
 };
 
