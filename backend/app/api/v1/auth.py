@@ -44,6 +44,7 @@ def _me(db: DbSession, user: User, session: UserSession) -> MeResponse:
             email=user.email,
             full_name=user.full_name,
             email_verified=user.email_verified_at is not None,
+            is_platform_admin=user.is_platform_admin,
         ),
         organizations=[
             OrganizationSummary(slug=org.slug, name=org.name, role=role, status=org.status)

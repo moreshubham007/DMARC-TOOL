@@ -5,9 +5,13 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. An owner-only
-"Danger zone" settings page (audit log, ownership transfer) was added outside the phase
-sequence — see [DEVELOPMENT.md](DEVELOPMENT.md) → *Additional: Owner danger zone*.
+**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. Two additions
+outside the phase sequence — see [DEVELOPMENT.md](DEVELOPMENT.md):
+an owner-only "Danger zone" settings page (audit log, ownership transfer), and a
+platform-wide admin panel (`/platform/...`) for managing every organization and user
+across tenants. Grant the first platform admin with
+`python -m app.cli grant-platform-admin <email>` (see *Additional: Platform admin panel*);
+there is no other way to get that access.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 
 ## Layout

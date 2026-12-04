@@ -21,10 +21,73 @@ export interface OrganizationSummary {
 }
 
 export interface Me {
-  user: { email: string; full_name: string | null; email_verified: boolean };
+  user: {
+    email: string;
+    full_name: string | null;
+    email_verified: boolean;
+    is_platform_admin: boolean;
+  };
   organizations: OrganizationSummary[];
   current_organization: string | null;
   csrf_token: string;
+}
+
+// --- platform admin (cross-tenant; is_platform_admin only)
+export interface PlatformOrganization {
+  id: string;
+  slug: string;
+  name: string;
+  status: "active" | "suspended";
+  created_at: string;
+  member_count: number;
+  domain_count: number;
+  owner_email: string | null;
+}
+
+export interface PlatformOrgMember {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+}
+
+export interface PlatformOrganizationDetail {
+  id: string;
+  slug: string;
+  name: string;
+  status: "active" | "suspended";
+  created_at: string;
+  domain_count: number;
+  members: PlatformOrgMember[];
+  domain_names: string[];
+}
+
+export interface PlatformUser {
+  id: string;
+  email: string;
+  full_name: string | null;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  email_verified: boolean;
+  created_at: string;
+  organization_count: number;
+}
+
+export interface PlatformUserOrg {
+  slug: string;
+  name: string;
+  role: Role;
+}
+
+export interface PlatformUserDetail {
+  id: string;
+  email: string;
+  full_name: string | null;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  email_verified: boolean;
+  created_at: string;
+  organizations: PlatformUserOrg[];
 }
 
 export interface Member {

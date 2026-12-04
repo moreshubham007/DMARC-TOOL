@@ -22,6 +22,7 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 7     | Frontend dashboard                   | Done        | 2026-12-04 |
 | 8     | Production hardening                 | Next        |            |
 | —     | Owner danger zone (additional, not a plan phase) | Done | 2026-12-04 |
+| —     | Platform admin panel (additional, not a plan phase) | Done | 2026-12-04 |
 
 ---
 
@@ -1119,3 +1120,126 @@ No migration: both features read/write existing tables (`audit_logs`, `organizat
 - [ ] **No notification email when ownership transfers.** The new owner and the former
   owner both find out only by noticing the UI changed. Consider an email, similar to
   the invitation/reset emails, if this is used for real handoffs.
+
+---
+
+## Additional: Platform admin panel
+
+**Status:** Done (2026-12-04). Also not one of the plan's 8 phases — asked for directly,
+immediately after the owner danger zone above. That earlier addition deliberately
+covered only the *in-organization* reading of "admin panel for the owner"; this one is
+the other reading explicitly confirmed with the product owner beforehand: a
+platform-wide operator identity that crosses every tenant, to manage every organization
+and every user, including creation and deletion.
+
+### What was built
+
+| Area | Files |
+| ---- | ----- |
+| Identity | [database/models/tenancy.py](backend/app/database/models/tenancy.py): `User.is_platform_admin` (boolean, default false). **No HTTP endpoint can set it** — see *Granting access* below. |
+| Schema fix (prerequisite) | Migration `dae99058189b`: `audit_logs.organization_id` / `audit_logs.actor_user_id` changed from `ON DELETE RESTRICT` to `ON DELETE SET NULL`. Without this, no organization or user that ever did anything (i.e. all of them, since creating either writes an audit entry) could ever be hard-deleted without destroying its own audit trail - see *A schema bug this surfaced* below. |
+| Auth dependency | [api/deps.py](backend/app/api/deps.py): `PlatformAdmin`, independent of `OrgContext`/`Permission` (which are always scoped to one organization). A platform admin may belong to zero, one or many organizations; this check never looks at which one is selected. |
+| Service | [services/platform_admin_service.py](backend/app/services/platform_admin_service.py): list/search/detail for organizations and users; create an organization for an existing verified user; suspend/reactivate/delete for both. |
+| API | [api/v1/platform.py](backend/app/api/v1/platform.py), prefix `/platform`: `GET/POST /organizations`, `GET/POST…/{id}/suspend`, `…/reactivate`, `DELETE …/{id}`; the same four shapes under `/users`. |
+| Schemas | [schemas/platform.py](backend/app/schemas/platform.py). Reuses the existing `Page[T]`. |
+| Granting access | [app/cli.py](backend/app/cli.py): `python -m app.cli grant-platform-admin <email>` / `revoke-platform-admin` / `list-platform-admins`. Run from a shell on the server, never over HTTP. |
+| Frontend | New route group [app/(platform)/platform/](frontend/app/\(platform\)/platform/) - organizations list + detail, users list + detail - with its **own layout**, independent of `AppShell` (see decision 2). Entry points: a "Platform admin" item in the user menu, and a fallback link on the "you have no organization" screen, both only when `me.user.is_platform_admin`. |
+
+### Granting the first platform admin
+
+```bash
+cd backend && source .venv/Scripts/activate
+python -m app.cli grant-platform-admin you@example.com
+```
+
+Deliberately **not** reachable from any API endpoint: there is no request an attacker
+(or a bug) could ever send to create or escalate to a platform admin. Only someone with
+shell access to the deployment can do it - the same trust boundary as `createsuperuser`
+in other frameworks.
+
+### Deletion rules (plan §5.3: no cascading deletion of historical data)
+
+- **An organization can be hard-deleted only if it has zero domains - meaning none
+  were ever added, not merely that they are all disabled.** Disabling a domain keeps
+  its row (and its history) by design, so it never lowers this count. Because every
+  tenant-owned table is reachable only through a domain (directly or through a
+  reporting endpoint), zero domains transitively guarantees zero reports, records,
+  attachments and ingestion history - there is nothing to lose. An organization that
+  ever had a domain can only be suspended, never deleted, through this panel. In
+  practice this makes "delete" a cleanup tool for empty/abandoned organizations, not
+  a general-purpose one - which is the point.
+- **A user can be hard-deleted only if none of their organizations would be left
+  without an owner.** If they are the sole owner anywhere, deletion is blocked with
+  the organization's name; the operator transfers ownership (plan addition: owner
+  danger zone, above) or deletes that empty organization first.
+- **Suspending** either is reversible and takes effect immediately:
+  `authenticate_session` and `login` already check `User.is_active` and
+  `Organization.status` on every request (this predates the panel - Phase 2/3 - the
+  panel just gives an operator a way to flip them).
+
+### A schema bug this surfaced
+
+Building "delete an organization" exposed a design bug that was already lying latent
+in the schema since Phase 2: `audit_logs.organization_id` and `audit_logs.actor_user_id`
+were both `ON DELETE RESTRICT`. Since creating an organization (or a user doing
+anything at all) always writes an audit log row, **no organization or user could ever
+have been hard-deleted**, by any feature, present or future, without first destroying
+its own audit trail - the exact opposite of what an audit trail is for. Changed both to
+`ON DELETE SET NULL`: the historical record of *what happened* now survives deletion;
+only the dangling link to *who/where* it happened to is cleared (already handled
+gracefully - `AuditLogEntry.actor_email` was already nullable, for "system" actions).
+
+### Decisions
+
+1. **Scope confirmed before writing any code.** The previous addition (owner danger
+   zone) had already surfaced this exact ambiguity and asked; this request named the
+   other option explicitly, so no further question was needed, but the distinction
+   stayed load-bearing in the design: this identity is intentionally outside
+   `OrgContext`/`Permission` entirely, not a new value within them.
+2. **Separate frontend route group, not nested in `AppShell`.** `AppShell` requires a
+   `currentOrg` (plan §4.3's "pick an organization" gate); a pure operator account
+   could have zero organizations and would be permanently stuck behind it. `(platform)`
+   has its own layout and never asks for an organization.
+3. **Creating an organization still requires an existing, *verified* user as owner -
+   never a new account.** Self-service registration stays the only way a new person
+   joins the platform; this is onboarding for someone already on it, not a bypass.
+4. **Fixed a misleading error message before it ever shipped** (caught while writing
+   the first test, not after): "disable its domains first" would have told the
+   operator to do something that can never actually unblock deletion, since disabling
+   is deliberately non-destructive. Corrected to state plainly that an organization
+   which ever had a domain can only be suspended.
+5. **Button contrast:** the shared `Button` component's `variant="destructive"`
+   (10%-opacity red fill, red text) fails WCAG contrast as a page action trigger -
+   nothing else in the app had used that variant as a trigger before this (existing
+   destructive actions use the default outline trigger with the dialog's *confirm*
+   button carrying the destructive color, via `ConfirmButton`'s `destructive` prop).
+   Followed that existing pattern instead of patching the shared primitive.
+
+### Verification (2026-12-04)
+
+| Check | Result |
+| ----- | ------ |
+| [test_platform_admin_api.py](backend/tests/test_platform_admin_api.py) (16 tests, real PostgreSQL) | A regular user - even an organization owner - gets 403 on every platform route; anonymous gets 401; list/search/detail for organizations and users with accurate member/domain/organization counts; create an organization for an existing verified user (404 for an unknown email, 400 for an unverified one); suspend locks every member out immediately and reactivate restores access; **an organization that ever had a domain cannot be deleted (409), even after that domain is disabled**; an empty organization can be deleted; suspending a user blocks login immediately (401, even with the correct password) and reactivating restores it; a platform admin cannot suspend or delete their own account; **deleting the sole owner of an organization is blocked (409) and leaves it untouched**; deleting a non-sole-owner works and revokes their sessions; **deleting a user preserves their past audit log entries, only clearing the actor link** |
+| [test_cli.py](backend/tests/test_cli.py) (4 tests, run against the isolated test database via a monkeypatched `session_scope`, never the real one) | Grant then revoke; granting is idempotent and reports an unknown email distinctly; listing with none yet; the grant itself is audited with no actor (an operator action via shell access, not a session) |
+| Mutation checks | Removing the `is_platform_admin` check, the sole-owner guard on user deletion, or the domain-count guard on organization deletion each makes its corresponding test fail |
+| Frontend: [tests/platform-admin.test.tsx](frontend/tests/platform-admin.test.tsx) (12 tests) | Layout gating (anonymous redirected, non-admin blocked even as an org owner, admin sees the shell); organizations list + create (success and the backend's error shown); suspend, delete-when-empty, and the backend's refusal shown when deletion is blocked; users list; suspend; the backend's sole-owner refusal shown; **self-view hides Suspend/Delete entirely** |
+| Mutation check (frontend) | Removing the platform-admin gate in the layout fails the corresponding test |
+| Live check (CLI + dev API, real dev database) | `python -m app.cli grant-platform-admin smoke@example.com` → granted and listed; logged in as that account via the real API; `GET /platform/organizations` and `/platform/users` returned the real dev data (1 organization, 2 domains, 1 user); `DELETE` on the organization with domains correctly refused with 409 and the corrected message |
+| Browser screenshots (Playwright, scratchpad only) | Organizations list (real counts), organization detail (real members and domain names), users list (real "Platform admin" badge), and the self-view correctly hiding Suspend/Delete with the explanatory line - all reviewed by eye |
+| Accessibility (axe-core, WCAG A/AA) | First pass found **1 real violation** (the destructive-variant trigger button, decision 5); fixed; **0 violations** on all 4 pages after the fix |
+| Full suite | Backend: **268 passed** (`REQUIRE_DATABASE=1`); ruff and strict mypy (79 files) clean; `alembic check` clean. Frontend: **44 passed**; lint, typecheck and build clean (routes `/platform`, `/platform/organizations[/…]`, `/platform/users[/…]` all present). |
+
+### Known issues and follow-ups
+
+- [ ] **No audit-log viewer for the platform admin's own actions across organizations.**
+  Each affected organization's own "danger zone" audit log shows platform-initiated
+  actions tagged `platform.*`, but there is no single cross-tenant feed of them yet.
+- [ ] **No pagination guard against a very large `search=""` result for autocomplete-style
+  typing on the frontend** (every keystroke re-queries). Fine at today's scale; add
+  debouncing if it becomes a real list.
+- [ ] **No notification to affected members when their organization is suspended or
+  deleted**, or to a user when their account is suspended. They simply find out the
+  next time they try to do anything (plan §10's "loading, empty, error" states already
+  cover the 401/403 they'd see).
+- [ ] **CLI has no `--yes`/non-interactive safety prompt.** It's intentionally a blunt,
+  direct instrument; consider confirmation if it ever grows destructive subcommands.

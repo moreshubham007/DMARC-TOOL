@@ -56,6 +56,22 @@ def get_verified_auth(auth: CurrentAuth) -> AuthContext:
 VerifiedAuth = Annotated[AuthContext, Depends(get_verified_auth)]
 
 
+def get_platform_admin(auth: VerifiedAuth) -> User:
+    """Platform-wide operator access, crossing every tenant.
+
+    Deliberately separate from OrgContext/Permission (which are always scoped to one
+    organization): a platform admin may belong to zero, one or many organizations, and
+    this check never depends on which one (if any) is currently selected. There is no
+    HTTP path that can set `is_platform_admin`; see app/cli.py.
+    """
+    if not auth.user.is_platform_admin:
+        raise PermissionDeniedError("You do not have permission to do this.")
+    return auth.user
+
+
+PlatformAdmin = Annotated[User, Depends(get_platform_admin)]
+
+
 def get_org_context(auth: VerifiedAuth, db: DbSession) -> OrgContext:
     try:
         return org_service.resolve_context(db, auth.session, auth.user)

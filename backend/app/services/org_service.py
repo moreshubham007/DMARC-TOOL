@@ -69,14 +69,14 @@ class OrgContext:
 # --------------------------------------------------------------------------- organizations
 
 
-def _validate_org_name(name: str) -> str:
+def validate_org_name(name: str) -> str:
     cleaned = " ".join(name.split())
     if not 2 <= len(cleaned) <= 200:
         raise ValidationError("Organization name must be 2 to 200 characters.")
     return cleaned
 
 
-def _unique_slug(db: Session, name: str) -> str:
+def unique_org_slug(db: Session, name: str) -> str:
     base = _SLUG_CHARS.sub("-", name.lower()).strip("-")[:50].strip("-") or "org"
     slug = base
     while db.scalar(select(exists().where(Organization.slug == slug))):
@@ -85,7 +85,7 @@ def _unique_slug(db: Session, name: str) -> str:
 
 
 def create_organization(db: Session, *, name: str, owner: User) -> Organization:
-    organization = Organization(name=_validate_org_name(name), slug=_unique_slug(db, name))
+    organization = Organization(name=validate_org_name(name), slug=unique_org_slug(db, name))
     db.add(organization)
     db.flush()
     db.add(
@@ -152,7 +152,7 @@ def switch_organization(db: Session, session: UserSession, user: User, slug: str
 def update_organization(db: Session, ctx: OrgContext, *, name: str) -> Organization:
     ctx.require(Permission.ORGANIZATION_UPDATE)
     old = ctx.organization.name
-    ctx.organization.name = _validate_org_name(name)
+    ctx.organization.name = validate_org_name(name)
     record_audit(
         db,
         action="organization.updated",

@@ -49,7 +49,13 @@ export function fakeApi(): FakeApi {
 
 export function me(role: Role = "owner", overrides: Partial<Me["user"]> = {}): Me {
   return {
-    user: { email: "owner@acme.example", full_name: "Olivia Owner", email_verified: true, ...overrides },
+    user: {
+      email: "owner@acme.example",
+      full_name: "Olivia Owner",
+      email_verified: true,
+      is_platform_admin: false,
+      ...overrides,
+    },
     organizations: [
       { slug: "acme", name: "Acme", role, status: "active" },
       { slug: "beta", name: "Beta", role: "viewer", status: "active" },

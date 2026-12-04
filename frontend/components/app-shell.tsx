@@ -140,6 +140,13 @@ function UserMenu() {
             <Settings /> Settings
           </Link>
         </DropdownMenuItem>
+        {me.user.is_platform_admin && (
+          <DropdownMenuItem asChild>
+            <Link href="/platform/organizations">
+              <ShieldAlert /> Platform admin
+            </Link>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={async () => {
@@ -206,9 +213,18 @@ function NoOrganization() {
           <OrgSwitcher />
         </>
       ) : (
-        <p className="text-sm text-muted-foreground">
-          You are not a member of any organization. Ask an owner or admin to invite you.
-        </p>
+        <>
+          <p className="text-sm text-muted-foreground">
+            You are not a member of any organization. Ask an owner or admin to invite you.
+          </p>
+          {me?.user.is_platform_admin && (
+            <Button asChild variant="outline">
+              <Link href="/platform/organizations">
+                <ShieldAlert /> Go to platform admin
+              </Link>
+            </Button>
+          )}
+        </>
       )}
     </div>
   );

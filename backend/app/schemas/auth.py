@@ -36,6 +36,7 @@ class UserOut(BaseModel):
     email: str
     full_name: str | None
     email_verified: bool
+    is_platform_admin: bool
 
 
 class OrganizationSummary(BaseModel):
