@@ -1,0 +1,49 @@
+"""Celery application. Broker: Redis. PostgreSQL stays the source of truth for job state.
+
+Run (from backend/):
+    celery -A app.workers.celery_app worker -Q default -l info     # DNS checks, requeue
+    celery -A app.workers.celery_app beat -l info                  # schedules
+
+Parse jobs go to the separate `parsing` queue, consumed by the Phase 5 parser worker.
+"""
+
+from datetime import timedelta
+
+from celery import Celery
+
+from app.core.config import get_settings
+
+DEFAULT_QUEUE = "default"
+PARSE_QUEUE = "parsing"
+PARSE_TASK_NAME = "app.workers.tasks.parse_attachment"
+
+
+def create_celery() -> Celery:
+    settings = get_settings()
+    app = Celery("dmarc", broker=str(settings.redis_url), include=["app.workers.tasks"])
+    app.conf.update(
+        task_serializer="json",
+        accept_content=["json"],
+        task_ignore_result=True,
+        task_acks_late=True,  # a crashed worker's task is redelivered
+        task_reject_on_worker_lost=True,
+        worker_prefetch_multiplier=1,
+        task_default_queue=DEFAULT_QUEUE,
+        task_routes={PARSE_TASK_NAME: {"queue": PARSE_QUEUE}},
+        timezone="UTC",
+        broker_connection_retry_on_startup=True,
+        beat_schedule={
+            "recheck-domain-dns": {
+                "task": "app.workers.tasks.schedule_dns_rechecks",
+                "schedule": timedelta(minutes=settings.dns_recheck_interval_minutes),
+            },
+            "requeue-undispatched-jobs": {
+                "task": "app.workers.tasks.requeue_undispatched_jobs",
+                "schedule": timedelta(minutes=5),
+            },
+        },
+    )
+    return app
+
+
+celery_app = create_celery()

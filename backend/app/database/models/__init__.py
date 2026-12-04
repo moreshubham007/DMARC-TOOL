@@ -1,0 +1,31 @@
+"""All ORM models. Importing this package registers every table on Base.metadata."""
+
+from app.database.models.audit import AuditLog
+from app.database.models.base import Base
+from app.database.models.domain import DnsCheck, Domain, ReportingEndpoint
+from app.database.models.ingestion import (
+    Attachment,
+    EmailIngestion,
+    MailboxAccount,
+    ProcessingJob,
+)
+from app.database.models.report import AuthResult, DmarcRecord, DmarcReport
+from app.database.models.tenancy import Organization, OrganizationMember, User
+
+__all__ = [
+    "Attachment",
+    "AuditLog",
+    "AuthResult",
+    "Base",
+    "DmarcRecord",
+    "DmarcReport",
+    "DnsCheck",
+    "Domain",
+    "EmailIngestion",
+    "MailboxAccount",
+    "Organization",
+    "OrganizationMember",
+    "ProcessingJob",
+    "ReportingEndpoint",
+    "User",
+]

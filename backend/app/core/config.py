@@ -1,0 +1,81 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, RedisDsn, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+# Repository root .env (backend/app/core/config.py -> repo root)
+_ROOT_ENV = _REPO_ROOT / ".env"
+
+_MB = 1024 * 1024
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=_ROOT_ENV,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = "development"
+    app_secret_key: SecretStr
+    database_url: SecretStr
+    redis_url: RedisDsn
+
+    # --- Reporting addresses (Phase 3) ---
+    reporting_domain: str = "reports.example-saas.com"
+    reporting_local_part: str = Field(default="reports", pattern=r"^[a-z0-9][a-z0-9.-]{0,30}$")
+    # Dedicated key for deriving per-endpoint tokens. Changing it changes every
+    # address shown in the UI, so treat it as long-lived.
+    reporting_token_secret: SecretStr
+
+    # --- DNS (Phase 3) ---
+    dns_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    dns_recheck_interval_minutes: int = Field(default=360, ge=5)
+
+    # --- Central mailbox (Phase 4) ---
+    imap_host: str = ""
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    imap_username: str = ""
+    imap_password: SecretStr = SecretStr("")
+    imap_folder: str = "INBOX"
+    # Header the mail provider adds with the actual envelope recipient. Only the
+    # top-most instance is trusted. Must match the provider (see DEVELOPMENT.md).
+    imap_recipient_header: str = "Delivered-To"
+    imap_max_messages_per_poll: int = Field(default=100, ge=1, le=1000)
+    mailbox_poll_interval_seconds: int = Field(default=60, ge=10)
+
+    # --- Ingestion limits (Phase 4) ---
+    max_email_size_mb: int = Field(default=25, ge=1)
+    max_attachment_size_mb: int = Field(default=15, ge=1)
+    max_attachments_per_email: int = Field(default=20, ge=1)
+    max_decompressed_size_mb: int = Field(default=100, ge=1)
+    max_compression_ratio: int = Field(default=200, ge=10)
+    max_zip_members: int = Field(default=5, ge=1)
+    max_ingestion_attempts: int = Field(default=5, ge=1)
+    storage_dir: Path = _REPO_ROOT / "data" / "storage"
+    raw_report_retention_days: int = Field(default=90, ge=0)
+
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def max_email_bytes(self) -> int:
+        return self.max_email_size_mb * _MB
+
+    @property
+    def max_attachment_bytes(self) -> int:
+        return self.max_attachment_size_mb * _MB
+
+    @property
+    def max_decompressed_bytes(self) -> int:
+        return self.max_decompressed_size_mb * _MB
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,133 @@
+"""Enumerations stored as VARCHAR + CHECK constraint (not native PostgreSQL ENUM types).
+
+VARCHAR + CHECK keeps Alembic migrations simple when values are added later.
+The stored value is always the enum *value* (lowercase string).
+"""
+
+from enum import StrEnum
+
+
+class OrganizationStatus(StrEnum):
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+
+
+class MemberRole(StrEnum):
+    OWNER = "owner"
+    ADMIN = "admin"
+    ANALYST = "analyst"
+    VIEWER = "viewer"
+
+
+class DomainStatus(StrEnum):
+    PENDING = "pending"  # added, reporting not yet verified
+    ACTIVE = "active"  # reporting configuration verified
+    DISABLED = "disabled"
+
+
+class DmarcPolicy(StrEnum):
+    NONE = "none"
+    QUARANTINE = "quarantine"
+    REJECT = "reject"
+
+
+class AlignmentMode(StrEnum):
+    RELAXED = "r"
+    STRICT = "s"
+
+
+class EndpointStatus(StrEnum):
+    ACTIVE = "active"
+    REVOKED = "revoked"
+
+
+class DnsCheckType(StrEnum):
+    DMARC = "dmarc"  # _dmarc.<domain> TXT
+    REPORT_AUTHORIZATION = "report_authorization"  # <domain>._report._dmarc.<reporting domain>
+
+
+class DnsCheckStatus(StrEnum):
+    VALID = "valid"
+    MISSING = "missing"
+    MALFORMED = "malformed"
+    MULTIPLE = "multiple"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+
+
+class MailboxProvider(StrEnum):
+    IMAP = "imap"
+
+
+class MailboxStatus(StrEnum):
+    ACTIVE = "active"
+    DISABLED = "disabled"
+    ERROR = "error"
+
+
+class IngestionStatus(StrEnum):
+    RECEIVED = "received"
+    UNMATCHED = "unmatched"
+    QUARANTINED = "quarantined"
+    EXTRACTED = "extracted"
+    DUPLICATE = "duplicate"  # same Message-ID already ingested for this endpoint
+    REJECTED = "rejected"
+    FAILED = "failed"  # gave up after max attempts
+
+
+class AttachmentStatus(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    QUARANTINED = "quarantined"
+    PARSED = "parsed"
+    FAILED = "failed"
+
+
+class JobTaskType(StrEnum):
+    EXTRACT_ATTACHMENTS = "extract_attachments"
+    PARSE_ATTACHMENT = "parse_attachment"
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class Disposition(StrEnum):
+    NONE = "none"
+    QUARANTINE = "quarantine"
+    REJECT = "reject"
+
+
+class PolicyEvalResult(StrEnum):
+    """Reporter-evaluated (aligned) result from <policy_evaluated>."""
+
+    PASS = "pass"  # noqa: S105  # DMARC result value, not a password
+    FAIL = "fail"
+
+
+class AuthMethod(StrEnum):
+    SPF = "spf"
+    DKIM = "dkim"
+
+
+class AuthResultValue(StrEnum):
+    """Raw SPF/DKIM result from <auth_results> (union of RFC 7489 Appendix C values)."""
+
+    NONE = "none"
+    PASS = "pass"  # noqa: S105  # DMARC result value, not a password
+    FAIL = "fail"
+    SOFTFAIL = "softfail"
+    NEUTRAL = "neutral"
+    POLICY = "policy"
+    TEMPERROR = "temperror"
+    PERMERROR = "permerror"
+
+
+class SpfScope(StrEnum):
+    MFROM = "mfrom"
+    HELO = "helo"

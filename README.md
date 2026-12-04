@@ -1,0 +1,155 @@
+# DMARC Analyzer
+
+A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
+
+> **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
+> architecture, security rules and the phase checklist.
+
+**Current phase:** Phases 0, 1 and 4 done; Phase 3 done at the service level (its API
+endpoints wait for Phase 2). Phase 2 (authentication and tenancy) is next.
+[DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
+
+## Layout
+
+```text
+backend/    FastAPI API, (later) IMAP collector and Celery workers - Python 3.11+
+frontend/   Next.js 16 + React + TypeScript + Tailwind
+docker-compose.yml   Local PostgreSQL 16 and Redis 7
+.env.example         Configuration template (copy to .env)
+```
+
+## Prerequisites
+
+- Python 3.11+
+- Node.js 22+ and npm
+- Docker Desktop (with Docker Compose v2)
+
+## First-time setup
+
+All commands run from the repository root. Windows examples use Git Bash; PowerShell
+equivalents are noted where they differ.
+
+### 1. Configuration
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and replace every `replace-me` value. Use the **same** password in
+`POSTGRES_PASSWORD` and in `DATABASE_URL`. Generate secrets with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+`.env` is gitignored - never commit it.
+
+Keep `127.0.0.1` (not `localhost`) as the host in `DATABASE_URL` and `REDIS_URL`. On
+Windows, `localhost` tries IPv6 first, and the connection hangs because the containers
+only listen on IPv4.
+
+### 2. Start PostgreSQL and Redis
+
+```bash
+docker compose up -d
+docker compose ps        # both services should become "healthy"
+```
+
+### 3. Backend
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/Scripts/activate     # PowerShell: .venv\Scripts\Activate.ps1   macOS/Linux: source .venv/bin/activate
+pip install -e ".[dev]"
+alembic upgrade head              # create/upgrade the database schema
+uvicorn app.main:app --reload --port 8000
+```
+
+- Liveness: <http://localhost:8000/api/v1/health>
+- Readiness (checks PostgreSQL + Redis): <http://localhost:8000/api/v1/health/ready>
+- API docs (development only): <http://localhost:8000/docs>
+
+### 4. Frontend
+
+In a second terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open <http://localhost:3000>. The page shows whether the API is reachable.
+
+The frontend reads `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000/api/v1`).
+To override it, put it in `frontend/.env.local`.
+
+### 5. Background services (optional for UI work)
+
+Run each in its own terminal from `backend/` with the venv active:
+
+```bash
+# Celery worker: DNS checks and re-sending undispatched jobs
+celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo is required on Windows
+
+# Celery beat: scheduled DNS rechecks and job re-dispatch
+celery -A app.workers.celery_app beat -l info
+
+# Mailbox collector: needs IMAP_HOST, IMAP_USERNAME and IMAP_PASSWORD in .env
+python -m app.ingestion.collector
+```
+
+Parse jobs go to a separate `parsing` queue. Nothing consumes it until the Phase 5
+parser worker exists, and jobs wait safely in PostgreSQL and Redis until then.
+
+**Mailbox requirements** (production): a mailbox used *only* for reports (the collector
+marks messages as read), IMAP over TLS on port 993, delivery of every
+`reports+<anything>@<REPORTING_DOMAIN>` address into it, and a provider that adds the
+envelope recipient in the header named by `IMAP_RECIPIENT_HEADER`. Details are in
+[DEVELOPMENT.md](DEVELOPMENT.md) under Phase 4.
+
+## Database migrations
+
+Every schema change goes through Alembic. Never use `Base.metadata.create_all()`.
+Migrations live in `backend/app/database/migrations/versions/`. Run these from `backend/`:
+
+```bash
+alembic upgrade head                              # apply all migrations
+alembic revision --autogenerate -m "describe change"   # after editing models; review the file!
+alembic check                                     # fails if models and migrations differ
+alembic downgrade -1                              # roll back one migration (development)
+alembic current                                   # show the applied revision
+```
+
+`alembic.ini` contains no credentials. The database URL comes from `DATABASE_URL` in `.env`.
+
+## Checks
+
+Backend (from `backend/`, venv active):
+
+```bash
+pytest                 # tests (database tests need `docker compose up -d`)
+ruff check .           # lint
+ruff format --check .  # formatting
+mypy app               # type check
+```
+
+Database tests create a temporary `dmarc_test` database on the same server and drop it
+afterwards. Your development database is never touched. If PostgreSQL isn't running,
+those tests are skipped.
+
+Frontend (from `frontend/`):
+
+```bash
+npm run lint
+npm run typecheck
+npm run build
+```
+
+## Stopping
+
+```bash
+docker compose down        # keeps data volumes
+docker compose down -v     # also deletes local database and Redis data
+```
