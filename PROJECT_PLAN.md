@@ -1039,7 +1039,7 @@ Tasks:
 -   [x] Docker images for frontend, API, collector and workers.
 -   [x] Nginx reverse proxy and TLS.
 -   [x] Production secrets configuration.
--   [ ] Database backup and restore test.
+-   [x] Database backup and restore test.
 -   [x] Structured logs and health checks.
 -   [x] Error monitoring and alerting.
 -   [ ] Rate limiting.
@@ -1051,7 +1051,7 @@ Tasks:
 Acceptance criteria:
 
 -   [ ] Services recover after restart.
--   [ ] Database can be restored from backup.
+-   [x] Database can be restored from backup.
 -   [ ] Failed jobs can be diagnosed and retried safely.
 -   [ ] No secrets are in source control or logs.
 -   [ ] Tenant isolation tests pass.

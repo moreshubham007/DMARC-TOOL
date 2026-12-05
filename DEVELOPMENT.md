@@ -1851,3 +1851,45 @@ How to use it on the server: [DEPLOYMENT.md](DEPLOYMENT.md), section 7 "Monitori
   were run from inside the containers. Not an issue on Linux.
 - [ ] The nginx image's own `default.conf` also names `localhost` and logs a harmless
   "conflicting server name" warning when testing with `APP_DOMAIN=localhost`.
+
+## Phase 8, part 3: backups and restore (2026-12-06)
+
+How to use it: [DEPLOYMENT.md](DEPLOYMENT.md), sections 8 "Backups" and 9 "Restore".
+
+### What was built
+
+- `backup` service (`postgres:16-alpine`, scripts in `deploy/backup/`): once a day at
+  `BACKUP_HOUR` UTC, and at first start, `pg_dump -Fc` of the database plus a tarball of the
+  `app_data` volume (raw report files) into `./backups` on the host (gitignored).
+- Every dump is restored into a scratch database `restore_check` before it counts: same
+  Alembic revision as the live database, main tables readable; the scratch database is
+  always dropped. Files are written under a temporary name and renamed only after that
+  check, so a failed or interrupted run never leaves something that looks like a good
+  backup. Only then is `last-success` updated.
+- Retention: backups older than `BACKUP_KEEP_DAYS` (14) are deleted.
+- Health check: unhealthy when `last-success` is more than 26 hours old.
+- `restore.sh <stamp>`: checks the archive, drops and recreates the database
+  (`dropdb --force`, so leftovers from newer migrations can't survive), restores it, and
+  replaces the raw files. Restoring into a fresh database is simpler and more correct than
+  `pg_restore --clean`.
+- DEPLOYMENT.md: back up before each deploy; copying backups off the server; restore,
+  including onto a new server.
+
+### Verification (local stack, project `dmarc-bktest`)
+
+- First start backed up at once and the restore check passed (revision `6bf790421a7c`).
+- Restore: after adding an organization, changing one raw file and adding another,
+  `restore.sh` brought back exactly the backed-up state (extra row and file gone, file
+  content and owner uid 10001 restored).
+- With PostgreSQL stopped, a backup failed cleanly: no partial files, `last-success`
+  unchanged. A backup dated a month ago was deleted by the next run. The health check
+  command passed with a fresh `last-success`.
+- Test stack, volumes, image, backups and the throwaway `.env.production` were deleted.
+
+### Known issues and follow-ups
+
+- [ ] Off-server copies are the operator's job (rsync example in DEPLOYMENT.md); the
+  backups are not encrypted by the app.
+- [ ] No Grafana alert for failed backups yet; the Docker health check shows it.
+- [ ] Point-in-time recovery (WAL archiving) is not set up: at most a day of data can be
+  lost.

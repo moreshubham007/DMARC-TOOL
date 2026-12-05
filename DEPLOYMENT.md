@@ -13,6 +13,8 @@ Production runs on **one Linux server** with Docker Compose
 | `worker`, `worker-parsing` | Celery workers (`default` and `parsing` queues) | no |
 | `beat` | Celery beat (scheduled jobs) | no |
 | `collector` | Reads the report mailbox over IMAP | no |
+| `backup` | Daily database dump + raw report files into `./backups`, each test-restored | no |
+| `prometheus`, `grafana` | Monitoring (section 7) | Grafana on the server's loopback only |
 | `postgres`, `redis` | Data | no |
 
 Every service has `restart: unless-stopped`, so they come back after a crash or a reboot.
@@ -72,6 +74,7 @@ $COMPOSE exec api python -m app.cli grant-platform-admin you@example.com
 Tag images with the commit, so the previous version stays on the server for rollback:
 
 ```bash
+$COMPOSE exec backup sh /scripts/backup.sh   # a fresh backup to go back to
 git pull
 sed -i "s/^APP_VERSION=.*/APP_VERSION=$(git rev-parse --short HEAD)/" .env.production
 $COMPOSE build
@@ -130,3 +133,54 @@ are written as `[redacted]`, and query strings are never logged.
 Health checks: `api` (database and Redis reachable), `frontend`, both Celery workers
 (`inspect ping`), and `collector` (its loop has run in the last 20 minutes). `$COMPOSE ps`
 shows each one's state.
+
+## 8. Backups
+
+The `backup` service runs once a day at `BACKUP_HOUR` (UTC, default 2), and right away the
+first time it starts. Each run writes to `./backups` on the server:
+
+- `db-<stamp>.dump`: the whole database (`pg_dump` custom format);
+- `files-<stamp>.tar.gz`: the raw report files from the `app_data` volume.
+
+Before a backup counts, its dump is restored into a scratch database and checked (same
+migration revision as the live database, tables readable); the scratch copy is dropped.
+Only then are the files given their final names and `backups/last-success` updated. Backups
+older than `BACKUP_KEEP_DAYS` (default 14) are deleted. `$COMPOSE ps` shows `backup` as
+unhealthy if the last good backup is more than 26 hours old. Its log:
+`$COMPOSE logs backup`.
+
+Back up now (for example before a risky deploy):
+
+```bash
+$COMPOSE exec backup sh /scripts/backup.sh
+```
+
+**Copy backups off the server.** A backup on the same disk does not survive losing the
+server. Copy `./backups` somewhere else every day, for example with a cron job on another
+machine:
+
+```bash
+rsync -a --delete you@your-server:/path/to/DMARC-TOOL/backups/ /srv/dmarc-backups/
+```
+
+The files contain every customer's data: keep the copy encrypted and access-restricted.
+`.env.production` is not in the backup; keep it in your password manager (section 2).
+
+## 9. Restore from a backup
+
+This replaces the database and raw report files with the backup. Everything written since
+that backup is lost.
+
+```bash
+ls backups/                                   # pick a stamp, e.g. 20261206T020000Z
+$COMPOSE stop nginx api worker worker-parsing beat collector
+$COMPOSE exec backup sh /scripts/restore.sh 20261206T020000Z
+$COMPOSE up -d                                # migrate brings an older schema up to date
+```
+
+If the backup is from a newer version than the images now running, set `APP_VERSION` to
+that version first (section 5).
+
+On a new server: set up as in sections 1-3 (same `.env.production`), copy the whole backup
+folder (with `last-success`) into `./backups`, start only `postgres` and `backup`
+(`$COMPOSE up -d postgres backup`), then run the restore command above and `$COMPOSE up -d`.

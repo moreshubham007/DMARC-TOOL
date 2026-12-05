@@ -161,6 +161,32 @@ services:
       timeout: 5s
       retries: 10
 
+  # Daily database dump + raw report files into ./backups on the host, each dump test-restored
+  # into a scratch database. Copy ./backups off the server (DEPLOYMENT.md, "Backups").
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command: ["sh", "/scripts/schedule.sh"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      BACKUP_HOUR: ${BACKUP_HOUR:-2}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./deploy/backup:/scripts:ro
+      - ./backups:/backups
+      - app_data:/data
+    healthcheck:
+      # Unhealthy when the last good backup is more than 26 hours old.
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(cat /backups/last-success) )) -lt 93600"]
+      interval: 5m
+      timeout: 5s
+      start_period: 15m
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   redis:
     image: redis:7-alpine
     restart: unless-stopped
