@@ -137,7 +137,10 @@ function UpdatesBanner({ count }: { count: number }) {
     <div
       role="region"
       aria-label="Announcement"
-      className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm md:px-8", BANNER_TONE[update.kind])}
+      className={cn(
+        "animate-in fade-in slide-in-from-top-2 duration-300 flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm md:px-8",
+        BANNER_TONE[update.kind],
+      )}
     >
       <Icon className="size-5 shrink-0" aria-hidden />
       <p className="min-w-0 flex-1">
@@ -434,7 +437,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {!hidden && (
           <aside
             id="app-sidebar"
-            className="border-b bg-sidebar md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:w-60 md:shrink-0 md:overflow-y-auto md:border-r md:border-b-0"
+            className="animate-in fade-in slide-in-from-left-4 duration-200 border-b bg-sidebar md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:w-60 md:shrink-0 md:overflow-y-auto md:border-r md:border-b-0"
           >
             <div className="px-3 py-3">
               <OrgSwitcher />
@@ -463,7 +466,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           </aside>
         )}
-        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-6 p-4 md:p-8">{children}</main>
+        <main key={pathname} className="page-enter mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-6 p-4 md:p-8">
+          {children}
+        </main>
       </div>
       <SupportChat />
     </>

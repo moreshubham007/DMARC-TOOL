@@ -185,7 +185,7 @@ export function SupportChat() {
         <section
           role="dialog"
           aria-label="Support chat"
-          className="fixed right-4 bottom-20 z-40 flex h-[min(32rem,calc(100dvh-7rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-card shadow-2xl"
+          className="animate-in fade-in zoom-in-95 slide-in-from-bottom-2 origin-bottom-right duration-200 fixed right-4 bottom-20 z-40 flex h-[min(32rem,calc(100dvh-7rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-card shadow-2xl"
         >
           <header className="dark header-gloss flex items-center gap-1 px-2 py-2">
             {view !== "list" && (
@@ -260,7 +260,7 @@ export function SupportChat() {
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-label={open ? "Close support chat" : replied ? `Support chat, ${replied} new replies` : "Support chat"}
-        className="fixed right-4 bottom-4 z-40 size-12 rounded-full shadow-lg"
+        className="fixed right-4 bottom-4 z-40 size-12 rounded-full shadow-lg transition-transform hover:scale-105"
       >
         {open ? <X className="size-5" /> : <MessageCircle className="size-5" />}
         {!open && replied > 0 && (

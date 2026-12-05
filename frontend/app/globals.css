@@ -167,3 +167,51 @@
     color: #fff;
   }
 }
+
+/* Motion: short, ease-out, and switched off for people who ask for reduced motion. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+@layer components {
+  /* Each direct child of a page fades up, one after another. */
+  .page-enter > * {
+    animation: rise-in 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .page-enter > :nth-child(2) { animation-delay: 40ms; }
+  .page-enter > :nth-child(3) { animation-delay: 80ms; }
+  .page-enter > :nth-child(4) { animation-delay: 120ms; }
+  .page-enter > :nth-child(5) { animation-delay: 160ms; }
+  .page-enter > :nth-child(6) { animation-delay: 200ms; }
+  .page-enter > :nth-child(n + 7) { animation-delay: 240ms; }
+  /* Same, for items inside a grid (stat tiles, card rows). */
+  .stagger > * {
+    animation: rise-in 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .stagger > :nth-child(2) { animation-delay: 60ms; }
+  .stagger > :nth-child(3) { animation-delay: 120ms; }
+  .stagger > :nth-child(n + 4) { animation-delay: 180ms; }
+  /* Progress bars grow from the left. */
+  .bar-grow {
+    transform-origin: left;
+    animation: bar-grow 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

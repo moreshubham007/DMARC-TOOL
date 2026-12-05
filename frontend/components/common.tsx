@@ -97,7 +97,7 @@ export function StatTile({
   icon?: LucideIcon;
 }) {
   return (
-    <div className="rounded-xl border bg-card p-4">
+    <div className="rounded-xl border bg-card p-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md">
       <p className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
         {label}
         {Icon && <Icon className="size-4" aria-hidden />}
@@ -138,7 +138,7 @@ export function Meter({
         aria-valuemax={100}
         aria-valuenow={Math.round(share * 100)}
       >
-        <div className="h-full rounded-full bg-series-pass" style={{ width: `${share * 100}%` }} />
+        <div className="bar-grow h-full rounded-full bg-series-pass" style={{ width: `${share * 100}%` }} />
       </div>
       {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>

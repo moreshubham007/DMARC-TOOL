@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   FileText,
   Mail,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   ShieldX,
@@ -45,11 +46,29 @@ export default function Dashboard() {
     interval: filters.days > 90 ? "week" : "day",
   });
   const qs = filterQueryString(filters);
+  // Cached data is shown at once; this is true while the fresh copy is still on its way.
+  const updating = (overview.loading && !!overview.data) || (trends.loading && !!trends.data);
 
   return (
     <>
       <PageHeader
         title="Dashboard"
+        actions={
+          overview.data && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                overview.reload();
+                trends.reload();
+              }}
+              disabled={updating}
+            >
+              <RotateCw className={cn(updating && "animate-spin")} aria-hidden />
+              {updating ? "Updating…" : "Refresh"}
+            </Button>
+          )
+        }
         description={
           overview.data
             ? `DMARC results from aggregate reports, by message count · ${formatDate(overview.data.period.start)} – ${formatDate(overview.data.period.end)} (UTC)`
@@ -163,13 +182,19 @@ function HealthCard({ overview, trends, qs }: { overview: Overview; trends: Tren
             <ul className="divide-y rounded-lg border">
               {items.map((f) => (
                 <li key={f.text}>
-                  <Link href={f.href} className="flex items-center gap-3 px-3 py-2.5 text-sm hover:bg-muted">
+                  <Link
+                    href={f.href}
+                    className="group flex items-center gap-3 px-3 py-2.5 text-sm transition-colors hover:bg-muted"
+                  >
                     <AlertTriangle
                       className={cn("size-4 shrink-0", f.tone === "critical" ? "text-status-critical" : "text-status-warning")}
                       aria-label={f.tone === "critical" ? "Problem" : "Warning"}
                     />
                     <span className="flex-1">{f.text}</span>
-                    <ArrowRight className="size-4 text-muted-foreground" aria-hidden />
+                    <ArrowRight
+                      className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                      aria-hidden
+                    />
                   </Link>
                 </li>
               ))}
@@ -199,7 +224,7 @@ function DispositionCard({ summary }: { summary: Overview["summary"] }) {
         <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>
           {DISPOSITIONS.map((d) =>
             summary[d.key] > 0 ? (
-              <div key={d.key} className={d.color} style={{ width: `${(summary[d.key] / total) * 100}%` }} />
+              <div key={d.key} className={cn("bar-grow", d.color)} style={{ width: `${(summary[d.key] / total) * 100}%` }} />
             ) : null,
           )}
         </div>
@@ -282,7 +307,7 @@ function PassRate({ pass, total }: { pass: number; total: number }) {
       {rate !== null && (
         <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden>
           <div
-            className={cn("h-full", rate >= 0.98 ? "bg-status-good" : rate >= 0.9 ? "bg-status-warning" : "bg-status-critical")}
+            className={cn("bar-grow h-full", rate >= 0.98 ? "bg-status-good" : rate >= 0.9 ? "bg-status-warning" : "bg-status-critical")}
             style={{ width: `${rate * 100}%` }}
           />
         </div>
@@ -310,7 +335,7 @@ function DashboardBody({
     <>
       <HealthCard overview={overview} trends={trends} qs={qs} />
 
-      <section aria-label="Summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <section aria-label="Summary" className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile
           icon={Mail}
           label="Messages evaluated"
@@ -358,7 +383,7 @@ function DashboardBody({
         </CardContent>
       </Card>
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="stagger grid gap-6 lg:grid-cols-3">
         <Card>
           <CardHeader>
             <CardTitle>Authentication</CardTitle>
@@ -431,7 +456,7 @@ function DashboardBody({
       </Card>
 
       {!noData && (
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="stagger grid gap-6 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle>Top sending IPs</CardTitle>
