@@ -5,12 +5,15 @@ import {
   CircleSlash,
   Clock,
   HelpCircle,
+  Info,
+  Sparkles,
+  Wrench,
   XCircle,
   type LucideIcon,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import type { DnsCheckStatus, DomainStatus } from "@/lib/types";
+import type { AnnouncementKind, DnsCheckStatus, DomainStatus } from "@/lib/types";
 
 type Tone = "good" | "warning" | "critical" | "neutral";
 
@@ -98,6 +101,22 @@ export function YesNo({ value, yes, no }: { value: boolean; yes: string; no: str
   return (
     <StatusBadge tone={value ? "good" : "neutral"} icon={value ? CheckCircle2 : Clock}>
       {value ? yes : no}
+    </StatusBadge>
+  );
+}
+
+export const ANNOUNCEMENT_KINDS: Record<AnnouncementKind, [Tone, LucideIcon, string]> = {
+  info: ["neutral", Info, "Info"],
+  feature: ["good", Sparkles, "New feature"],
+  maintenance: ["warning", Wrench, "Maintenance"],
+  incident: ["critical", AlertTriangle, "Incident"],
+};
+
+export function AnnouncementKindBadge({ kind }: { kind: AnnouncementKind }) {
+  const [tone, icon, label] = ANNOUNCEMENT_KINDS[kind];
+  return (
+    <StatusBadge tone={tone} icon={icon}>
+      {label}
     </StatusBadge>
   );
 }

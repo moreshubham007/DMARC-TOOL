@@ -20,7 +20,7 @@ from app.schemas.auth import (
     TokenRequest,
     UserOut,
 )
-from app.services import auth_service, org_service
+from app.services import announcement_service, auth_service, org_service
 from app.services.email import EmailSender, get_email_sender, send_safely
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -52,6 +52,7 @@ def _me(db: DbSession, user: User, session: UserSession) -> MeResponse:
         ],
         current_organization=current,
         csrf_token=security.csrf_token_for(session.token_hash),
+        unacknowledged_updates=announcement_service.count_unacknowledged(db, user),
     )
 
 

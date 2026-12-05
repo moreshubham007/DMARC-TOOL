@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  Megaphone,
   Server,
   Settings,
   ShieldAlert,
@@ -22,6 +23,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
+import { ANNOUNCEMENT_KINDS } from "@/components/status";
 import { Field, FormMessage } from "@/components/form";
 import { ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -33,8 +35,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { ROLE_LABELS } from "@/lib/permissions";
+import type { Announcement, AnnouncementKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -61,11 +65,14 @@ function NavLink({
   label,
   icon: Icon,
   active,
+  count = 0,
 }: {
   href: string;
   label: string;
   icon: typeof Globe;
   active: boolean;
+  /** Shown as a pill after the label when above zero. */
+  count?: number;
 }) {
   return (
     <Link
@@ -80,7 +87,77 @@ function NavLink({
     >
       <Icon className="size-4" aria-hidden />
       {label}
+      {count > 0 && (
+        <span className="ml-auto rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground">
+          {count}
+          <span className="sr-only"> new</span>
+        </span>
+      )}
     </Link>
+  );
+}
+
+// Solid colours by type; text colour chosen for contrast on each.
+const BANNER_TONE: Record<AnnouncementKind, string> = {
+  info: "bg-blue-600 text-white",
+  feature: "bg-green-700 text-white",
+  maintenance: "bg-amber-400 text-black",
+  incident: "bg-red-600 text-white",
+};
+
+/**
+ * Full-width bar above the whole app with the newest update not yet acknowledged.
+ * Stays on every page until the user acknowledges each one.
+ */
+function UpdatesBanner({ count }: { count: number }) {
+  const { refresh } = useAuth();
+  const updates = useApi<Announcement[]>("/announcements");
+  const [busy, setBusy] = useState(false);
+  const update = updates.data?.find((u) => !u.acknowledged_at);
+  if (!update) return null;
+
+  async function acknowledge(id: string) {
+    setBusy(true);
+    try {
+      await api(`/announcements/${id}/acknowledge`, { method: "POST" });
+      updates.reload();
+      await refresh(); // the nav count; the banner hides at zero
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Could not acknowledge the update.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const [, Icon, label] = ANNOUNCEMENT_KINDS[update.kind];
+  return (
+    <div
+      role="region"
+      aria-label="Announcement"
+      className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm md:px-8", BANNER_TONE[update.kind])}
+    >
+      <Icon className="size-5 shrink-0" aria-hidden />
+      <p className="min-w-0 flex-1">
+        <span className="font-semibold">{label}: {update.title}</span>
+        <span className="hidden opacity-90 sm:inline"> — {update.body.split("\n")[0]}</span>
+      </p>
+      <div className="flex items-center gap-2">
+        {count > 1 && (
+          <Link href="/updates" className="underline underline-offset-2">
+            {count - 1} more
+          </Link>
+        )}
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void acknowledge(update.id)}
+          disabled={busy}
+          aria-label={`Acknowledge ${update.title}`}
+        >
+          {busy ? "Acknowledging…" : "Acknowledge"}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -316,38 +393,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
-      <aside className="border-b bg-sidebar md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-r md:border-b-0">
-        <div className="flex items-center gap-2 px-4 py-4">
-          <Mail className="size-5" aria-hidden />
-          <span className="font-semibold">DMARC Analyzer</span>
-        </div>
-        <div className="px-3 pb-3">
-          <OrgSwitcher />
-        </div>
-        <nav aria-label="Main" className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
-          {NAV.map((item) => (
-            <NavLink key={item.href} {...item} active={isActive(item.href)} />
-          ))}
-          <p className="hidden px-3 pt-4 pb-1 text-xs font-medium text-muted-foreground md:block">
-            Settings
-          </p>
-          {SETTINGS_NAV.map((item) => (
-            <NavLink key={item.href} {...item} active={isActive(item.href)} />
-          ))}
-          {currentOrg.role === "owner" &&
-            OWNER_NAV.map((item) => (
+    <>
+      {me.unacknowledged_updates > 0 && !isActive("/updates") && (
+        <UpdatesBanner count={me.unacknowledged_updates} />
+      )}
+      <div className="flex min-h-screen flex-col md:flex-row">
+        <aside className="border-b bg-sidebar md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-r md:border-b-0">
+          <div className="flex items-center gap-2 px-4 py-4">
+            <Mail className="size-5" aria-hidden />
+            <span className="font-semibold">DMARC Analyzer</span>
+          </div>
+          <div className="px-3 pb-3">
+            <OrgSwitcher />
+          </div>
+          <nav aria-label="Main" className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
+            {NAV.map((item) => (
               <NavLink key={item.href} {...item} active={isActive(item.href)} />
             ))}
-        </nav>
-      </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-end gap-2 border-b px-4 py-2 md:px-8">
-          <span className="text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
-          <UserMenu />
-        </header>
-        <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 md:p-8">{children}</main>
+            <NavLink
+              href="/updates"
+              label="Updates"
+              icon={Megaphone}
+              active={isActive("/updates")}
+              count={me.unacknowledged_updates}
+            />
+            <p className="hidden px-3 pt-4 pb-1 text-xs font-medium text-muted-foreground md:block">
+              Settings
+            </p>
+            {SETTINGS_NAV.map((item) => (
+              <NavLink key={item.href} {...item} active={isActive(item.href)} />
+            ))}
+            {currentOrg.role === "owner" &&
+              OWNER_NAV.map((item) => (
+                <NavLink key={item.href} {...item} active={isActive(item.href)} />
+              ))}
+          </nav>
+        </aside>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex items-center justify-end gap-2 border-b px-4 py-2 md:px-8">
+            <span className="text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
+            <UserMenu />
+          </header>
+          <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 md:p-8">{children}</main>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

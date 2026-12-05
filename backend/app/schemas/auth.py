@@ -52,3 +52,4 @@ class MeResponse(BaseModel):
     organizations: list[OrganizationSummary]
     current_organization: str | None  # slug
     csrf_token: str
+    unacknowledged_updates: int  # posted by the platform admin; drives the nav badge

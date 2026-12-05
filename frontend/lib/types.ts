@@ -30,6 +30,8 @@ export interface Me {
   organizations: OrganizationSummary[];
   current_organization: string | null;
   csrf_token: string;
+  /** Updates from the platform admin this user has not acknowledged yet. */
+  unacknowledged_updates: number;
 }
 
 // --- platform admin (cross-tenant; is_platform_admin only)
@@ -408,4 +410,34 @@ export interface CheckoutResult {
   status: "switched" | "payment_required";
   quote: Quote;
   order: { key_id: string; order_id: string; amount_minor: number; currency: Currency } | null;
+}
+
+// --- updates (posted by the platform admin; "announcements" in the API)
+export type AnnouncementKind = "info" | "feature" | "maintenance" | "incident";
+
+/** An update as the signed-in user sees it. */
+export interface Announcement {
+  id: string;
+  title: string;
+  body: string;
+  kind: AnnouncementKind;
+  created_at: string;
+  acknowledged_at: string | null;
+}
+
+export interface PlatformAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  kind: AnnouncementKind;
+  created_at: string;
+  acknowledged_count: number;
+  /** Active, verified users who had an account when it was posted. */
+  audience_count: number;
+}
+
+export interface AudienceMember {
+  email: string;
+  full_name: string | null;
+  acknowledged_at: string | null;
 }

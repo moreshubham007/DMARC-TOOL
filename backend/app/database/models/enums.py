@@ -164,3 +164,10 @@ class PaymentStatus(StrEnum):
     CREATED = "created"  # Razorpay order exists; the customer has not paid yet
     PAID = "paid"
     FAILED = "failed"
+
+
+class AnnouncementKind(StrEnum):
+    INFO = "info"
+    FEATURE = "feature"
+    MAINTENANCE = "maintenance"
+    INCIDENT = "incident"

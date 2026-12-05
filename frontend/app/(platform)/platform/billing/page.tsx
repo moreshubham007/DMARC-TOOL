@@ -6,19 +6,17 @@ import { toast } from "sonner";
 
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
+import { FormDialog } from "@/components/form-dialog";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  Dialog,
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import {
@@ -108,33 +106,6 @@ function optionalInt(value: FormDataEntryValue | null): number | null {
 /** "2027-01-31": the UTC day of a timestamp, as every date on this page is shown. */
 function utcDay(iso: string | null | undefined): string | undefined {
   return iso ? new Date(iso).toISOString().slice(0, 10) : undefined;
-}
-
-/**
- * A dialog whose form mounts afresh on every open, so an edit always starts from the saved
- * values rather than from whatever was typed before Cancel.
- */
-function FormDialog({
-  trigger,
-  onSaved,
-  children,
-}: {
-  trigger: React.ReactNode;
-  onSaved: () => void;
-  children: (saved: () => void) => React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto">
-        {children(() => {
-          setOpen(false);
-          onSaved();
-        })}
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 /** Creates a plan, or edits `plan` when given one. */

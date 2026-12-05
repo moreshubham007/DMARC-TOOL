@@ -1609,3 +1609,62 @@ live keys and `APP_ENV=production`.
 - [ ] Platform admin pages (`/platform/*`) have the same Next.js "dropped segment"
   instant-navigation warning the main app had: `PlatformShell` renders its guards
   instead of `{children}`. The fix is the `RequireOrg` pattern used in `(app)`.
+
+## Additional: Updates from the platform admin, with acknowledgement (2026-12-05)
+
+A platform admin posts updates (new features, maintenance, incidents) to every user, and
+each user acknowledges them. Called "announcements" in the code and API, "Updates" in the UI.
+
+### Data (migration `fc244af5cd1e`, `database/models/announcement.py`)
+
+- `announcements`: title, plain-text body, kind (`info`, `feature`, `maintenance`,
+  `incident`). Platform-wide like plans: no `organization_id`.
+- `announcement_acknowledgements`: one row per user per update (unique), `created_at` is
+  when they acknowledged. Deleting an update or a user deletes its rows (CASCADE).
+- **Audience:** every active, verified user whose account existed when the update was
+  posted. Users who sign up later do not see older updates. The same rule drives the
+  admin's "N of M acknowledged", so both sides agree. A suspended user drops out of both
+  counts.
+
+### API (`api/v1/announcements.py`)
+
+- Users (any verified user, no organization needed): `GET /announcements` (newest first,
+  with `acknowledged_at`) and `POST /announcements/{id}/acknowledge` (idempotent; 404 for
+  an update posted before the user joined).
+- Platform admin: `GET/POST /platform/announcements`, `PATCH/DELETE
+  /platform/announcements/{id}`, `GET /platform/announcements/{id}/audience` (everyone it
+  is for, with `acknowledged_at` or null). Each change is audited
+  (`platform.announcement_created`, `_updated`, `_deleted`).
+- `/auth/me` returns `unacknowledged_updates`, which drives the nav count.
+- Editing keeps acknowledgements. For news everyone must see again, post a new update.
+
+### UI
+
+- **Platform → Updates:** post, edit and delete updates. Each row shows its type, a bar
+  with "N of M (x%)" acknowledged, and a View dialog listing who has not acknowledged yet
+  and who has (with the time).
+- **Customers:** a full-width bar across the top of every page shows the newest update
+  not yet acknowledged, coloured by type (info blue, new feature green, maintenance
+  amber, incident red), with its own Acknowledge button and an "N more" link. It stays
+  until every update is acknowledged. The sidebar has an Updates link with a count, and
+  the Updates page is a board with "New" and "Acknowledged" columns.
+- The body is rendered as text (`whitespace-pre-wrap`), never as HTML.
+
+### Verification (2026-12-05)
+
+- Backend: `tests/test_announcements_api.py` (access control, acknowledge and
+  idempotency, ordering, late joiners, suspended users, edit/delete, validation).
+- Frontend: `tests/updates.test.tsx` (board, nav count and banner, admin post, edit,
+  delete, who acknowledged).
+- Checked in the running app with a temporary admin and customer: post → banner and
+  count for the customer → acknowledge → "1 of 6" and the name in the admin's View dialog
+  → delete. Temporary data removed.
+
+### Known issues and follow-ups
+
+- [ ] **No email or live push.** Users see a new update on their next page load (the
+  count comes from `/auth/me`). Emailing updates would use the existing mailer.
+- [ ] Not targeted: every update goes to every user. Per-organization updates would need
+  an optional `organization_id` on `announcements`.
+- [ ] The admin list and the View dialog are not paginated (marked `shortcut:` in
+  `announcement_service.py`).

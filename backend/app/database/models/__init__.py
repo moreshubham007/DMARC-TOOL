@@ -1,5 +1,6 @@
 """All ORM models. Importing this package registers every table on Base.metadata."""
 
+from app.database.models.announcement import Announcement, AnnouncementAcknowledgement
 from app.database.models.audit import AuditLog
 from app.database.models.auth import OrganizationInvitation, UserSession, UserToken
 from app.database.models.base import Base
@@ -15,6 +16,8 @@ from app.database.models.report import AuthResult, DmarcRecord, DmarcReport
 from app.database.models.tenancy import Organization, OrganizationMember, User
 
 __all__ = [
+    "Announcement",
+    "AnnouncementAcknowledgement",
     "Attachment",
     "AuditLog",
     "AuthResult",

@@ -62,6 +62,7 @@ export function me(role: Role = "owner", overrides: Partial<Me["user"]> = {}): M
     ],
     current_organization: "acme",
     csrf_token: "csrf-from-login",
+    unacknowledged_updates: 0,
   };
 }
 
