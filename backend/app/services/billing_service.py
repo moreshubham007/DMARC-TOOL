@@ -30,6 +30,7 @@ from app.database.models import (
     Subscription,
     User,
 )
+from app.database.models.billing import PRICE_COLUMNS
 from app.database.models.enums import (
     BillingInterval,
     DiscountType,
@@ -112,7 +113,7 @@ def list_plans(db: Session, *, include_hidden: bool = False) -> list[tuple[Plan,
     stmt = (
         select(Plan, func.coalesce(counts.c.n, 0))
         .outerjoin(counts, counts.c.plan_id == Plan.id)
-        .order_by(Plan.sort_order, Plan.price_minor, Plan.name)
+        .order_by(Plan.sort_order, Plan.price_inr_minor, Plan.price_usd_minor, Plan.name)
     )
     if not include_hidden:
         stmt = stmt.where(Plan.status == PlanStatus.ACTIVE)
@@ -130,10 +131,9 @@ def create_plan(
     db: Session,
     *,
     name: str,
-    price_minor: int,
+    prices: dict[str, int],
     interval: BillingInterval,
     actor: User,
-    currency: str = "INR",
     description: str | None = None,
     status: PlanStatus = PlanStatus.DRAFT,
     max_domains: int | None = None,
@@ -142,13 +142,11 @@ def create_plan(
     history_retention_days: int | None = None,
     sort_order: int = 0,
 ) -> Plan:
-    _validate_price(price_minor)
     plan = Plan(
         name=validate_plan_name(name),
         slug=_unique_slug(db, name),
         description=description,
-        price_minor=price_minor,
-        currency=currency,
+        **_price_columns(prices),
         interval=interval,
         status=status,
         max_domains=max_domains,
@@ -166,20 +164,26 @@ def create_plan(
         actor_user_id=actor.id,
         target_type="plan",
         target_id=plan.id,
-        details={"slug": plan.slug, "price_minor": price_minor},
+        details={"slug": plan.slug, "prices": prices},
     )
     db.flush()
     return plan
 
 
-# Razorpay will not take an order below 100 minor units (₹1), so a paid plan must cost
-# at least that. 0 is a free plan.
+# Razorpay will not take an order below 100 minor units (₹1), so a paid price must be
+# at least that. 0 is free.
 MIN_PAID_PRICE_MINOR = 100
 
 
-def _validate_price(price_minor: int) -> None:
-    if price_minor != 0 and price_minor < MIN_PAID_PRICE_MINOR:
-        raise ValidationError("A plan is either free (0) or costs at least 1.00.")
+def _price_columns(prices: dict[str, int]) -> dict[str, int | None]:
+    """Validated prices as plan columns. A currency left out is not sold (NULL)."""
+    if not prices:
+        raise ValidationError("A plan needs a price in at least one currency.")
+    if unknown := set(prices) - set(PRICE_COLUMNS):
+        raise ValidationError(f"Unsupported currency: {', '.join(sorted(unknown))}.")
+    if any(price != 0 and price < MIN_PAID_PRICE_MINOR for price in prices.values()):
+        raise ValidationError("A price is either free (0) or at least 1.00.")
+    return {column: prices.get(currency) for currency, column in PRICE_COLUMNS.items()}
 
 
 def _unique_slug(db: Session, name: str) -> str:
@@ -204,8 +208,7 @@ def update_plan(
     actor: User,
     name: str | None = None,
     description: str | None | object = UNSET,
-    price_minor: int | None = None,
-    currency: str | None = None,
+    prices: dict[str, int] | None = None,
     interval: BillingInterval | None = None,
     status: PlanStatus | None = None,
     max_domains: int | None | object = UNSET,
@@ -217,26 +220,22 @@ def update_plan(
     """Update only the fields given. Price changes do not retroactively alter what an
     existing subscriber was charged; they apply from the next payment."""
     plan = get_plan(db, plan_id)
-    if price_minor is not None:
-        _validate_price(price_minor)
-    # A subscriber's paid value is read in the plan's currency, and a pending payment buys a
-    # period of the plan's interval: changing either under customers would miscount money.
-    if currency not in (None, plan.currency) or interval not in (None, plan.interval):
+    # A pending payment buys a period of the plan's interval when it lands: changing the
+    # interval under customers would sell a year for the price of a month.
+    if interval not in (None, plan.interval):
         in_use = db.scalar(
             select(Subscription.id).where(Subscription.plan_id == plan.id).limit(1)
         ) or db.scalar(select(Payment.id).where(Payment.plan_id == plan.id).limit(1))
         if in_use:
             raise ConflictError(
-                "Customers are on this plan or have paid for it, so its currency and billing "
-                "interval cannot change. Create a new plan instead."
+                "Customers are on this plan or have paid for it, so its billing interval "
+                "cannot change. Create a new plan instead."
             )
     updates: dict[str, object] = {}
     if name is not None:
         updates["name"] = validate_plan_name(name)
-    if price_minor is not None:
-        updates["price_minor"] = price_minor
-    if currency is not None:
-        updates["currency"] = currency
+    if prices is not None:
+        updates.update(_price_columns(prices))
     if interval is not None:
         updates["interval"] = interval
     if status is not None:
@@ -379,11 +378,12 @@ def _discount_terms(
         return percent_off_bp, None, None  # a percentage works in any currency
     if amount_off_minor is None or amount_off_minor <= 0:
         raise ValidationError("A fixed discount needs a positive amount_off_minor.")
-    currency = currency or (plan.currency if plan else None)
+    if currency is None and plan is not None and len(plan.prices) == 1:
+        currency = next(iter(plan.prices))  # the only currency the plan is sold in
     if currency is None:
         raise ValidationError("A fixed discount needs a currency.")
-    if plan is not None and plan.currency != currency:
-        raise ValidationError(f"This plan is priced in {plan.currency}; the discount must be too.")
+    if plan is not None and currency not in plan.prices:
+        raise ValidationError(f"{plan.name} is not sold in {currency}, so the amount cannot apply.")
     return None, amount_off_minor, currency
 
 
@@ -466,7 +466,9 @@ def apply_discount(price_minor: int, discount: Discount) -> int:
     return max(0, price_minor - off)
 
 
-def redeemable(discount: Discount, plan: Plan, *, now: datetime | None = None) -> bool:
+def redeemable(
+    discount: Discount, plan: Plan, currency: str, *, now: datetime | None = None
+) -> bool:
     now = now or datetime.now(UTC)
     if not discount.is_active:
         return False
@@ -474,24 +476,27 @@ def redeemable(discount: Discount, plan: Plan, *, now: datetime | None = None) -
         return False
     if discount.max_redemptions is not None and discount.times_redeemed >= discount.max_redemptions:
         return False
-    if discount.currency is not None and discount.currency != plan.currency:
+    if discount.currency is not None and discount.currency != currency:
         return False  # a fixed amount only means something in its own currency
     return discount.plan_id is None or discount.plan_id == plan.id
 
 
 def quote(
-    db: Session, plan: Plan, code: str | None, *, now: datetime | None = None
+    db: Session, plan: Plan, currency: str, code: str | None, *, now: datetime | None = None
 ) -> tuple[int, Discount | None]:
     """(price after discount, discount applied). Raises if the code cannot be used,
     so the customer is told why instead of silently paying full price."""
+    price = plan.prices.get(currency)
+    if price is None:
+        raise ValidationError(f"{plan.name} is not sold in {currency}.")
     if not code:
-        return plan.price_minor, None
+        return price, None
     discount = db.scalar(select(Discount).where(Discount.code == normalize_code(code)))
     if discount is None:
         raise NotFoundError("That discount code does not exist.")
-    if not redeemable(discount, plan, now=now):
+    if not redeemable(discount, plan, currency, now=now):
         raise ValidationError("That discount code cannot be used for this plan.")
-    return apply_discount(plan.price_minor, discount), discount
+    return apply_discount(price, discount), discount
 
 
 # --------------------------------------------------------------------------- subscriptions
@@ -547,6 +552,7 @@ def assign_plan(
     # An operator-granted period was not paid for, so it gives no credit on a switch.
     subscription.current_period_start = None
     subscription.period_value_minor = None
+    subscription.period_currency = None
     subscription.note = note
     db.flush()
     record_audit(

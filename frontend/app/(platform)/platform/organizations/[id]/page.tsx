@@ -24,7 +24,7 @@ import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { ROLE_LABELS } from "@/lib/permissions";
-import { formatLimit, formatMoney } from "@/lib/format";
+import { formatLimit, formatPrices } from "@/lib/format";
 import type { Plan, PlatformOrganizationDetail, Role, SubscriptionInfo } from "@/lib/types";
 
 const ROLES: Role[] = ["owner", "admin", "analyst", "viewer"];
@@ -75,7 +75,7 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
             <div>
               <dt className="text-muted-foreground">Price</dt>
               <dd className="font-medium">
-                {formatMoney(info.plan.price_minor, info.plan.currency)}
+                {formatPrices(info.plan.prices)}
               </dd>
             </div>
             <div>
@@ -114,7 +114,7 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
               <SelectContent>
                 {(plans.data ?? []).map((p) => (
                   <SelectItem key={p.id} value={p.id}>
-                    {p.name} — {formatMoney(p.price_minor, p.currency)}
+                    {p.name} — {formatPrices(p.prices)}
                   </SelectItem>
                 ))}
               </SelectContent>

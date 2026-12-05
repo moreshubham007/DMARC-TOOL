@@ -78,16 +78,20 @@ def owner(api: ApiHarness) -> TestClient:
 
 
 def _plan(admin: TestClient, name: str, price: int, **over: object) -> dict:  # type: ignore[type-arg]
-    body = {"name": name, "price_minor": price, "interval": "monthly", "status": "active"} | over
+    body = {"name": name, "prices": {"INR": price}, "interval": "monthly", "status": "active"}
+    body |= over
     resp = admin.post(f"{API}/platform/billing/plans", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()  # type: ignore[no-any-return]
 
 
-def _pay(client: TestClient, plan_id: str, code: str | None = None) -> dict:  # type: ignore[type-arg]
+def _pay(  # type: ignore[type-arg]
+    client: TestClient, plan_id: str, code: str | None = None, currency: str = "INR"
+) -> dict:
     """Checkout and confirm as the browser would after a successful Razorpay payment."""
     out = client.post(
-        f"{API}/billing/checkout", json={"plan_id": plan_id, "discount_code": code}
+        f"{API}/billing/checkout",
+        json={"plan_id": plan_id, "currency": currency, "discount_code": code},
     ).json()
     assert out["status"] == "payment_required", out
     order_id = out["order"]["order_id"]
@@ -122,10 +126,14 @@ def test_owner_buys_a_plan_and_payment_is_verified(
 ) -> None:
     pro = _plan(admin, "Pro", 99900)
 
-    quote = owner.get(f"{API}/billing/quote", params={"plan_id": pro["id"]}).json()
+    quote = owner.get(
+        f"{API}/billing/quote", params={"plan_id": pro["id"], "currency": "INR"}
+    ).json()
     assert (quote["price_minor"], quote["credit_minor"], quote["due_minor"]) == (99900, 0, 99900)
 
-    out = owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]}).json()
+    out = owner.post(
+        f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"}
+    ).json()
     assert out["status"] == "payment_required"
     assert out["order"] == {
         "key_id": "rzp_test_key",  # public key only; the secret never leaves the server
@@ -173,8 +181,18 @@ def test_only_the_owner_manages_billing(
         ).one()
         member.role = MemberRole.ADMIN
         db.commit()
-    assert owner.get(f"{API}/billing/quote", params={"plan_id": pro["id"]}).status_code == 403
-    assert owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]}).status_code == 403
+    assert (
+        owner.get(
+            f"{API}/billing/quote", params={"plan_id": pro["id"], "currency": "INR"}
+        ).status_code
+        == 403
+    )
+    assert (
+        owner.post(
+            f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"}
+        ).status_code
+        == 403
+    )
     assert owner.get(f"{API}/billing/subscription").status_code == 200  # can still look
     assert gateway.orders == []
 
@@ -183,7 +201,9 @@ def test_free_plan_switches_without_payment(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay
 ) -> None:
     free = _plan(admin, "Free", 0, max_domains=1)
-    out = owner.post(f"{API}/billing/checkout", json={"plan_id": free["id"]}).json()
+    out = owner.post(
+        f"{API}/billing/checkout", json={"plan_id": free["id"], "currency": "INR"}
+    ).json()
     assert out["status"] == "switched" and out["order"] is None
     assert gateway.orders == []
     sub = owner.get(f"{API}/billing/subscription").json()
@@ -193,9 +213,19 @@ def test_free_plan_switches_without_payment(
 
 def test_customers_cannot_buy_hidden_plans(owner: TestClient, admin: TestClient) -> None:
     draft = _plan(admin, "Secret", 1000, status="draft")
-    assert owner.post(f"{API}/billing/checkout", json={"plan_id": draft["id"]}).status_code == 404
+    assert (
+        owner.post(
+            f"{API}/billing/checkout", json={"plan_id": draft["id"], "currency": "INR"}
+        ).status_code
+        == 404
+    )
     unknown = str(uuid.uuid4())
-    assert owner.get(f"{API}/billing/quote", params={"plan_id": unknown}).status_code == 404
+    assert (
+        owner.get(
+            f"{API}/billing/quote", params={"plan_id": unknown, "currency": "INR"}
+        ).status_code
+        == 404
+    )
 
 
 def test_paid_plans_need_razorpay_keys_but_free_plans_do_not(
@@ -204,17 +234,22 @@ def test_paid_plans_need_razorpay_keys_but_free_plans_do_not(
     monkeypatch.setattr(get_settings(), "razorpay_key_id", "")
     pro = _plan(admin, "Pro", 99900)
     free = _plan(admin, "Free", 0)
-    resp = owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]})
+    resp = owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"})
     assert resp.status_code == 503
     assert "not set up" in resp.json()["detail"]
-    assert owner.post(f"{API}/billing/checkout", json={"plan_id": free["id"]}).status_code == 200
+    assert (
+        owner.post(
+            f"{API}/billing/checkout", json={"plan_id": free["id"], "currency": "INR"}
+        ).status_code
+        == 200
+    )
 
 
 def test_another_organization_cannot_confirm_my_order(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay, api: ApiHarness
 ) -> None:
     pro = _plan(admin, "Pro", 99900)
-    owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]})
+    owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"})
     other = api.signup("eve@evil.example", "Evil")
     stolen = {
         "razorpay_order_id": "order_test_1",
@@ -259,7 +294,7 @@ def test_webhook_activates_the_plan_when_the_tab_was_closed(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay, api: ApiHarness
 ) -> None:
     pro = _plan(admin, "Pro", 99900)
-    owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]})
+    owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"})
 
     assert _webhook(api, "payment.captured", "order_test_1", 99900, secret="wrong") == 400
     assert owner.get(f"{API}/billing/subscription").json()["plan"] is None
@@ -276,7 +311,7 @@ def test_webhook_ignores_a_mismatched_amount_and_unknown_orders(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay, api: ApiHarness
 ) -> None:
     pro = _plan(admin, "Pro", 99900)
-    owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]})
+    owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"})
     assert _webhook(api, "payment.captured", "order_test_1", 100) == 200
     assert _webhook(api, "payment.captured", "order_not_ours", 99900) == 200
     assert owner.get(f"{API}/billing/subscription").json()["plan"] is None
@@ -300,7 +335,9 @@ def test_upgrade_is_charged_less_the_unused_time(
     _pay(owner, basic["id"])
     _set_period(api, used=timedelta(days=15), left=timedelta(days=15))  # half used
 
-    quote = owner.get(f"{API}/billing/quote", params={"plan_id": pro["id"]}).json()
+    quote = owner.get(
+        f"{API}/billing/quote", params={"plan_id": pro["id"], "currency": "INR"}
+    ).json()
     assert 4999 <= quote["credit_minor"] <= 5000  # half of ₹100, floored
     assert quote["due_minor"] == 99900 - quote["credit_minor"]
 
@@ -319,7 +356,9 @@ def test_downgrade_credit_buys_a_longer_period_instead_of_being_lost(
     basic = _plan(admin, "Basic", 10000)
     _pay(owner, pro["id"])  # a full Pro month left: worth ~₹999
 
-    out = owner.post(f"{API}/billing/checkout", json={"plan_id": basic["id"]}).json()
+    out = owner.post(
+        f"{API}/billing/checkout", json={"plan_id": basic["id"], "currency": "INR"}
+    ).json()
     assert out["status"] == "switched"  # credit covers it; nothing to pay
     assert len(gateway.orders) == 1  # only the original Pro order
     sub = owner.get(f"{API}/billing/subscription").json()
@@ -329,14 +368,32 @@ def test_downgrade_credit_buys_a_longer_period_instead_of_being_lost(
     assert timedelta(days=280) <= end - datetime.now(UTC) <= timedelta(days=310)
 
 
+def test_customer_pays_in_the_currency_they_choose(
+    owner: TestClient, admin: TestClient, gateway: FakeRazorpay
+) -> None:
+    pro = _plan(admin, "Pro", 0, prices={"INR": 99900, "USD": 1200})  # ₹999 or $12
+    sub = _pay(owner, pro["id"], currency="USD")
+    assert gateway.orders[-1]["amount"] == 1200 and gateway.orders[-1]["currency"] == "USD"
+    assert sub["currency"] == "USD" and sub["current_period_end"] is not None
+
+    rupees_only = _plan(admin, "Rupees only", 10000)
+    resp = owner.post(
+        f"{API}/billing/checkout", json={"plan_id": rupees_only["id"], "currency": "USD"}
+    )
+    assert resp.status_code == 400 and "not sold in USD" in resp.json()["detail"]
+
+
 def test_no_credit_across_currencies(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay
 ) -> None:
-    pro = _plan(admin, "Pro", 99900)
-    usd = _plan(admin, "Pro USD", 1200, currency="USD")
-    _pay(owner, pro["id"])
-    quote = owner.get(f"{API}/billing/quote", params={"plan_id": usd["id"]}).json()
-    assert (quote["credit_minor"], quote["due_minor"], quote["currency"]) == (0, 1200, "USD")
+    """No exchange rates: time paid for in rupees is credited only to a rupee payment."""
+    pro = _plan(admin, "Pro", 0, prices={"INR": 99900, "USD": 1200})
+    _pay(owner, pro["id"])  # in rupees
+    quote = lambda currency: owner.get(  # noqa: E731
+        f"{API}/billing/quote", params={"plan_id": pro["id"], "currency": currency}
+    ).json()
+    assert (quote("USD")["credit_minor"], quote("USD")["due_minor"]) == (0, 1200)
+    assert quote("INR")["credit_minor"] > 0
 
 
 def test_a_discount_reduces_the_charge_and_counts_its_use(
@@ -348,10 +405,14 @@ def test_a_discount_reduces_the_charge_and_counts_its_use(
         json={"code": "HALF", "type": "percentage", "percent_off_bp": 5000},
     )
     quote = owner.get(
-        f"{API}/billing/quote", params={"plan_id": pro["id"], "discount_code": "half"}
+        f"{API}/billing/quote",
+        params={"plan_id": pro["id"], "currency": "INR", "discount_code": "half"},
     ).json()
     assert (quote["due_minor"], quote["discount_code"]) == (49950, "HALF")
-    bad = owner.get(f"{API}/billing/quote", params={"plan_id": pro["id"], "discount_code": "NOPE"})
+    bad = owner.get(
+        f"{API}/billing/quote",
+        params={"plan_id": pro["id"], "currency": "INR", "discount_code": "NOPE"},
+    )
     assert bad.status_code == 404
 
     _pay(owner, pro["id"], code="HALF")
@@ -372,7 +433,10 @@ def test_payment_history_blocks_deleting_the_plan_and_organization(
     org_id = admin.get(f"{API}/platform/organizations", params={"search": "acme"}).json()["items"][
         0
     ]["id"]
-    admin.put(f"{API}/platform/organizations/{org_id}/subscription", json={"plan_id": other["id"]})
+    admin.put(
+        f"{API}/platform/organizations/{org_id}/subscription",
+        json={"plan_id": other["id"], "currency": "INR"},
+    )
 
     resp = admin.delete(f"{API}/platform/billing/plans/{pro['id']}")
     assert resp.status_code == 409 and "paid for this plan" in resp.json()["detail"]
@@ -380,15 +444,17 @@ def test_payment_history_blocks_deleting_the_plan_and_organization(
     assert resp.status_code == 409 and "payment history" in resp.json()["detail"]
 
 
-def test_an_unpaid_order_fixes_the_plan_currency(
+def test_an_unpaid_order_fixes_the_plan_interval(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay
 ) -> None:
-    """The order is in rupees: had the plan become a dollar plan before the customer paid,
-    their rupee payment would be recorded as a dollar period. No one is subscribed yet."""
+    """The order is for a month: had the plan become yearly before the customer paid, the
+    payment would buy a year. No one is subscribed yet."""
     pro = _plan(admin, "Pro", 99900)
-    out = owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]}).json()
+    out = owner.post(
+        f"{API}/billing/checkout", json={"plan_id": pro["id"], "currency": "INR"}
+    ).json()
     assert out["status"] == "payment_required"
-    resp = admin.patch(f"{API}/platform/billing/plans/{pro['id']}", json={"currency": "USD"})
+    resp = admin.patch(f"{API}/platform/billing/plans/{pro['id']}", json={"interval": "yearly"})
     assert resp.status_code == 409
 
 
@@ -406,16 +472,19 @@ def test_operator_assignment_gives_no_credit(
             "current_period_end": (datetime.now(UTC) + timedelta(days=300)).isoformat(),
         },
     )
-    quote = owner.get(f"{API}/billing/quote", params={"plan_id": pro["id"]}).json()
+    quote = owner.get(
+        f"{API}/billing/quote", params={"plan_id": pro["id"], "currency": "INR"}
+    ).json()
     assert quote["credit_minor"] == 0  # a granted period was not paid for
 
 
 def test_paid_plans_cost_at_least_the_razorpay_minimum(admin: TestClient) -> None:
-    resp = admin.post(
-        f"{API}/platform/billing/plans",
-        json={"name": "Cheap", "price_minor": 50, "interval": "monthly"},
-    )
-    assert resp.status_code == 400
+    for prices in ({"INR": 50}, {"INR": 99900, "USD": 50}):
+        resp = admin.post(
+            f"{API}/platform/billing/plans",
+            json={"name": "Cheap", "prices": prices, "interval": "monthly"},
+        )
+        assert resp.status_code == 400
 
 
 def test_add_months_clamps_to_the_end_of_the_month() -> None:

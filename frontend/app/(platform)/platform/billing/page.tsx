@@ -38,7 +38,14 @@ import {
 } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
-import { formatDate, formatLimit, formatMoney } from "@/lib/format";
+import {
+  CURRENCIES,
+  CURRENCY_SYMBOL,
+  formatDate,
+  formatLimit,
+  formatMoney,
+  formatPrices,
+} from "@/lib/format";
 import type {
   BillingInterval,
   Currency,
@@ -47,8 +54,6 @@ import type {
   Plan,
   PlanStatus,
 } from "@/lib/types";
-
-const CURRENCY_SYMBOL: Record<Currency, string> = { INR: "₹", USD: "$" };
 
 function CurrencySelect({
   id,
@@ -78,6 +83,21 @@ function CurrencySelect({
 /** Rupees/dollars in the form, paise/cents over the wire: the API never sees a fraction. */
 function toMinor(rupees: FormDataEntryValue | null): number {
   return Math.round(Number(rupees ?? 0) * 100);
+}
+
+/** 99950 -> "999.50" to fill a form field; nothing leaves it empty. */
+function toMajor(minor: number | null | undefined): string | undefined {
+  return typeof minor === "number" ? (minor / 100).toFixed(2) : undefined;
+}
+
+/** The price fields filled in. An empty one means the plan is not sold in that currency. */
+function pricesFrom(form: FormData): Partial<Record<Currency, number>> {
+  const prices: Partial<Record<Currency, number>> = {};
+  for (const c of CURRENCIES) {
+    const value = String(form.get(`price_${c}`) ?? "").trim();
+    if (value !== "") prices[c] = toMinor(value);
+  }
+  return prices;
 }
 
 function optionalInt(value: FormDataEntryValue | null): number | null {
@@ -120,7 +140,6 @@ function FormDialog({
 /** Creates a plan, or edits `plan` when given one. */
 function PlanForm({ plan, onSaved }: { plan?: Plan; onSaved: () => void }) {
   const [interval, setInterval] = useState<BillingInterval>(plan?.interval ?? "monthly");
-  const [currency, setCurrency] = useState<Currency>(plan?.currency ?? "INR");
   const [status, setStatus] = useState<PlanStatus>(plan?.status ?? "draft");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -136,8 +155,7 @@ function PlanForm({ plan, onSaved }: { plan?: Plan; onSaved: () => void }) {
         body: {
           name: form.get("name"),
           description: form.get("description") || null,
-          price_minor: toMinor(form.get("price")),
-          currency,
+          prices: pricesFrom(form),
           interval,
           status,
           max_domains: optionalInt(form.get("max_domains")),
@@ -161,8 +179,8 @@ function PlanForm({ plan, onSaved }: { plan?: Plan; onSaved: () => void }) {
         <DialogTitle>{plan ? `Edit ${plan.name}` : "New plan"}</DialogTitle>
         <DialogDescription>
           {plan
-            ? "New limits apply to everyone on this plan straight away; a new price from each customer's next payment. Currency and interval are fixed once customers are on the plan or have paid for it."
-            : "Leave a limit empty for unlimited. Plans start as a draft: you can assign them to an organization, but customers only see active ones."}
+            ? "New limits apply to everyone on this plan straight away; new prices from each customer's next payment. The billing interval is fixed once customers are on the plan or have paid for it."
+            : "Price it in rupees, dollars or both: customers pay in the one they choose. Leave a limit empty for unlimited. Plans start as a draft: you can assign them to an organization, but customers only see active ones."}
         </DialogDescription>
       </DialogHeader>
       <FormMessage error={error} />
@@ -175,16 +193,18 @@ function PlanForm({ plan, onSaved }: { plan?: Plan; onSaved: () => void }) {
         hint="Optional. Customers see it on the plan."
       />
       <div className="grid gap-3 sm:grid-cols-2">
-        <CurrencySelect id="plan-currency" value={currency} onChange={setCurrency} />
-        <Field
-          label={`Price (${CURRENCY_SYMBOL[currency]} per period)`}
-          name="price"
-          type="number"
-          min={0}
-          step="0.01"
-          required
-          defaultValue={plan ? (plan.price_minor / 100).toFixed(2) : undefined}
-        />
+        {CURRENCIES.map((c) => (
+          <Field
+            key={c}
+            label={`Price in ${CURRENCY_SYMBOL[c]} (per period)`}
+            name={`price_${c}`}
+            type="number"
+            min={0}
+            step="0.01"
+            hint={`Empty = not sold in ${c}. 0 = free.`}
+            defaultValue={toMajor(plan?.prices[c])}
+          />
+        ))}
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -251,9 +271,10 @@ function DiscountForm({
 
   function choosePlan(id: string) {
     setPlanId(id);
-    // A fixed amount must be in the plan's currency; follow the plan to avoid a 400.
+    // A fixed amount must be in a currency the plan is sold in: follow a one-currency plan.
     const plan = plans.find((p) => p.id === id);
-    if (plan) setCurrency(plan.currency);
+    const sold = CURRENCIES.filter((c) => plan?.prices[c] !== undefined);
+    if (sold.length === 1) setCurrency(sold[0]);
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -298,7 +319,7 @@ function DiscountForm({
         <DialogDescription>
           {discount
             ? "Changes apply from the next checkout. Payments already made keep the price they were charged."
-            : "Codes are stored in capitals and must be unique. A fixed amount only applies to plans priced in the same currency; a percentage applies to any."}
+            : "Codes are stored in capitals and must be unique. A fixed amount only applies to payments in its currency; a percentage applies to any."}
         </DialogDescription>
       </DialogHeader>
       <FormMessage error={error} />
@@ -343,9 +364,7 @@ function DiscountForm({
             min={0.01}
             step="0.01"
             required
-            defaultValue={
-              discount?.amount_off_minor ? (discount.amount_off_minor / 100).toFixed(2) : undefined
-            }
+            defaultValue={toMajor(discount?.amount_off_minor)}
           />
         </div>
       )}
@@ -359,7 +378,7 @@ function DiscountForm({
             <SelectItem value="any">Any plan</SelectItem>
             {plans.map((p) => (
               <SelectItem key={p.id} value={p.id}>
-                {p.name} ({p.currency})
+                {p.name} ({CURRENCIES.filter((c) => p.prices[c] !== undefined).join(", ")})
               </SelectItem>
             ))}
           </SelectContent>
@@ -497,7 +516,7 @@ export default function PlatformBillingPage() {
                       <code className="text-xs text-muted-foreground">{p.slug}</code>
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
-                      {formatMoney(p.price_minor, p.currency)}
+                      {formatPrices(p.prices)}
                       <span className="text-muted-foreground">
                         {p.interval === "monthly" ? " / month" : " / year"}
                       </span>

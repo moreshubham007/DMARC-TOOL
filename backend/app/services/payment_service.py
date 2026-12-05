@@ -13,8 +13,10 @@ and the new period's length is scaled by (amount paid + credit) / price. So a cr
 larger than the new price buys a longer first period instead of being lost, and paying
 twice by accident extends the period rather than wasting the first payment.
 
-Every amount is an int in the plan currency's minor unit. A credit never crosses
-currencies (no exchange rates): moving between an INR and a USD plan gives no credit.
+Every amount is an int in the minor unit of the currency paid in, which the customer
+chooses for each payment. A credit never crosses currencies (no exchange rates): the
+subscription records the currency its period was paid in, and paying in the other one
+gives no credit.
 """
 
 import calendar
@@ -49,6 +51,7 @@ MIN_CHARGE_MINOR = 100
 @dataclass(frozen=True)
 class Quote:
     plan: Plan
+    currency: str  # what the customer pays in; every amount below is in it
     discount: Discount | None
     price_minor: int  # one period of the plan, after the discount
     credit_minor: int  # unused time on the current plan
@@ -67,22 +70,18 @@ def period_length(start: datetime, interval: BillingInterval) -> timedelta:
     return add_months(start, 1 if interval == BillingInterval.MONTHLY else 12) - start
 
 
-def unused_credit(
-    db: Session, subscription: Subscription | None, currency: str, now: datetime
-) -> int:
-    """Value of the time left on the current paid period, in `currency`'s minor unit."""
+def unused_credit(subscription: Subscription | None, currency: str, now: datetime) -> int:
+    """Value of the time left on the current paid period, if it was paid in `currency`."""
     if (
         subscription is None
         or subscription.status == SubscriptionStatus.CANCELED
         or not subscription.period_value_minor
+        or subscription.period_currency != currency  # no exchange rates
         or subscription.current_period_start is None
         or subscription.current_period_end is None
         or subscription.current_period_end <= now
     ):
         return 0
-    current = db.get(Plan, subscription.plan_id)
-    if current is None or current.currency != currency:
-        return 0  # no exchange rates: credit never crosses currencies
     total = subscription.current_period_end - subscription.current_period_start
     left = subscription.current_period_end - now
     # Whole seconds keep this integer maths; floor favours neither side by more than a paisa.
@@ -97,6 +96,7 @@ def quote(
     db: Session,
     organization_id: uuid.UUID,
     plan_id: uuid.UUID,
+    currency: str,
     code: str | None,
     *,
     now: datetime | None = None,
@@ -105,12 +105,12 @@ def quote(
     plan = db.get(Plan, plan_id)
     if plan is None or plan.status != PlanStatus.ACTIVE:
         raise NotFoundError("That plan is not available.")
-    price, discount = billing.quote(db, plan, code, now=now)
-    credit = unused_credit(db, billing.get_subscription(db, organization_id), plan.currency, now)
+    price, discount = billing.quote(db, plan, currency, code, now=now)
+    credit = unused_credit(billing.get_subscription(db, organization_id), currency, now)
     due = max(0, price - credit)
     if due < MIN_CHARGE_MINOR:
         due = 0
-    return Quote(plan, discount, price, credit, due)
+    return Quote(plan, currency, discount, price, credit, due)
 
 
 def _activate(
@@ -120,6 +120,7 @@ def _activate(
     *,
     price_minor: int,
     value_minor: int,
+    currency: str,
     discount_id: uuid.UUID | None,
     start: datetime,
     actor_user_id: uuid.UUID | None,
@@ -146,6 +147,7 @@ def _activate(
     subscription.current_period_start = start
     subscription.current_period_end = end
     subscription.period_value_minor = value
+    subscription.period_currency = currency if value is not None else None
     subscription.discount_id = discount_id
     subscription.note = None
     if discount_id is not None:
@@ -176,13 +178,14 @@ def checkout(
     db: Session,
     organization_id: uuid.UUID,
     plan_id: uuid.UUID,
+    currency: str,
     code: str | None,
     *,
     actor_user_id: uuid.UUID,
 ) -> tuple[Quote, Payment | None]:
     """Switch now if nothing is due; otherwise create a Razorpay order to pay.
     Returns the payment to complete in the browser, or None if already switched."""
-    q = quote(db, organization_id, plan_id, code)
+    q = quote(db, organization_id, plan_id, currency, code)
     if q.due_minor == 0:
         _activate(
             db,
@@ -190,6 +193,7 @@ def checkout(
             q.plan,
             price_minor=q.price_minor,
             value_minor=q.credit_minor,
+            currency=q.currency,
             discount_id=q.discount.id if q.discount else None,
             start=datetime.now(UTC),
             actor_user_id=actor_user_id,
@@ -199,7 +203,7 @@ def checkout(
     payment_id = uuid.uuid4()
     order_id = razorpay.create_order(
         amount_minor=q.due_minor,
-        currency=q.plan.currency,
+        currency=q.currency,
         receipt=str(payment_id),
         notes={"organization_id": str(organization_id), "plan": q.plan.slug},
     )
@@ -211,7 +215,7 @@ def checkout(
         created_by_user_id=actor_user_id,
         price_minor=q.price_minor,
         amount_minor=q.due_minor,
-        currency=q.plan.currency,
+        currency=q.currency,
         razorpay_order_id=order_id,
     )
     db.add(payment)
@@ -232,7 +236,7 @@ def _mark_paid(
     # Credit is taken now, not at checkout: if the customer paid twice, the second
     # payment sees the first one's period and extends it instead of replacing it.
     credit = unused_credit(
-        db, billing.get_subscription(db, payment.organization_id), payment.currency, now
+        billing.get_subscription(db, payment.organization_id), payment.currency, now
     )
     payment.status = PaymentStatus.PAID
     payment.paid_at = now
@@ -244,6 +248,7 @@ def _mark_paid(
         plan,
         price_minor=payment.price_minor,
         value_minor=payment.amount_minor + credit,
+        currency=payment.currency,
         discount_id=payment.discount_id,
         start=now,
         actor_user_id=actor_user_id,

@@ -27,6 +27,7 @@ from app.schemas.billing import (
     ConfirmPaymentRequest,
     CreateDiscountRequest,
     CreatePlanRequest,
+    Currency,
     DiscountOut,
     PlanOut,
     PlanUsage,
@@ -54,8 +55,7 @@ def _plan_out(plan: Plan, subscribers: int = 0) -> PlanOut:
         slug=plan.slug,
         name=plan.name,
         description=plan.description,
-        price_minor=plan.price_minor,
-        currency=plan.currency,
+        prices=plan.prices,
         interval=plan.interval,
         status=plan.status,
         max_domains=plan.max_domains,
@@ -87,7 +87,7 @@ def _quote_out(q: payment_service.Quote) -> QuoteOut:
     return QuoteOut(
         plan_id=q.plan.id,
         plan_name=q.plan.name,
-        currency=q.plan.currency,
+        currency=q.currency,
         price_minor=q.price_minor,
         credit_minor=q.credit_minor,
         due_minor=q.due_minor,
@@ -97,10 +97,16 @@ def _quote_out(q: payment_service.Quote) -> QuoteOut:
 
 @router.get("/billing/quote", response_model=QuoteOut)
 def get_quote(
-    plan_id: uuid.UUID, ctx: BillingManager, db: DbSession, discount_code: str | None = None
+    plan_id: uuid.UUID,
+    currency: Currency,
+    ctx: BillingManager,
+    db: DbSession,
+    discount_code: str | None = None,
 ) -> QuoteOut:
-    """What switching to `plan_id` would cost now, before committing to anything."""
-    return _quote_out(payment_service.quote(db, ctx.organization.id, plan_id, discount_code))
+    """What switching to `plan_id` would cost now in `currency`, committing to nothing."""
+    return _quote_out(
+        payment_service.quote(db, ctx.organization.id, plan_id, currency, discount_code)
+    )
 
 
 @router.post("/billing/checkout", response_model=CheckoutOut)
@@ -110,7 +116,12 @@ def checkout(
     """Switch now when nothing is due, otherwise open a Razorpay order to pay."""
     limiter.hit("billing-checkout", str(ctx.user.id), limit=20, window_seconds=3600)
     q, payment = payment_service.checkout(
-        db, ctx.organization.id, body.plan_id, body.discount_code, actor_user_id=ctx.user.id
+        db,
+        ctx.organization.id,
+        body.plan_id,
+        body.currency,
+        body.discount_code,
+        actor_user_id=ctx.user.id,
     )
     db.commit()
     if payment is None:
@@ -293,6 +304,7 @@ def _subscription_out(db: DbSession, organization_id: uuid.UUID) -> Subscription
         plan=_plan_out(plan) if plan else None,
         status=subscription.status if subscription else None,
         current_period_end=subscription.current_period_end if subscription else None,
+        currency=subscription.period_currency if subscription else None,
         usage=PlanUsage(
             domains_used=int(domains or 0),
             domains_limit=limits.max_domains,

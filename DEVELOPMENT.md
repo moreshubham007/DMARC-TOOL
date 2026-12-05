@@ -1381,7 +1381,7 @@ this step needs payment keys.
 - `plans` and `discounts` are platform-wide (no `organization_id`), listed in
   `GLOBAL_TABLES` in `test_model_conventions.py`. `subscriptions` is tenant-owned, one
   row per organization.
-- **Money is an integer in minor units** (`price_minor`, `amount_off_minor`: paise).
+- **Money is an integer in minor units** (`price_inr_minor`, `price_usd_minor`, `amount_off_minor`: paise or cents).
   Percentages are basis points (`percent_off_bp`, 5000 = 50%). Discount maths uses
   integer floor division and never goes below zero. Not a single float in the path.
 - Every limit is nullable, and **NULL means unlimited**.
@@ -1392,17 +1392,24 @@ this step needs payment keys.
 
 ### Currencies: INR and USD (2026-12-05)
 
-- Each plan is priced in **INR or USD**, chosen in the "New plan" form. Nothing else is
-  accepted: the API returns 422, and a CHECK constraint (migration `5c1e7a9b2d40`) backs
-  that up. Prices always show in the plan's own currency. **There is no exchange-rate
-  conversion**: a plan sold in both currencies is two plans with two prices.
-- `price_minor` is paise for INR and cents for USD. Both have two decimals, so the
-  form's `× 100` conversion is the same for both.
+- **A plan has a price in INR, USD or both** (`plans.price_inr_minor`,
+  `plans.price_usd_minor`; NULL = not sold in that currency, 0 = free), set separately in
+  the plan form. The API takes and returns them as `prices`, e.g. `{"INR": 99900,
+  "USD": 1200}`; any other currency is a 422. **There is no exchange-rate conversion**:
+  ₹999 and $12 are two prices the operator chose. Migration `f0c79c4b3e38` (2026-12-05)
+  replaced the single `price_minor` + `currency`, moving each price to its currency's
+  column; free plans became free in both.
+- **The customer chooses the currency.** Settings → Billing shows a ₹ INR / $ USD switch
+  when plans are sold in both, starting on the currency of the current paid period.
+  Cards show prices in that currency, plans not sold in it are hidden, and quote and
+  checkout take `currency`, so the Razorpay order and the `payments` row are in it.
+- Amounts are paise for INR and cents for USD. Both have two decimals, so the form's
+  `× 100` conversion is the same for both.
 - **A fixed discount has its own currency** (`discounts.currency`, NULL for percentage
-  discounts) and is only redeemable on plans priced in that currency, so ₹100 off can
-  never become $100 off. If a plan is chosen the currency comes from it, and a
-  mismatch returns 400. A code for any plan must state its currency. The migration
-  set existing fixed discounts to INR, the only currency before this.
+  discounts) and is only redeemable on payments in that currency, so ₹100 off can never
+  become $100 off. If its plan is sold in one currency the code takes it; otherwise the
+  currency must be stated, and the plan must be sold in it (400 otherwise). The
+  migration `5c1e7a9b2d40` set existing fixed discounts to INR, the only currency then.
 
 ### Limits (`services/billing_service.py`)
 
@@ -1473,7 +1480,7 @@ Auto-renewal can be added on top later.
 
 ### Flow
 
-1. `GET /billing/quote?plan_id=&discount_code=` shows the price, the credit for unused
+1. `GET /billing/quote?plan_id=&currency=&discount_code=` shows the price, the credit for unused
    time and what is due. Nothing is created.
 2. `POST /billing/checkout` either **switches immediately** (free plan, or credit covers
    the price) or creates a Razorpay order **for the amount the server computed** and
@@ -1501,15 +1508,16 @@ Auto-renewal can be added on top later.
   losing the money, and paying twice by accident extends the period instead of
   wasting the first payment. Credit is recomputed when the payment lands, not at
   checkout.
-- No credit across currencies (no exchange rates). Operator-assigned and free plans
-  carry no credit (`period_value_minor` NULL). Switching to a free plan gives up
+- No credit across currencies (no exchange rates): `subscriptions.period_currency`
+  records what the current period was paid in, and only a payment in the same currency
+  is credited. The dialog warns when paying in the other one gives up paid time.
+  Operator-assigned and free plans carry no credit (`period_value_minor` NULL). Switching to a free plan gives up
   unused paid time, and the dialog warns about it.
 - A paid plan must cost at least 100 minor units (₹1 / $1); `0` is free.
-- **A plan's currency and billing interval are fixed once an organization is on it or a
-  payment exists for it** (409, "create a new plan instead"). A subscriber's paid value
-  is read in the plan's currency, and a pending payment activates for the plan's
-  interval, so changing either would miscount money. Price, limits and the rest stay
-  editable; a new price applies from each customer's next payment.
+- **A plan's billing interval is fixed once an organization is on it or a payment
+  exists for it** (409, "create a new plan instead"): a pending payment activates for
+  the plan's interval, so a month's payment could otherwise buy a year. Prices, limits
+  and the rest stay editable; new prices apply from each customer's next payment.
 
 ### Data (migration `2fb7a6911fa1`)
 
@@ -1528,7 +1536,7 @@ turn online payments off: free plans and manual assignment still work, and payin
 a plan answers 503 "Online payments are not set up yet". In the Razorpay Dashboard, add
 a webhook to `https://<api-host>/api/v1/billing/razorpay/webhook` for `payment.captured`,
 `order.paid` and `payment.failed`. Locally Razorpay cannot reach `localhost`, so the
-browser confirmation does the work (or use a tunnel to test webhooks). USD plans need
+browser confirmation does the work (or use a tunnel to test webhooks). Payments in USD need
 **International payments** enabled on the Razorpay account.
 
 - **Keep Payment Capture on automatic** (Dashboard → Account & Settings → Payment

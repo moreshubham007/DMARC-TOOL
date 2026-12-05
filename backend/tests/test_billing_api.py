@@ -37,7 +37,7 @@ def owner(api: ApiHarness) -> TestClient:
 def _plan(admin: TestClient, **over: object) -> dict:  # type: ignore[type-arg]
     body = {
         "name": "Pro",
-        "price_minor": 99900,  # ₹999.00
+        "prices": {"INR": 99900},  # ₹999.00
         "interval": "monthly",
         "status": "active",
         "max_domains": 10,
@@ -74,7 +74,7 @@ def test_anonymous_cannot_see_billing(api: ApiHarness) -> None:
 
 def test_create_update_and_list_plans(admin: TestClient, owner: TestClient) -> None:
     created = _plan(admin, name="Pro Monthly")
-    assert created["slug"] == "pro-monthly" and created["price_minor"] == 99900
+    assert created["slug"] == "pro-monthly" and created["prices"] == {"INR": 99900}
     assert created["subscriber_count"] == 0
 
     draft = _plan(admin, name="Secret", status="draft")
@@ -87,10 +87,10 @@ def test_create_update_and_list_plans(admin: TestClient, owner: TestClient) -> N
 
     patched = admin.patch(
         f"{API}/platform/billing/plans/{created['id']}",
-        json={"price_minor": 149900, "max_domains": 25},
+        json={"prices": {"INR": 149900}, "max_domains": 25},
     )
     assert patched.status_code == 200
-    assert (patched.json()["price_minor"], patched.json()["max_domains"]) == (149900, 25)
+    assert (patched.json()["prices"], patched.json()["max_domains"]) == ({"INR": 149900}, 25)
     # An omitted field is untouched.
     assert patched.json()["name"] == "Pro Monthly"
     assert admin.delete(f"{API}/platform/billing/plans/{draft['id']}").status_code == 204
@@ -127,11 +127,11 @@ def test_plan_in_use_cannot_be_deleted(
     assert owner.get(f"{API}/billing/subscription").json()["plan"]["name"] == "Pro"
 
 
-def test_currency_and_interval_are_fixed_once_customers_are_on_a_plan(
+def test_interval_is_fixed_once_customers_are_on_a_plan(
     admin: TestClient, owner: TestClient
 ) -> None:
-    """A subscriber's paid value is read in the plan's currency: were the plan to turn into
-    dollars, ₹999 of unused time would become $999 of credit."""
+    """A pending payment buys a period of the plan's interval: a month's payment must not
+    turn into a year."""
     plan = _plan(admin)
     url = f"{API}/platform/billing/plans/{plan['id']}"
     org_id = admin.get(f"{API}/platform/organizations", params={"search": "acme"}).json()["items"][
@@ -139,24 +139,25 @@ def test_currency_and_interval_are_fixed_once_customers_are_on_a_plan(
     ]["id"]
     admin.put(f"{API}/platform/organizations/{org_id}/subscription", json={"plan_id": plan["id"]})
 
-    for change in ({"currency": "USD"}, {"interval": "yearly"}):
-        blocked = admin.patch(url, json=change)
-        assert blocked.status_code == 409 and "Create a new plan" in blocked.json()["detail"]
-    # Everything else stays editable, and resending the same currency and interval is fine.
+    blocked = admin.patch(url, json={"interval": "yearly"})
+    assert blocked.status_code == 409 and "Create a new plan" in blocked.json()["detail"]
+    # Everything else stays editable, prices included, and resending the interval is fine.
     edited = admin.patch(
         url,
-        json={"name": "Pro Plus", "price_minor": 149900, "currency": "INR", "interval": "monthly"},
+        json={"name": "Pro Plus", "prices": {"INR": 149900, "USD": 1800}, "interval": "monthly"},
     )
     assert edited.status_code == 200, edited.text
-    assert (edited.json()["name"], edited.json()["price_minor"]) == ("Pro Plus", 149900)
+    assert (edited.json()["name"], edited.json()["prices"]) == (
+        "Pro Plus",
+        {"INR": 149900, "USD": 1800},
+    )
 
 
 def test_invalid_plans_are_rejected(admin: TestClient) -> None:
     for body in (
-        {"name": "X", "price_minor": 100, "interval": "monthly"},  # name too short
-        {"name": "Neg", "price_minor": -1, "interval": "monthly"},
-        {"name": "Bad interval", "price_minor": 0, "interval": "fortnightly"},
-        {"name": "Zero limit", "price_minor": 0, "interval": "monthly", "max_domains": 0},
+        {"name": "X", "prices": {"INR": 100}, "interval": "monthly"},  # name too short
+        {"name": "Bad interval", "prices": {"INR": 0}, "interval": "fortnightly"},
+        {"name": "Zero limit", "prices": {"INR": 0}, "interval": "monthly", "max_domains": 0},
     ):
         assert admin.post(f"{API}/platform/billing/plans", json=body).status_code == 422
 
@@ -251,41 +252,42 @@ def test_deleting_a_discount_leaves_the_subscription_working(
     assert owner.get(f"{API}/billing/subscription").json()["plan"]["name"] == "Pro"
 
 
-def test_plans_are_priced_in_inr_or_usd(admin: TestClient) -> None:
-    usd = _plan(admin, name="Pro USD", price_minor=1200, currency="USD")  # $12.00
-    assert (usd["currency"], usd["price_minor"]) == ("USD", 1200)
-    assert _plan(admin, name="Pro INR")["currency"] == "INR"  # the default
-    for bad in ("EUR", "usd", "US"):
-        resp = admin.post(
-            f"{API}/platform/billing/plans",
-            json={"name": "X", "price_minor": 1, "interval": "monthly", "currency": bad},
-        )
-        assert resp.status_code == 422, bad
-    pid = usd["id"]
-    assert (
-        admin.patch(f"{API}/platform/billing/plans/{pid}", json={"currency": "INR"}).json()[
-            "currency"
-        ]
-        == "INR"
+def test_a_plan_has_a_price_in_inr_usd_or_both(admin: TestClient) -> None:
+    both = _plan(admin, name="Pro", prices={"INR": 99900, "USD": 1200})  # ₹999 or $12
+    assert both["prices"] == {"INR": 99900, "USD": 1200}
+    assert _plan(admin, name="Pro USD", prices={"USD": 1200})["prices"] == {"USD": 1200}
+    url = f"{API}/platform/billing/plans"
+    new = lambda prices: admin.post(  # noqa: E731
+        url, json={"name": "Priced", "prices": prices, "interval": "monthly"}
     )
+    for bad in ({"EUR": 100}, {"usd": 100}, {"INR": -1}):
+        assert new(bad).status_code == 422, bad
+    for bad in ({}, {"INR": 50}):  # no price at all; below Razorpay's ₹1 minimum
+        assert new(bad).status_code == 400, bad
+    # Sent prices replace them all: leaving USD out stops selling the plan in dollars.
+    patched = admin.patch(f"{url}/{both['id']}", json={"prices": {"INR": 89900}})
+    assert patched.json()["prices"] == {"INR": 89900}
 
 
 def test_a_fixed_discount_only_applies_in_its_own_currency(
     admin: TestClient, api: ApiHarness
 ) -> None:
-    """10000 paise off must never become 10000 cents ($100) off a USD plan."""
+    """10000 paise off must never become 10000 cents ($100) off a payment in dollars."""
     inr = _plan(admin, name="Pro INR")
-    usd = _plan(admin, name="Pro USD", price_minor=1200, currency="USD")
+    usd = _plan(admin, name="Pro USD", prices={"USD": 1200})
+    both = _plan(admin, name="Pro Both", prices={"INR": 99900, "USD": 1200})
     post = lambda body: admin.post(f"{API}/platform/billing/discounts", json=body)  # noqa: E731
 
-    # The currency comes from the plan when one is chosen, and must match it.
+    # The currency comes from a plan sold in only one, and the plan must be sold in it.
     tied = post({"code": "USD5", "type": "fixed", "amount_off_minor": 500, "plan_id": usd["id"]})
     assert tied.status_code == 201, tied.text
     assert tied.json()["currency"] == "USD"
     clash = {"type": "fixed", "amount_off_minor": 500, "currency": "INR", "plan_id": usd["id"]}
     assert post({"code": "CLASH", **clash}).status_code == 400
-    # A code for any plan has to say which currency its amount is in.
+    # A code for any plan, or one sold in both currencies, must say which it is in.
     assert post({"code": "NOCUR", "type": "fixed", "amount_off_minor": 500}).status_code == 400
+    ambiguous = {"type": "fixed", "amount_off_minor": 500, "plan_id": both["id"]}
+    assert post({"code": "AMBIGUOUS", **ambiguous}).status_code == 400
     any_inr = post({"code": "RS100", "type": "fixed", "amount_off_minor": 10000, "currency": "INR"})
     assert any_inr.status_code == 201
     # A percentage works in any currency and stores none.
@@ -298,16 +300,23 @@ def test_a_fixed_discount_only_applies_in_its_own_currency(
     with api.sessions() as db:
         inr_plan = db.get(Plan, __import__("uuid").UUID(inr["id"]))
         usd_plan = db.get(Plan, __import__("uuid").UUID(usd["id"]))
-        assert inr_plan is not None and usd_plan is not None
-        assert quote(db, inr_plan, "RS100")[0] == 99900 - 10000
+        both_plan = db.get(Plan, __import__("uuid").UUID(both["id"]))
+        assert inr_plan is not None and usd_plan is not None and both_plan is not None
+        assert quote(db, inr_plan, "INR", "RS100")[0] == 99900 - 10000
         with pytest.raises(Exception, match="cannot be used"):
-            quote(db, usd_plan, "RS100")  # rupee code on a dollar plan
-        assert quote(db, usd_plan, "HALF")[0] == 600
+            quote(db, usd_plan, "USD", "RS100")  # rupee code on a dollar payment
+        assert quote(db, usd_plan, "USD", "HALF")[0] == 600
+        # One plan, two currencies: the rupee code works only when paying in rupees.
+        assert quote(db, both_plan, "INR", "RS100")[0] == 99900 - 10000
+        with pytest.raises(Exception, match="cannot be used"):
+            quote(db, both_plan, "USD", "RS100")
+        with pytest.raises(Exception, match="not sold in INR"):
+            quote(db, usd_plan, "INR", None)
 
 
 def test_editing_a_discount_checks_it_like_a_new_one(admin: TestClient) -> None:
     inr = _plan(admin, name="Pro INR")
-    usd = _plan(admin, name="Pro USD", price_minor=1200, currency="USD")
+    usd = _plan(admin, name="Pro USD", prices={"USD": 1200})
     post = lambda body: admin.post(f"{API}/platform/billing/discounts", json=body)  # noqa: E731
     half = post({"code": "HALF", "type": "percentage", "percent_off_bp": 5000}).json()
     post({"code": "TAKEN", "type": "percentage", "percent_off_bp": 1000})
@@ -356,7 +365,7 @@ def test_organization_without_a_subscription_is_unlimited(owner: TestClient) -> 
 
 def test_assign_change_and_cancel(admin: TestClient, owner: TestClient) -> None:
     small = _plan(admin, name="Small", max_domains=1)
-    big = _plan(admin, name="Big", max_domains=None, price_minor=500000)
+    big = _plan(admin, name="Big", max_domains=None, prices={"INR": 500000})
     org_id = admin.get(f"{API}/platform/organizations", params={"search": "acme"}).json()["items"][
         0
     ]["id"]

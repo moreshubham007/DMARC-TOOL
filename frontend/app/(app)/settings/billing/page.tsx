@@ -10,7 +10,14 @@ import { Field, FormMessage } from "@/components/form";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import {
   Dialog,
   DialogClose,
@@ -22,10 +29,10 @@ import {
 } from "@/components/ui/dialog";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
-import { formatDate, formatLimit, formatMoney } from "@/lib/format";
+import { CURRENCIES, CURRENCY_SYMBOL, formatDate, formatLimit, formatMoney } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import { loadRazorpay } from "@/lib/razorpay";
-import type { CheckoutResult, Plan, Quote, SubscriptionInfo } from "@/lib/types";
+import type { CheckoutResult, Currency, Plan, Quote, SubscriptionInfo } from "@/lib/types";
 
 const PER = { monthly: "month", yearly: "year" } as const;
 
@@ -86,11 +93,16 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
 /** Shows the quote for one plan, then switches or hands over to Razorpay Checkout. */
 function ChangePlanDialog({
   plan,
+  currency,
+  paidIn,
   discountCode,
   onClose,
   onChanged,
 }: {
   plan: Plan;
+  currency: Currency;
+  /** Currency of the paid period still running, if any: only it can be credited. */
+  paidIn: Currency | null;
   discountCode: string;
   onClose: () => void;
   onChanged: () => void;
@@ -98,6 +110,7 @@ function ChangePlanDialog({
   const { me } = useAuth();
   const quote = useApi<Quote>("/billing/quote", {
     plan_id: plan.id,
+    currency,
     discount_code: discountCode || undefined,
   });
   const [busy, setBusy] = useState(false);
@@ -130,7 +143,7 @@ function ChangePlanDialog({
     try {
       const result = await api<CheckoutResult>("/billing/checkout", {
         method: "POST",
-        body: { plan_id: plan.id, discount_code: discountCode || null },
+        body: { plan_id: plan.id, currency, discount_code: discountCode || null },
       });
       if (result.status === "switched" || !result.order) {
         toast.success(`You are now on ${plan.name}.`);
@@ -206,6 +219,12 @@ function ChangePlanDialog({
                 This plan is free: the unused time on your current plan is given up.
               </p>
             )}
+            {paidIn && paidIn !== currency && (
+              <p className="text-destructive">
+                Your current period was paid in {paidIn}, so its unused time can&apos;t be
+                credited to a payment in {currency}. Pay in {paidIn} to keep it.
+              </p>
+            )}
           </dl>
         )}
         <DialogFooter>
@@ -233,9 +252,19 @@ function BillingPage() {
   const plans = useApi<Plan[]>("/billing/plans");
   const [chosen, setChosen] = useState<Plan | null>(null);
   const [code, setCode] = useState("");
+  const [picked, setPicked] = useState<Currency | null>(null);
   const manage = can.manageBilling(currentOrg?.role);
   const info = subscription.data;
   const currentId = info?.status !== "canceled" ? info?.plan?.id : undefined;
+  const paidIn = info?.status !== "canceled" && !isExpired(info) ? (info?.currency ?? null) : null;
+  // Currencies any plan is sold in. Until the customer picks, show the one they paid in.
+  const offered = CURRENCIES.filter((c) => plans.data?.some((p) => p.prices[c] !== undefined));
+  const currency =
+    picked ?? (info?.currency && offered.includes(info.currency) ? info.currency : offered[0] ?? "INR");
+  const visible = (plans.data ?? []).flatMap((p) => {
+    const price = p.prices[currency];
+    return price === undefined ? [] : [{ p, price }];
+  });
 
   return (
     <>
@@ -254,9 +283,26 @@ function BillingPage() {
           <CardTitle>Plans</CardTitle>
           <CardDescription>
             {manage
-              ? "Prices are per period, paid in advance through Razorpay. Switching credits the unused time on your current plan."
+              ? "Prices are per period, paid in advance through Razorpay in the currency you choose. Switching credits the unused time on your current plan."
               : "Only the organization's owner can change the plan."}
           </CardDescription>
+          {offered.length > 1 && (
+            <CardAction>
+              <div role="group" aria-label="Currency" className="flex gap-1">
+                {offered.map((c) => (
+                  <Button
+                    key={c}
+                    size="sm"
+                    variant={c === currency ? "default" : "outline"}
+                    aria-pressed={c === currency}
+                    onClick={() => setPicked(c)}
+                  >
+                    {CURRENCY_SYMBOL[c]} {c}
+                  </Button>
+                ))}
+              </div>
+            </CardAction>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           {manage && (
@@ -275,11 +321,11 @@ function BillingPage() {
             <ErrorState error={plans.error} onRetry={plans.reload} />
           ) : !plans.data ? (
             <LoadingState rows={3} />
-          ) : plans.data.length === 0 ? (
+          ) : visible.length === 0 ? (
             <EmptyState title="No plans on offer yet" />
           ) : (
             <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {plans.data.map((p) => {
+              {visible.map(({ p, price }) => {
                 const current = p.id === currentId;
                 return (
                   <li
@@ -293,9 +339,9 @@ function BillingPage() {
                     </div>
                     <p>
                       <span className="text-2xl font-semibold">
-                        {p.price_minor === 0 ? "Free" : formatMoney(p.price_minor, p.currency)}
+                        {price === 0 ? "Free" : formatMoney(price, currency)}
                       </span>
-                      {p.price_minor > 0 && (
+                      {price > 0 && (
                         <span className="text-sm text-muted-foreground"> / {PER[p.interval]}</span>
                       )}
                     </p>
@@ -334,6 +380,8 @@ function BillingPage() {
       {chosen && (
         <ChangePlanDialog
           plan={chosen}
+          currency={currency}
+          paidIn={paidIn}
           discountCode={code}
           onClose={() => setChosen(null)}
           onChanged={subscription.reload}

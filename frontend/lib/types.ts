@@ -346,9 +346,8 @@ export interface Plan {
   slug: string;
   name: string;
   description: string | null;
-  /** Minor units (paise for INR). Never a float. */
-  price_minor: number;
-  currency: Currency;
+  /** Minor units (paise, cents) for each currency the plan is sold in. 0 = free. Never a float. */
+  prices: Partial<Record<Currency, number>>;
   interval: BillingInterval;
   status: PlanStatus;
   /** null means unlimited, for every limit below. */
@@ -389,6 +388,8 @@ export interface SubscriptionInfo {
   plan: Plan | null;
   status: SubscriptionStatus | null;
   current_period_end: string | null;
+  /** The currency the current period was paid in; null when nothing was paid. */
+  currency: Currency | null;
   usage: PlanUsage;
 }
 

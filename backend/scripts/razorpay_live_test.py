@@ -188,8 +188,7 @@ def create_fixtures(created: Created, suffix: str) -> tuple[str, str, str]:
         plan = Plan(
             name=name,
             slug=f"razorpay-e2e-{suffix}",
-            price_minor=PRICE_MINOR,
-            currency="INR",
+            price_inr_minor=PRICE_MINOR,  # INR only, so the page shows rupees
             interval=BillingInterval.MONTHLY,
             status=PlanStatus.ACTIVE,  # customers can only buy active plans
         )

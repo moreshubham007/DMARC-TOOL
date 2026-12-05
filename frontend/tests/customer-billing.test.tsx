@@ -14,8 +14,7 @@ const plan = (over: Partial<Plan>): Plan => ({
   slug: "basic",
   name: "Basic",
   description: null,
-  price_minor: 10000,
-  currency: "INR",
+  prices: { INR: 10000 },
   interval: "monthly",
   status: "active",
   max_domains: 2,
@@ -27,13 +26,14 @@ const plan = (over: Partial<Plan>): Plan => ({
   ...over,
 });
 const basic = plan({});
-const pro = plan({ id: "plan-pro", slug: "pro", name: "Pro", price_minor: 99900, max_domains: 10 });
-const free = plan({ id: "plan-free", slug: "free", name: "Free", price_minor: 0, max_domains: 1 });
+const pro = plan({ id: "plan-pro", slug: "pro", name: "Pro", prices: { INR: 99900 }, max_domains: 10 });
+const free = plan({ id: "plan-free", slug: "free", name: "Free", prices: { INR: 0 }, max_domains: 1 });
 
 const onBasic: SubscriptionInfo = {
   plan: basic,
   status: "active",
   current_period_end: "2099-01-15T00:00:00Z",
+  currency: "INR",
   usage: {
     domains_used: 1,
     domains_limit: 2,
@@ -122,6 +122,7 @@ describe("customer billing page", () => {
     expect(options).toMatchObject({ key: "rzp_test_key", order_id: "order_1", amount: 94900 });
     expect(s.calls.find((c) => c.path === "/billing/checkout")?.body).toEqual({
       plan_id: "plan-pro",
+      currency: "INR",
       discount_code: null,
     });
 
@@ -208,4 +209,67 @@ describe("customer billing page", () => {
     expect(await screen.findByText("expired")).toBeInTheDocument();
     expect(screen.getByText(/Choose a plan below to renew/)).toBeInTheDocument();
   });
+
+  it("switches to dollars, shows only plans sold in them and pays in USD", async () => {
+    const s = fakeApi();
+    s.on("GET", "/auth/me", { json: me("owner") });
+    s.on("GET", "/billing/subscription", { json: onBasic }); // a rupee period still running
+    s.on("GET", "/billing/plans", {
+      json: [
+        { ...basic, prices: { INR: 10000, USD: 200 } },
+        { ...pro, prices: { INR: 99900, USD: 1200 } },
+        plan({ id: "plan-local", slug: "local", name: "Local", prices: { INR: 5000 } }),
+      ],
+    });
+    s.on("GET", "/billing/quote", (_body, url) => ({
+      json: {
+        plan_id: "plan-pro",
+        plan_name: "Pro",
+        currency: url.searchParams.get("currency"),
+        price_minor: 1200,
+        credit_minor: 0,
+        due_minor: 1200,
+        discount_code: null,
+      },
+    }));
+    s.on("POST", "/billing/checkout", {
+      json: {
+        status: "payment_required",
+        quote: {},
+        order: { key_id: "rzp_test_key", order_id: "order_2", amount_minor: 1200, currency: "USD" },
+      },
+    });
+    let options: RazorpayOptions | undefined;
+    window.Razorpay = class {
+      constructor(o: RazorpayOptions) {
+        options = o;
+      }
+      open() {}
+      on() {}
+    };
+    renderWithAuth(<BillingPage />);
+
+    const user = userEvent.setup();
+    // Rupees first, because that is what the customer paid in.
+    const rupees = await screen.findByRole("button", { name: "₹ INR" });
+    expect(rupees).toHaveAttribute("aria-pressed", "true");
+    await screen.findByRole("listitem", { name: "Local" });
+    await user.click(screen.getByRole("button", { name: "$ USD" }));
+
+    expect(card("Pro").getByText(formatMoney(1200, "USD"))).toBeInTheDocument();
+    expect(screen.queryByRole("listitem", { name: "Local" })).not.toBeInTheDocument(); // rupees only
+    await user.click(card("Pro").getByRole("button", { name: "Choose" }));
+
+    // Time paid for in rupees can't be credited to dollars, and the dialog says so.
+    expect(await screen.findByText(/paid in INR, so its unused time/)).toBeInTheDocument();
+    expect(s.calls.find((c) => c.path === "/billing/quote")?.query.get("currency")).toBe("USD");
+    await user.click(screen.getByRole("button", { name: `Pay ${formatMoney(1200, "USD")}` }));
+
+    await waitFor(() => expect(options?.currency).toBe("USD"));
+    expect(s.calls.find((c) => c.path === "/billing/checkout")?.body).toEqual({
+      plan_id: "plan-pro",
+      currency: "USD",
+      discount_code: null,
+    });
+  }, 15_000);
 });

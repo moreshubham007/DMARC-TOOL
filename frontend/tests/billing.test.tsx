@@ -18,8 +18,7 @@ const pro: Plan = {
   slug: "pro",
   name: "Pro",
   description: null,
-  price_minor: 99900,
-  currency: "INR",
+  prices: { INR: 99900 },
   interval: "monthly",
   status: "active",
   max_domains: 10,
@@ -90,22 +89,22 @@ describe("platform billing page", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "New plan" }));
     await user.type(await screen.findByLabelText("Name"), "Pro");
-    await user.type(screen.getByLabelText("Price (₹ per period)"), "999.50");
+    await user.type(screen.getByLabelText("Price in ₹ (per period)"), "999.50");
     await user.type(screen.getByLabelText("Max domains"), "10");
     await user.click(screen.getByRole("button", { name: "Create plan" }));
 
     await waitFor(() => {
       const body = server.calls.find((c) => c.method === "POST")?.body as Record<string, unknown>;
       expect(body).toBeDefined();
-      expect(body.price_minor).toBe(99950); // 999.50 rupees -> paise, no float residue
+      // 999.50 rupees -> paise, no float residue; the empty dollar price is left out.
+      expect(body.prices).toEqual({ INR: 99950 });
       expect(body.max_domains).toBe(10);
       expect(body.max_members).toBeNull();
       expect(body.status).toBe("draft");
-      expect(body.currency).toBe("INR"); // the default
     });
   });
 
-  it("creates a plan priced in US dollars, sent as integer cents", async () => {
+  it("creates a plan with a price in each currency, sent as integer paise and cents", async () => {
     const server = fakeApi();
     server.on("GET", "/auth/me", { json: admin() });
     server.on("GET", "/platform/billing/plans", { json: [] });
@@ -115,18 +114,15 @@ describe("platform billing page", () => {
 
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "New plan" }));
-    await user.type(await screen.findByLabelText("Name"), "Pro USD");
-    await user.click(screen.getByRole("combobox", { name: "Currency" }));
-    await user.click(await screen.findByRole("option", { name: "USD ($)" }));
-    // The price label follows the chosen currency.
-    await user.type(screen.getByLabelText("Price ($ per period)"), "12.99");
+    await user.type(await screen.findByLabelText("Name"), "Pro");
+    await user.type(screen.getByLabelText("Price in ₹ (per period)"), "999");
+    await user.type(screen.getByLabelText("Price in $ (per period)"), "12.99");
     await user.click(screen.getByRole("button", { name: "Create plan" }));
 
     await waitFor(() => {
       const body = server.calls.find((c) => c.method === "POST")?.body as Record<string, unknown>;
       expect(body).toBeDefined();
-      expect(body.currency).toBe("USD");
-      expect(body.price_minor).toBe(1299);
+      expect(body.prices).toEqual({ INR: 99900, USD: 1299 });
     });
   }, 15_000);
 
@@ -134,7 +130,7 @@ describe("platform billing page", () => {
     const server = fakeApi();
     server.on("GET", "/auth/me", { json: admin() });
     server.on("GET", "/platform/billing/plans", {
-      json: [{ ...pro, id: "plan-usd", name: "Pro USD", currency: "USD", price_minor: 1200 }],
+      json: [{ ...pro, id: "plan-usd", name: "Pro USD", prices: { USD: 1200 } }],
     });
     server.on("GET", "/platform/billing/discounts", {
       json: [
@@ -220,13 +216,14 @@ describe("platform billing page", () => {
     server.on("GET", "/auth/me", { json: admin() });
     server.on("GET", "/platform/billing/plans", { json: [pro] });
     server.on("GET", "/platform/billing/discounts", { json: [] });
-    server.on("PATCH", "/platform/billing/plans/plan-pro", { json: { ...pro, price_minor: 149900 } });
+    server.on("PATCH", "/platform/billing/plans/plan-pro", { json: { ...pro, prices: { INR: 149900 } } });
     renderWithAuth(<PlatformBillingPage />);
 
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Edit Pro" }));
-    const price = await screen.findByLabelText("Price (₹ per period)");
+    const price = await screen.findByLabelText("Price in ₹ (per period)");
     expect(price).toHaveValue(999);
+    expect(screen.getByLabelText("Price in $ (per period)")).toHaveValue(null); // not sold in USD
     expect(screen.getByLabelText("Name")).toHaveValue("Pro");
     expect(screen.getByLabelText("Max members")).toHaveValue(null); // unlimited
     await user.clear(price);
@@ -238,8 +235,7 @@ describe("platform billing page", () => {
       expect(server.calls.find((c) => c.method === "PATCH")?.body).toEqual({
         name: "Pro",
         description: null,
-        price_minor: 149900,
-        currency: "INR",
+        prices: { INR: 149900 },
         interval: "monthly",
         status: "active",
         max_domains: 10,
@@ -302,6 +298,7 @@ const onPro: SubscriptionInfo = {
   plan: pro,
   status: "active",
   current_period_end: null,
+  currency: null, // assigned by an operator, not paid
   usage: {
     domains_used: 3,
     domains_limit: 10,

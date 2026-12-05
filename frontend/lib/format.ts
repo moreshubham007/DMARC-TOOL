@@ -1,3 +1,5 @@
+import type { Currency } from "@/lib/types";
+
 const integer = new Intl.NumberFormat("en-US");
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -64,6 +66,17 @@ export function formatMoney(minor: number, currency = "INR"): string {
     currency,
     minimumFractionDigits: minor % 100 === 0 ? 0 : 2,
   }).format(minor / 100);
+}
+
+export const CURRENCIES: readonly Currency[] = ["INR", "USD"];
+export const CURRENCY_SYMBOL: Record<Currency, string> = { INR: "₹", USD: "$" };
+
+/** Every price of a plan, e.g. "₹999 · $12". */
+export function formatPrices(prices: Partial<Record<Currency, number>>): string {
+  return CURRENCIES.flatMap((c) => {
+    const minor = prices[c];
+    return minor === undefined ? [] : [formatMoney(minor, c)];
+  }).join(" · ");
 }
 
 /** A plan limit: null means unlimited. */

@@ -1,12 +1,13 @@
 """Billing API schemas.
 
-Money crosses the API as `price_minor`: an integer in the currency's minor unit
-(paise). The frontend formats it; nothing here is a float.
+Money crosses the API as integers in the currency's minor unit (paise, cents): a
+plan's `prices`, a quote's `price_minor`. The frontend formats it; nothing here is a
+float.
 """
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,8 @@ from app.database.models.enums import (
 )
 
 Currency = Literal["INR", "USD"]  # mirrors models.billing.SUPPORTED_CURRENCIES
+#: Minor units per currency the plan is sold in; a currency left out is not sold. 0 = free.
+Prices = dict[Currency, Annotated[int, Field(ge=0)]]
 
 
 class PlanOut(BaseModel):
@@ -25,8 +28,7 @@ class PlanOut(BaseModel):
     slug: str
     name: str
     description: str | None
-    price_minor: int
-    currency: str
+    prices: dict[Currency, int]
     interval: BillingInterval
     status: PlanStatus
     max_domains: int | None
@@ -40,8 +42,7 @@ class PlanOut(BaseModel):
 class CreatePlanRequest(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
-    price_minor: int = Field(ge=0)
-    currency: Currency = "INR"
+    prices: Prices
     interval: BillingInterval
     status: PlanStatus = PlanStatus.DRAFT
     max_domains: int | None = Field(default=None, gt=0)
@@ -52,12 +53,12 @@ class CreatePlanRequest(BaseModel):
 
 
 class UpdatePlanRequest(BaseModel):
-    """Every field optional. A limit sent as null means unlimited; omit it to keep it."""
+    """Every field optional. A limit sent as null means unlimited; omit it to keep it.
+    `prices` replaces them all: a currency left out is no longer sold."""
 
     name: str | None = Field(default=None, min_length=2, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
-    price_minor: int | None = Field(default=None, ge=0)
-    currency: Currency | None = None
+    prices: Prices | None = None
     interval: BillingInterval | None = None
     status: PlanStatus | None = None
     max_domains: int | None = Field(default=None, gt=0)
@@ -133,6 +134,7 @@ class SubscriptionOut(BaseModel):
     plan: PlanOut | None  # null on the implicit free tier
     status: SubscriptionStatus | None
     current_period_end: datetime | None
+    currency: str | None  # what the current period was paid in; null if nothing was paid
     usage: PlanUsage
 
 
@@ -140,7 +142,7 @@ class SubscriptionOut(BaseModel):
 
 
 class QuoteOut(BaseModel):
-    """What switching to a plan costs now. Amounts in the plan currency's minor unit."""
+    """What switching to a plan costs now, paying in `currency` (its minor unit)."""
 
     plan_id: uuid.UUID
     plan_name: str
@@ -153,6 +155,7 @@ class QuoteOut(BaseModel):
 
 class CheckoutRequest(BaseModel):
     plan_id: uuid.UUID
+    currency: Currency
     discount_code: str | None = Field(default=None, max_length=40)
 
 

@@ -7,8 +7,10 @@ Plans and discounts are platform-wide (no organization_id): they are the operato
 catalogue, managed only through /platform/billing by a platform admin. A Subscription
 is the tenant-owned row that links one organization to one plan.
 
-Currencies are limited to SUPPORTED_CURRENCIES. A fixed-amount discount carries its own
-currency and applies only to plans priced in it: 10000 paise off is not 10000 cents off.
+Currencies are limited to SUPPORTED_CURRENCIES. A plan has a price in one or both, each
+set by the operator (no exchange rates), and the customer chooses which to pay in. A
+fixed-amount discount carries its own currency and applies only to payments in it:
+10000 paise off is not 10000 cents off.
 
 Limits are NULL for "unlimited". A plan with every limit NULL is an unlimited plan,
 which is what the seeded internal plan is for.
@@ -45,6 +47,9 @@ from app.database.models.enums import (
 
 SUPPORTED_CURRENCIES = ("INR", "USD")
 _CURRENCY_SQL = ", ".join(f"'{c}'" for c in SUPPORTED_CURRENCIES)
+#: The plan column holding the price in each currency. A new currency needs an entry
+#: here, in SUPPORTED_CURRENCIES, and a column with its migration.
+PRICE_COLUMNS = {"INR": "price_inr_minor", "USD": "price_usd_minor"}
 
 
 class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -53,8 +58,14 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "plans"
     __table_args__ = (
         CheckConstraint("slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'", name="slug_format"),
-        CheckConstraint("price_minor >= 0", name="price_non_negative"),
-        CheckConstraint(f"currency IN ({_CURRENCY_SQL})", name="currency_supported"),
+        CheckConstraint(
+            "price_inr_minor IS NOT NULL OR price_usd_minor IS NOT NULL", name="has_a_price"
+        ),
+        CheckConstraint(
+            "(price_inr_minor IS NULL OR price_inr_minor >= 0)"
+            " AND (price_usd_minor IS NULL OR price_usd_minor >= 0)",
+            name="prices_non_negative",
+        ),
         CheckConstraint("max_domains IS NULL OR max_domains > 0", name="max_domains_positive"),
         CheckConstraint("max_members IS NULL OR max_members > 0", name="max_members_positive"),
         CheckConstraint(
@@ -71,8 +82,10 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     slug: Mapped[str] = mapped_column(String(63), unique=True)
     name: Mapped[str] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
-    price_minor: Mapped[int]  # paise for INR; 0 is a free plan
-    currency: Mapped[str] = mapped_column(String(3), default="INR", server_default="INR")
+    # The price in each currency's minor unit (paise, cents). NULL = not sold in that
+    # currency; 0 = free.
+    price_inr_minor: Mapped[int | None]
+    price_usd_minor: Mapped[int | None]
     interval: Mapped[BillingInterval] = mapped_column(str_enum(BillingInterval, "interval"))
     status: Mapped[PlanStatus] = mapped_column(
         str_enum(PlanStatus, "plan_status"),
@@ -85,6 +98,15 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     max_messages_per_month: Mapped[int | None]
     history_retention_days: Mapped[int | None]
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
+
+    @property
+    def prices(self) -> dict[str, int]:
+        """{currency: price} for each currency the plan is sold in."""
+        return {
+            currency: price
+            for currency, column in PRICE_COLUMNS.items()
+            if (price := getattr(self, column)) is not None
+        }
 
 
 class Discount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -140,6 +162,14 @@ class Subscription(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("organization_id", name="one_per_organization"),
         Index("ix_subscriptions_plan_id", "plan_id"),
+        CheckConstraint(
+            f"period_currency IS NULL OR period_currency IN ({_CURRENCY_SQL})",
+            name="period_currency_supported",
+        ),
+        CheckConstraint(
+            "(period_value_minor IS NULL) = (period_currency IS NULL)",
+            name="period_value_has_currency",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -157,10 +187,12 @@ class Subscription(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # NULL = no scheduled end (a free or manually granted plan).
     current_period_end: Mapped[datetime | None]
     current_period_start: Mapped[datetime | None]
-    # What the current period was worth in the plan's minor unit (price paid + credit
-    # carried over). Unused time is credited from this on a switch; NULL = no credit
-    # (manually assigned or free plans).
+    # What the current period was worth (price paid + credit carried over), in the minor
+    # unit of period_currency, the currency it was paid in. Unused time is credited from
+    # this on a switch paid in the same currency; NULL = no credit (manually assigned or
+    # free plans).
     period_value_minor: Mapped[int | None]
+    period_currency: Mapped[str | None] = mapped_column(String(3))
     note: Mapped[str | None] = mapped_column(Text)  # why an operator assigned it
 
 
