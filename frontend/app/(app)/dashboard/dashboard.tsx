@@ -456,7 +456,7 @@ function DashboardBody({
       </Card>
 
       {!noData && (
-        <div className="stagger grid gap-6 lg:grid-cols-2">
+        <div className="stagger grid gap-6 2xl:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle>Top sending IPs</CardTitle>

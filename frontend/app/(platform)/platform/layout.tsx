@@ -7,6 +7,7 @@ import { Suspense, useEffect } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { ErrorState, LoadingState } from "@/components/states";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -98,6 +99,7 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
           </nav>
         </div>
         <div className="flex items-center gap-2">
+          <ThemeToggle />
           {me.organizations.length > 0 && (
             <Button asChild variant="ghost" size="sm">
               <Link href="/dashboard">Back to your organization</Link>

@@ -27,6 +27,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/components/auth-provider";
 import { ANNOUNCEMENT_KINDS } from "@/components/status";
 import { SupportChat } from "@/components/support-chat";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Field, FormMessage } from "@/components/form";
 import { ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -502,6 +503,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           DMARC Analyzer
         </span>
         <span className="ml-auto text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
+        <ThemeToggle />
         <UserMenu />
       </header>
       <div className="flex min-h-[calc(100dvh-3rem)] flex-col md:flex-row">
