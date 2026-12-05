@@ -1893,3 +1893,46 @@ How to use it: [DEPLOYMENT.md](DEPLOYMENT.md), sections 8 "Backups" and 9 "Resto
 - [ ] No Grafana alert for failed backups yet; the Docker health check shows it.
 - [ ] Point-in-time recovery (WAL archiving) is not set up: at most a day of data can be
   lost.
+
+## Phase 8, part 4: raw file retention, stuck and failed job recovery (2026-12-06)
+
+How to use it: [DEPLOYMENT.md](DEPLOYMENT.md), sections 10 "Failed jobs" and 11 "Data
+retention".
+
+### What was built
+
+- **Bug fixed: jobs stuck in `running`.** Celery redelivers a dead worker's task
+  (`acks_late`), but the task only claims *queued* jobs, so the redelivery was skipped and
+  the job stayed `running` forever. `release_stuck_jobs` (run by the 5-minute requeue beat
+  task) re-queues parse jobs running for over 30 minutes (the hard limit is 180 s), with
+  `error_code=worker_lost`. After 5 attempts they fail as `retries_exhausted` instead, so a
+  file that kills the worker can't loop forever.
+- **Operator retry:** `python -m app.cli failed-jobs [--error-code]` shows failed jobs by
+  error code and the latest ones (organization, file name, last error, whether the raw
+  file still exists). `retry-jobs (--error-code CODE | JOB_ID ...)` resets them to queued
+  with fresh attempts and dispatches them. It refuses to run with no filter, and skips jobs
+  whose raw file was deleted. Safe to repeat because parsing is idempotent.
+- **Raw file retention:** a daily beat task deletes raw attachment files older than
+  `RAW_REPORT_RETENTION_DAYS` (0 = keep forever), in batches. Never deleted: files not
+  parsed yet (`accepted`) or with a job queued or running. The attachment row keeps its
+  SHA-256, size and status; `storage_key` becomes NULL. The rows are committed before the
+  files are deleted, so a crash leaves at most an unreferenced file, never a row pointing
+  at a missing one. Files are content-addressed per organization, so a file still used by
+  a newer attachment stays.
+
+### Verification
+
+- `tests/test_job_recovery.py` (7 tests): a stuck job is skipped by redelivery, released
+  after 30 minutes and then parsed; one out of attempts fails; failed jobs are listed,
+  retried (and a second retry changes nothing, one report stored); the CLI retries and
+  dispatches; retention deletes only the expired parsed file (rows, hashes and reports
+  kept; unparsed and recent files kept; 0 = no-op; second run does nothing); a shared file
+  stays; a job whose file is gone is not retried.
+
+### Known issues and follow-ups
+
+- [ ] A same-content attachment saved between retention's "still used?" check and the
+  delete would lose its file (it then fails as `storage_missing`). Rare, and the report
+  would be a duplicate anyway; noted in the code.
+- [ ] No organization or domain deletion workflow; parsed data is kept indefinitely.
+- [ ] Failed jobs can only be retried from the server shell, not from the platform admin UI.

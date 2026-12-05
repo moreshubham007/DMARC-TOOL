@@ -18,8 +18,14 @@ from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
 from app.services.errors import NotFoundError
 from app.services.report_processing import JobOutcome, process_parse_job
+from app.services.retention import purge_raw_files
 from app.workers.celery_app import PARSE_TASK_NAME, celery_app
-from app.workers.jobs import CeleryDispatcher, dispatch_jobs, jobs_needing_dispatch
+from app.workers.jobs import (
+    CeleryDispatcher,
+    dispatch_jobs,
+    jobs_needing_dispatch,
+    release_stuck_jobs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +75,8 @@ def schedule_dns_rechecks() -> int:
 @celery_app.task(name="app.workers.tasks.requeue_undispatched_jobs")  # type: ignore[untyped-decorator]
 def requeue_undispatched_jobs() -> int:
     with session_scope() as db:
+        release_stuck_jobs(db, max_attempts=MAX_PARSE_ATTEMPTS)
+    with session_scope() as db:
         job_ids = jobs_needing_dispatch(db)
     if not job_ids:
         return 0
@@ -78,6 +86,7 @@ def requeue_undispatched_jobs() -> int:
 
 
 PARSE_RETRY_BACKOFF_SECONDS = (30, 120, 600, 1800)
+MAX_PARSE_ATTEMPTS = len(PARSE_RETRY_BACKOFF_SECONDS) + 1
 
 
 @celery_app.task(  # type: ignore[untyped-decorator]
@@ -96,7 +105,7 @@ def parse_attachment(self: Task, job_id: str) -> str:
         storage=LocalFileStorage(settings.storage_dir),
         parser=ParsedmarcParser(),
         settings=settings,
-        max_attempts=len(PARSE_RETRY_BACKOFF_SECONDS) + 1,
+        max_attempts=MAX_PARSE_ATTEMPTS,
     )
     if result.outcome == JobOutcome.RETRY:
         delay = PARSE_RETRY_BACKOFF_SECONDS[
@@ -132,3 +141,13 @@ def remind_overdue_support() -> int:
     sender = get_email_sender()
     with session_scope() as db:
         return support_service.send_overdue_reminders(db, lambda e: send_safely(sender, e))
+
+
+@celery_app.task(name="app.workers.tasks.purge_expired_raw_files")  # type: ignore[untyped-decorator]
+def purge_expired_raw_files() -> int:
+    settings = get_settings()
+    return purge_raw_files(
+        get_sessionmaker(),
+        LocalFileStorage(settings.storage_dir),
+        retention_days=settings.raw_report_retention_days,
+    )

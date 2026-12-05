@@ -1046,13 +1046,13 @@ Tasks:
 -   [ ] Security review.
 -   [ ] Tenant isolation test suite.
 -   [ ] Load and failure testing.
--   [ ] Retention and deletion procedures.
+-   [x] Retention and deletion procedures.
 
 Acceptance criteria:
 
 -   [ ] Services recover after restart.
 -   [x] Database can be restored from backup.
--   [ ] Failed jobs can be diagnosed and retried safely.
+-   [x] Failed jobs can be diagnosed and retried safely.
 -   [ ] No secrets are in source control or logs.
 -   [ ] Tenant isolation tests pass.
 -   [ ] Deployment and rollback steps are documented.

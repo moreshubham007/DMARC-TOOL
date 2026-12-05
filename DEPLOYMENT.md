@@ -184,3 +184,42 @@ that version first (section 5).
 On a new server: set up as in sections 1-3 (same `.env.production`), copy the whole backup
 folder (with `last-success`) into `./backups`, start only `postgres` and `backup`
 (`$COMPOSE up -d postgres backup`), then run the restore command above and `$COMPOSE up -d`.
+
+## 10. Failed jobs
+
+Each report attachment is parsed by a job. Jobs retry transient errors on their own
+(4 retries over about 40 minutes). A job whose worker died mid-way (crash, out of memory,
+a deploy) is re-queued automatically after 30 minutes, and marked failed after 5 attempts
+so one bad file can't loop forever. The "Processing jobs failed" alert fires when any job
+ends up failed.
+
+See what failed and why:
+
+```bash
+$COMPOSE exec api python -m app.cli failed-jobs
+$COMPOSE exec api python -m app.cli failed-jobs --error-code retries_exhausted
+```
+
+Once the cause is fixed (an outage is over, or a parser fix is deployed), retry:
+
+```bash
+$COMPOSE exec api python -m app.cli retry-jobs --error-code retries_exhausted
+$COMPOSE exec api python -m app.cli retry-jobs <job id> <job id>
+```
+
+Retrying is safe to repeat: a report that was already stored is never stored twice. Error
+codes such as `invalid_xml` or `domain_mismatch` mean the file itself is bad; retrying
+them fails again. Jobs whose raw file was already deleted (section 11) are skipped.
+
+## 11. Data retention
+
+| Data | Kept |
+| ---- | ---- |
+| Raw report files (attachments) | `RAW_REPORT_RETENTION_DAYS` (default 90; 0 = forever), then deleted by a daily job |
+| Parsed reports, records and analytics | indefinitely (a plan's history limit only hides older data; there is no organization deletion yet) |
+| Attachment rows (hash, size, status) | with the reports, so a deleted file is still accounted for |
+| Full report emails | never stored; only their attachments |
+| Backups | `BACKUP_KEEP_DAYS` (section 8), so a deleted raw file stays in backups that long |
+
+Files not parsed yet, or with a job queued or running, are never deleted. To keep raw
+files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
