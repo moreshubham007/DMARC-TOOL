@@ -1,0 +1,96 @@
+# Deployment
+
+Production runs on **one Linux server** with Docker Compose
+([docker-compose.prod.yml](docker-compose.prod.yml)):
+
+| Service | What it does | Reachable from outside |
+| ------- | ------------ | ---------------------- |
+| `nginx` | HTTPS, security headers; `/api/` → `api`, everything else → `frontend` | ports 80 and 443 |
+| `certbot` | Renews the Let's Encrypt certificate (checks twice a day) | no |
+| `frontend` | Next.js server | no |
+| `migrate` | Runs `alembic upgrade head`, then exits; `api` starts only if it succeeds | no |
+| `api` | FastAPI | no |
+| `worker`, `worker-parsing` | Celery workers (`default` and `parsing` queues) | no |
+| `beat` | Celery beat (scheduled jobs) | no |
+| `collector` | Reads the report mailbox over IMAP | no |
+| `postgres`, `redis` | Data | no |
+
+Every service has `restart: unless-stopped`, so they come back after a crash or a reboot.
+Raw report files live in the `app_data` volume, the database in `postgres_data`.
+
+## 1. Prepare the server
+
+- A Linux server with Docker Engine and the Compose plugin (`docker compose version`).
+- DNS: an `A` (and `AAAA`, if the server has IPv6) record for your app domain pointing at
+  the server.
+- Firewall: allow inbound 22, 80 and 443 only.
+- Clone the repository on the server.
+
+## 2. Configure
+
+```bash
+cp .env.production.example .env.production
+chmod 600 .env.production
+```
+
+Fill in every value. Generate each secret separately:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+- Use the same password in `POSTGRES_PASSWORD` and inside `DATABASE_URL`.
+- `.env.production` is gitignored. It is the only place production secrets live; keep a
+  copy in your password manager. Never commit it, paste it into tickets, or bake it into
+  an image (both `.dockerignore` files exclude `.env*`).
+- The API, workers and collector **refuse to start** with placeholder or short secrets,
+  an `http://` `FRONTEND_BASE_URL`, or no `SMTP_HOST`. The error names the setting,
+  never its value.
+
+## 3. First start
+
+```bash
+export COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
+$COMPOSE build                       # builds dmarc-backend and dmarc-frontend:$APP_VERSION
+sh deploy/init-letsencrypt.sh        # first certificate (try --staging first if unsure)
+$COMPOSE up -d
+$COMPOSE ps                          # everything "running" / "healthy"; migrate "exited (0)"
+```
+
+Then create the platform admin account: register in the browser, verify the email, and
+run:
+
+```bash
+$COMPOSE exec api python -m app.cli grant-platform-admin you@example.com
+```
+
+## 4. Deploy a new version
+
+Tag images with the commit, so the previous version stays on the server for rollback:
+
+```bash
+git pull
+sed -i "s/^APP_VERSION=.*/APP_VERSION=$(git rev-parse --short HEAD)/" .env.production
+$COMPOSE build
+$COMPOSE up -d                       # runs migrations, then replaces the containers
+$COMPOSE ps
+```
+
+## 5. Roll back
+
+1. Find the previous tag: `docker image ls dmarc-backend`.
+2. If the new version added a migration, undo it **before** switching back, using the new
+   image (it is the one that knows the migration):
+   `$COMPOSE run --rm migrate alembic downgrade <previous revision>`.
+   `alembic history` lists revisions. Skip this if no migration was added.
+3. Set `APP_VERSION=<previous tag>` in `.env.production` and run `$COMPOSE up -d`.
+
+## 6. Day to day
+
+```bash
+$COMPOSE logs -f api                 # or worker, collector, nginx, ...
+$COMPOSE restart worker
+$COMPOSE exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB"
+```
+
+Certificates renew on their own; Nginx reloads every 6 hours to pick them up.

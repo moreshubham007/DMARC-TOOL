@@ -8,6 +8,7 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 **Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. Features added
 outside the phase sequence are listed below.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
+Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Features
 

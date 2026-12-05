@@ -1,0 +1,6 @@
+node_modules
+.next
+tests
+coverage
+.env*
+*.tsbuildinfo

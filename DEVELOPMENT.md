@@ -1743,3 +1743,55 @@ nothing is emailed; without `SUPPORT_IMAP_HOST` replies are not read.
 - [ ] The widget says "4 hours" from a frontend constant (`lib/support.ts`); change it
   with `SUPPORT_REPLY_HOURS`. The due times themselves come from the server.
 
+
+## Phase 8, part 1: Docker images, Nginx with Let's Encrypt, production secrets (2026-12-06)
+
+Decisions (user): one Linux server with Docker Compose; Let's Encrypt certificates renewed
+automatically; Prometheus + Grafana for monitoring (later part); deployment work first.
+How to deploy, update and roll back: [DEPLOYMENT.md](DEPLOYMENT.md).
+
+### What was built
+
+- `backend/Dockerfile`: one image for the API, Celery workers, beat, the collector and
+  migrations (`command` picks the process). Non-root user; `/data` (raw reports) is the
+  only writable path. Uvicorn trusts `X-Forwarded-For` (`--proxy-headers`), so rate limits
+  see the client IP. That is safe because only Nginx can reach the API.
+- `frontend/Dockerfile`: Next.js `output: "standalone"`, non-root, `X-Powered-By` off.
+- `docker-compose.prod.yml`: only Nginx publishes ports. A one-shot `migrate` runs
+  `alembic upgrade head` and the API starts only if it succeeds. Health checks on the API
+  (`/health/ready`), frontend and Celery workers. `restart: unless-stopped` everywhere.
+  Images are tagged `APP_VERSION`, so the previous version stays available for rollback.
+- `deploy/nginx/app.conf.template`: HTTP → HTTPS redirect, TLS 1.2/1.3, HSTS and other
+  security headers, `/api/` to FastAPI (Next.js no longer proxies the API in production),
+  `/api/v1/metrics` blocked from outside. Upstreams are resolved through Docker's DNS on
+  each request, because a restarted container gets a new IP and Nginx otherwise answers
+  502 until it is restarted itself.
+- `deploy/init-letsencrypt.sh`: first certificate (temporary self-signed cert so Nginx can
+  start, then the real one); the `certbot` service renews twice a day and Nginx reloads
+  every 6 hours.
+- Secrets: `.env.production` on the server only (template `.env.production.example`,
+  `chmod 600`, excluded from images). `Settings` refuses to start in production with
+  placeholder or short (< 32 chars) or identical secrets, a placeholder database password,
+  an `http://` `FRONTEND_BASE_URL`, insecure cookies, or no `SMTP_HOST` (without it,
+  verification emails would silently go to a file). Messages name settings, never values.
+
+### Verification
+
+- `tests/test_production_settings.py` (9 tests), including that errors never echo a
+  secret.
+- Both images built; the full stack ran locally (project `dmarc-prodtest`, self-signed
+  cert for `localhost`): migrations ran, every service healthy, HTTP redirected to HTTPS,
+  the sign-in page and `/api/v1/health/ready` answered 200 through Nginx with the security
+  headers, `/api/v1/metrics` answered 404. After `docker compose restart` (all services,
+  then api + frontend alone) everything came back and Nginx kept routing. The test stack,
+  its volumes and the throwaway `.env.production` were deleted.
+- Not tried: a real Let's Encrypt certificate (needs a public domain and server).
+
+### Known issues and follow-ups
+
+- [ ] Without IMAP settings the collector exits with a clear error and Docker restarts it
+  every few seconds. Harmless, but noisy until IMAP is configured.
+- [ ] Redis has no password; it is reachable only on the internal Compose network.
+- [ ] Next parts: health checks and structured logs with Prometheus/Grafana, backups and
+  restore test, retention and failed-job retry, tenant isolation tests, rate limits,
+  security review, load testing.

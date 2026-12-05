@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, RedisDsn, SecretStr
+from pydantic import Field, RedisDsn, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -9,6 +9,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROOT_ENV = _REPO_ROOT / ".env"
 
 _MB = 1024 * 1024
+MIN_PRODUCTION_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -102,6 +103,34 @@ class Settings(BaseSettings):
     razorpay_key_secret: SecretStr = SecretStr("")
     # Set in Razorpay Dashboard -> Webhooks; distinct from the key secret.
     razorpay_webhook_secret: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def _check_production(self) -> "Settings":
+        """Refuse to start in production with unsafe settings. Messages name the setting,
+        never its value."""
+        if not self.is_production:
+            return self
+        problems = []
+        secrets = {
+            "APP_SECRET_KEY": self.app_secret_key.get_secret_value(),
+            "REPORTING_TOKEN_SECRET": self.reporting_token_secret.get_secret_value(),
+        }
+        for name, value in secrets.items():
+            if "replace-me" in value or len(value) < MIN_PRODUCTION_SECRET_LENGTH:
+                problems.append(f"{name} must be a random value of at least 32 characters")
+        if len(set(secrets.values())) < len(secrets):
+            problems.append("APP_SECRET_KEY and REPORTING_TOKEN_SECRET must be different")
+        if "replace-me" in self.database_url.get_secret_value():
+            problems.append("DATABASE_URL still contains the placeholder password")
+        if not self.frontend_base_url.startswith("https://"):
+            problems.append("FRONTEND_BASE_URL must start with https://")
+        if not self.cookies_secure:
+            problems.append("SESSION_COOKIE_SECURE must not be false")
+        if not self.smtp_host:
+            problems.append("SMTP_HOST is required (verification and reset emails)")
+        if problems:
+            raise ValueError("Unsafe production settings: " + "; ".join(problems))
+        return self
 
     @property
     def is_production(self) -> bool:

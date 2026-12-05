@@ -1036,9 +1036,9 @@ Acceptance criteria:
 
 Tasks:
 
--   [ ] Docker images for frontend, API, collector and workers.
--   [ ] Nginx reverse proxy and TLS.
--   [ ] Production secrets configuration.
+-   [x] Docker images for frontend, API, collector and workers.
+-   [x] Nginx reverse proxy and TLS.
+-   [x] Production secrets configuration.
 -   [ ] Database backup and restore test.
 -   [ ] Structured logs and health checks.
 -   [ ] Error monitoring and alerting.
