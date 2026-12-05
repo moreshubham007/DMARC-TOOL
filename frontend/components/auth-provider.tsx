@@ -1,7 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
+import { clearApiCache } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import type { Me, OrganizationSummary } from "@/lib/types";
 
@@ -23,7 +24,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [me, setMeState] = useState<Me | null>(null);
   const [status, setStatus] = useState<Status>("loading");
 
+  const identity = useRef<string | null>(null);
   const setMe = useCallback((value: Me) => {
+    // Cached API responses belong to one user in one organization.
+    const next = `${value.user.email}:${value.current_organization ?? ""}`;
+    if (identity.current !== next) clearApiCache();
+    identity.current = next;
     setMeState(value);
     setStatus("authenticated");
   }, []);
@@ -34,6 +40,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMe(value);
       return value;
     } catch (error) {
+      clearApiCache();
+      identity.current = null;
       setMeState(null);
       setStatus(error instanceof ApiError && error.status === 401 ? "anonymous" : "error");
       return null;
@@ -60,6 +68,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await api("/auth/logout", { method: "POST" });
     } finally {
+      clearApiCache();
+      identity.current = null;
       setMeState(null);
       setStatus("anonymous");
     }

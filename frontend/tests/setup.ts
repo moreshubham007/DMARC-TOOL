@@ -3,7 +3,12 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
-afterEach(() => cleanup());
+import { clearApiCache } from "@/hooks/use-api";
+
+afterEach(() => {
+  cleanup();
+  clearApiCache(); // each test serves its own fake API
+});
 
 // jsdom lacks a few browser APIs that Radix UI and Recharts use.
 class ResizeObserverStub {

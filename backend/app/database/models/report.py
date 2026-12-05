@@ -65,6 +65,8 @@ class DmarcReport(UUIDPrimaryKeyMixin, CreatedAtMixin, TenantMixin, Base):
             "domain_id",
             "date_begin",
         ),
+        # All-domains dashboards filter by organization and date only.
+        Index("ix_dmarc_reports_organization_id_date_begin", "organization_id", "date_begin"),
         Index("ix_dmarc_reports_attachment_id", "attachment_id"),
         CheckConstraint("date_end >= date_begin", name="date_range"),
         CheckConstraint("policy_pct IS NULL OR policy_pct BETWEEN 0 AND 100", name="pct_range"),
