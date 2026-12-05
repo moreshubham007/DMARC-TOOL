@@ -24,6 +24,7 @@ class OutgoingEmail:
     to: str
     subject: str
     body: str
+    reply_to: str | None = None
 
 
 class EmailSender(Protocol):
@@ -35,6 +36,8 @@ def _build(email: OutgoingEmail, sender: str) -> EmailMessage:
     message["From"] = sender
     message["To"] = email.to
     message["Subject"] = email.subject
+    if email.reply_to:
+        message["Reply-To"] = email.reply_to
     message.set_content(email.body)
     return message
 

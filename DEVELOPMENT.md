@@ -1668,3 +1668,78 @@ each user acknowledges them. Called "announcements" in the code and API, "Update
   an optional `organization_id` on `announcements`.
 - [ ] The admin list and the View dialog are not paginated (marked `shortcut:` in
   `announcement_service.py`).
+
+## Additional: Support chat with email replies (2026-12-06)
+
+A chat bubble in the bottom-right corner of every app page. The customer picks a topic and
+writes; the support team gets it by email and answers by replying to that email.
+
+### How it works (`services/support_service.py`)
+
+- **Request or case:** the topic decides. Question, Feature request and Account change open
+  a request (`REQ-n`); Something is broken, Billing problem and Reports missing open a case
+  (`CASE-n`). One number sequence for both, starting at 1001.
+- **Out:** every customer message is emailed to `SUPPORT_EMAIL_ADDRESS` with the subject
+  `[CASE-1043 #<tag>] Billing problem` and Reply-To `SUPPORT_REPLY_ADDRESS` (default: the
+  same address). The body has the customer, organization, reply-due time and message.
+- **In:** Celery beat runs `read_support_replies` every minute. It reads unread mail in the
+  reply mailbox over IMAP (`SUPPORT_IMAP_*`, reusing the reports collector's TLS IMAP
+  client). An email whose subject carries a valid tag becomes a support message in the
+  chat; quoted text below the reply (`> ...`, `On ... wrote:`, Outlook's `From:` block) is
+  dropped, HTML is reduced to text. Everything read is marked read, ignored mail included.
+- **Security:** the tag is an HMAC of the ticket id with `APP_SECRET_KEY`, so knowing or
+  guessing a ticket number is not enough to post into a customer's chat. Our own
+  notifications (From = `SMTP_FROM_ADDRESS`) are ignored if both addresses share a mailbox,
+  and the same email read twice (same Message-ID) is added once. Bodies are plain text,
+  never rendered as HTML. Opening and messaging are rate limited (10 and 60 per hour).
+- **4-hour reply:** a customer message starts the clock (`reply_due_at` = now +
+  `SUPPORT_REPLY_HOURS`) unless one is already running; a support reply stops it. The chat
+  shows "We reply within 4 hours, by <time>". Past due, the ticket is **Overdue** in the
+  chat and on Platform → Support, and `remind_overdue_support` (every 5 minutes) emails the
+  team one reminder per wait (its subject carries the tag, so replying to it works too).
+
+### Data (migration `2cff1f8637df`, `database/models/support.py`)
+
+`support_tickets` (number, kind, topic, status waiting/answered/closed, requester email,
+user and organization set NULL on delete so history survives, `reply_due_at`,
+`reminder_sent_at`) and `support_messages` (author customer/support, body, unique
+`email_message_id`).
+
+### API and UI
+
+- Customers (members of an organization): `GET/POST /support/tickets`,
+  `GET /support/tickets/{id}`, `POST /support/tickets/{id}/messages`. The widget polls the
+  list every minute (a red count on the bubble = conversations where support replied last)
+  and an open conversation every 20 seconds.
+- Platform admin: `GET /platform/support/tickets[?include_closed=true]` (overdue first),
+  `GET /platform/support/tickets/{id}`, `POST .../{id}/close` (audited). Platform →
+  Support lists them with Request/Case, requester, status and reply due; Open shows the
+  conversation. Replies are sent by email, not from this page.
+
+### Setup
+
+Fill in the `SUPPORT_*` settings in `.env` and run Celery beat and the default worker
+(README, *Background services*). Without `SUPPORT_EMAIL_ADDRESS` the chat still works but
+nothing is emailed; without `SUPPORT_IMAP_HOST` replies are not read.
+
+### Verification (2026-12-06)
+
+- Backend `tests/test_support_api.py`: topic → request/case, 4-hour due time, the email
+  and its tag, replies read from a fake mailbox (duplicates, wrong or guessed tags and our
+  own copies ignored), clock restart, privacy between customers, overdue flag and single
+  reminder, admin list and close, no email without an address, quote stripping.
+- Frontend `tests/support.test.tsx`: opening a case from the widget, reply badge and
+  conversation, admin page with overdue and close.
+- Running app: a temporary customer opened CASE-1001 in the widget; a reply email passed
+  through `record_reply` appeared in the chat with the quote stripped; the admin page
+  listed it. Not tried against a real IMAP/SMTP server (no support mailbox configured).
+
+### Known issues and follow-ups
+
+- [ ] The red count shows conversations where support replied last, even after the
+  customer read them; it clears when they write back or the case is closed.
+- [ ] The customer is not emailed when support replies; they see it in the chat.
+- [ ] Attachments in replies are dropped (text only); replies over 2 MB are skipped.
+- [ ] The widget says "4 hours" from a frontend constant (`lib/support.ts`); change it
+  with `SUPPORT_REPLY_HOURS`. The due times themselves come from the server.
+

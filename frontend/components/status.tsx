@@ -6,6 +6,7 @@ import {
   Clock,
   HelpCircle,
   Info,
+  MessageCircleReply,
   Sparkles,
   Wrench,
   XCircle,
@@ -13,7 +14,7 @@ import {
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import type { AnnouncementKind, DnsCheckStatus, DomainStatus } from "@/lib/types";
+import type { AnnouncementKind, DnsCheckStatus, DomainStatus, SupportTicket } from "@/lib/types";
 
 type Tone = "good" | "warning" | "critical" | "neutral";
 
@@ -117,6 +118,36 @@ export function AnnouncementKindBadge({ kind }: { kind: AnnouncementKind }) {
   return (
     <StatusBadge tone={tone} icon={icon}>
       {label}
+    </StatusBadge>
+  );
+}
+
+/** Where a support conversation stands, with "Overdue" once the reply time has passed. */
+export function SupportStatusBadge({ ticket }: { ticket: Pick<SupportTicket, "status" | "overdue"> }) {
+  if (ticket.overdue) {
+    return (
+      <StatusBadge tone="critical" icon={AlertTriangle}>
+        Overdue
+      </StatusBadge>
+    );
+  }
+  if (ticket.status === "waiting") {
+    return (
+      <StatusBadge tone="warning" icon={Clock}>
+        Waiting for support
+      </StatusBadge>
+    );
+  }
+  if (ticket.status === "answered") {
+    return (
+      <StatusBadge tone="good" icon={MessageCircleReply}>
+        Support replied
+      </StatusBadge>
+    );
+  }
+  return (
+    <StatusBadge tone="neutral" icon={CircleSlash}>
+      Closed
     </StatusBadge>
   );
 }

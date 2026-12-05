@@ -9,6 +9,7 @@ from app.api.v1 import (
     health,
     organizations,
     platform,
+    support,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -20,3 +21,4 @@ api_router.include_router(analytics.router)
 api_router.include_router(platform.router)
 api_router.include_router(billing.router)
 api_router.include_router(announcements.router)
+api_router.include_router(support.router)

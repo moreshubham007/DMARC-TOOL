@@ -441,3 +441,46 @@ export interface AudienceMember {
   full_name: string | null;
   acknowledged_at: string | null;
 }
+
+// --- support chat
+export type SupportTopic =
+  | "question"
+  | "feature_request"
+  | "account_change"
+  | "something_broken"
+  | "billing_problem"
+  | "reports_missing";
+export type SupportStatus = "waiting" | "answered" | "closed";
+
+export interface SupportMessage {
+  author: "customer" | "support";
+  body: string;
+  created_at: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  /** REQ-1042 or CASE-1043 */
+  reference: string;
+  kind: "request" | "case";
+  topic: SupportTopic;
+  status: SupportStatus;
+  created_at: string;
+  updated_at: string;
+  /** Set while waiting on support. */
+  reply_due_at: string | null;
+  overdue: boolean;
+}
+
+export interface SupportTicketDetail extends SupportTicket {
+  messages: SupportMessage[];
+}
+
+export interface PlatformSupportTicket extends SupportTicket {
+  requester_email: string;
+  organization_name: string | null;
+}
+
+export interface PlatformSupportTicketDetail extends PlatformSupportTicket {
+  messages: SupportMessage[];
+}

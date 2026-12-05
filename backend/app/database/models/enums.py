@@ -171,3 +171,28 @@ class AnnouncementKind(StrEnum):
     FEATURE = "feature"
     MAINTENANCE = "maintenance"
     INCIDENT = "incident"
+
+
+class SupportKind(StrEnum):
+    REQUEST = "request"  # REQ-n: a question or something the customer wants
+    CASE = "case"  # CASE-n: something is wrong
+
+
+class SupportTopic(StrEnum):
+    QUESTION = "question"
+    FEATURE_REQUEST = "feature_request"
+    ACCOUNT_CHANGE = "account_change"
+    SOMETHING_BROKEN = "something_broken"
+    BILLING_PROBLEM = "billing_problem"
+    REPORTS_MISSING = "reports_missing"
+
+
+class SupportStatus(StrEnum):
+    WAITING = "waiting"  # on the support team; the reply clock is running
+    ANSWERED = "answered"  # support replied last
+    CLOSED = "closed"
+
+
+class SupportAuthor(StrEnum):
+    CUSTOMER = "customer"
+    SUPPORT = "support"

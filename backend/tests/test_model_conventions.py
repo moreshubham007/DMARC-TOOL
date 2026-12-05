@@ -25,6 +25,9 @@ GLOBAL_TABLES = {
     # Updates the platform admin posts to every user, and who acknowledged them.
     "announcements",
     "announcement_acknowledgements",
+    # Support chat: kept when the user or organization is deleted (links set NULL).
+    "support_tickets",
+    "support_messages",
 }
 # Tenant is unknown/optional for some rows (unmatched mail, account-level audit events).
 NULLABLE_TENANT_TABLES = {"email_ingestion", "audit_logs"}

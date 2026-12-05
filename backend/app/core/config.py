@@ -80,6 +80,21 @@ class Settings(BaseSettings):
     # Development only, when SMTP_HOST is empty: emails are written here as .eml files.
     email_outbox_dir: Path = _REPO_ROOT / "data" / "outbox"
 
+    # --- Support chat ---
+    # Each customer message is emailed to SUPPORT_EMAIL_ADDRESS (the team's inbox) with
+    # Reply-To SUPPORT_REPLY_ADDRESS (default: the same). The app reads replies from that
+    # mailbox over IMAP and shows them in the chat. Empty address = nothing is emailed;
+    # empty SUPPORT_IMAP_HOST = replies are not read. The app marks what it reads as
+    # read, so nobody should read the reply mailbox in a mail client.
+    support_email_address: str = ""
+    support_reply_address: str = ""
+    support_imap_host: str = ""
+    support_imap_port: int = Field(default=993, ge=1, le=65535)
+    support_imap_username: str = ""
+    support_imap_password: SecretStr = SecretStr("")
+    support_imap_folder: str = "INBOX"
+    support_reply_hours: int = Field(default=4, ge=1)
+
     # --- Razorpay (billing) ---
     # Empty = online payments off: free plans and manual assignment still work, and
     # buying a paid plan answers 503. Test keys start with rzp_test_.

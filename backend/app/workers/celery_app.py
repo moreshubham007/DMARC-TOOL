@@ -41,6 +41,14 @@ def create_celery() -> Celery:
                 "task": "app.workers.tasks.requeue_undispatched_jobs",
                 "schedule": timedelta(minutes=5),
             },
+            "read-support-replies": {
+                "task": "app.workers.tasks.read_support_replies",
+                "schedule": timedelta(minutes=1),
+            },
+            "remind-overdue-support": {
+                "task": "app.workers.tasks.remind_overdue_support",
+                "schedule": timedelta(minutes=5),
+            },
         },
     )
     return app

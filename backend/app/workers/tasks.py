@@ -9,10 +9,13 @@ from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
 from app.database.session import get_sessionmaker, session_scope
+from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
+from app.services import support_service
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
+from app.services.email import get_email_sender, send_safely
 from app.services.errors import NotFoundError
 from app.services.report_processing import JobOutcome, process_parse_job
 from app.workers.celery_app import PARSE_TASK_NAME, celery_app
@@ -101,3 +104,31 @@ def parse_attachment(self: Task, job_id: str) -> str:
         ]
         raise self.retry(countdown=delay)
     return result.outcome.value
+
+
+@celery_app.task(name="app.workers.tasks.read_support_replies")  # type: ignore[untyped-decorator]
+def read_support_replies() -> int:
+    """Support team email replies -> messages in the customer's chat."""
+    s = get_settings()
+    if not s.support_imap_host:
+        return 0
+    source = ImapMailSource(
+        host=s.support_imap_host,
+        port=s.support_imap_port,
+        username=s.support_imap_username,
+        password=s.support_imap_password.get_secret_value(),
+        folder=s.support_imap_folder,
+    )
+    added = support_service.read_replies(source, get_sessionmaker())
+    if added:
+        logger.info("Support replies added", extra={"count": added})
+    return added
+
+
+@celery_app.task(name="app.workers.tasks.remind_overdue_support")  # type: ignore[untyped-decorator]
+def remind_overdue_support() -> int:
+    if not get_settings().support_email_address:
+        return 0
+    sender = get_email_sender()
+    with session_scope() as db:
+        return support_service.send_overdue_reminders(db, lambda e: send_safely(sender, e))

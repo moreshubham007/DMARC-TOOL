@@ -27,7 +27,14 @@ outside the phase sequence are listed below.
   of every page (red incident, amber maintenance, green new feature, blue info) until the
   user acknowledges it. The Updates page shows them as a board with "New" and
   "Acknowledged" columns.
+- **Support chat:** a chat bubble in the bottom-right corner. The customer picks a topic,
+  which opens a request (`REQ-n`) or a case (`CASE-n`). Messages are emailed to the
+  support inbox; the team answers by replying to the email, and the reply appears in the
+  chat. Replies are promised within 4 hours.
 - **Danger zone** (owner only): audit log and ownership transfer.
+- **Layout:** a glossy black header bar across the top (also on the platform admin
+  pages). Its button hides or shows the side navigation, and the browser remembers the
+  choice.
 
 **For the platform admin** (`/platform/...`, across all tenants):
 
@@ -38,6 +45,8 @@ outside the phase sequence are listed below.
   assign or cancel a plan for any organization.
 - **Updates:** post, edit and delete updates for all users, and see how many have
   acknowledged each one and who hasn't.
+- **Support:** every request and case with its status and reply-due time; overdue ones
+  are flagged and the team gets one reminder email. Read conversations and close them.
 
 ## Layout
 
@@ -105,6 +114,10 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 `.env` is gitignored - never commit it.
+
+**Support chat (optional):** set `SUPPORT_EMAIL_ADDRESS` (where the team gets messages)
+and the `SUPPORT_IMAP_*` login for the mailbox replies go to (`SUPPORT_REPLY_ADDRESS`,
+default the same). Replies are read by Celery beat (see *Background services*).
 
 **Online payments (optional):** set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and
 `RAZORPAY_WEBHOOK_SECRET`. Leave them empty to turn payments off: free plans and plans an

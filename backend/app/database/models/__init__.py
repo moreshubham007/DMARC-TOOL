@@ -13,6 +13,7 @@ from app.database.models.ingestion import (
     ProcessingJob,
 )
 from app.database.models.report import AuthResult, DmarcRecord, DmarcReport
+from app.database.models.support import SupportMessage, SupportTicket
 from app.database.models.tenancy import Organization, OrganizationMember, User
 
 __all__ = [
@@ -37,6 +38,8 @@ __all__ = [
     "ProcessingJob",
     "ReportingEndpoint",
     "Subscription",
+    "SupportMessage",
+    "SupportTicket",
     "User",
     "UserSession",
     "UserToken",

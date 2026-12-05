@@ -26,6 +26,7 @@ import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
 import { ANNOUNCEMENT_KINDS } from "@/components/status";
+import { SupportChat } from "@/components/support-chat";
 import { Field, FormMessage } from "@/components/form";
 import { ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -464,6 +465,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
         <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-6 p-4 md:p-8">{children}</main>
       </div>
+      <SupportChat />
     </>
   );
 }
