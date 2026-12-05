@@ -16,8 +16,14 @@ outside the phase sequence are listed below.
 - **Domains:** add a domain to get its reporting address and DNS instructions (with a
   suggested DMARC record for domains that have none), check DNS, disable and re-enable a
   domain, and delete one permanently (owner only).
-- **Reports and analytics:** dashboard, aggregate reports, sending sources and the
-  ingestion log.
+- **Dashboard:** an authentication health rating (healthy, needs attention or at risk)
+  with the pass rate and its trend, and a "Things to look at" list linking to what
+  needs fixing (failing mail, domains waiting for DNS setup or reports, domains not
+  enforcing DMARC). Also message volume over time, DKIM/SPF alignment, what receivers did
+  with the mail (delivered, quarantined, rejected), how many domains enforce a policy,
+  each domain's DNS, policy and pass rate, the top sending IPs and the newest reports.
+  Pages you have already opened show their last data at once while fresh data loads.
+- **Reports and analytics:** aggregate reports, sending sources and the ingestion log.
 - **Team:** invite members and give them a role (see *Roles and access*).
 - **Billing** (Settings → Billing): see the current plan and usage, pick a plan, apply a
   discount code, and pay through Razorpay in **rupees or dollars**, whichever the customer
