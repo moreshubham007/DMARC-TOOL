@@ -37,6 +37,23 @@ describe("app shell", () => {
     expect(screen.queryByRole("link", { name: "Danger zone" })).not.toBeInTheDocument();
   });
 
+  it("hides and shows the side navigation, and remembers the choice", async () => {
+    localStorage.clear();
+    fakeApi().on("GET", "/auth/me", { json: me("owner") });
+    const { unmount } = renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Hide navigation" }));
+    expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
+    expect(screen.getByText("secret page content")).toBeInTheDocument();
+    unmount();
+
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
+    await user.click(await screen.findByRole("button", { name: "Show navigation" }));
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    expect(localStorage.getItem("sidebar-hidden")).toBe("0");
+  });
+
   it("only shows Danger zone in the nav for owners", async () => {
     fakeApi().on("GET", "/auth/me", { json: me("owner") });
     renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);

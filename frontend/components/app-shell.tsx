@@ -11,6 +11,8 @@ import {
   LogOut,
   Mail,
   Megaphone,
+  PanelLeftClose,
+  PanelLeftOpen,
   Server,
   Settings,
   ShieldAlert,
@@ -385,57 +387,82 @@ export function RequireOrg({ children }: { children: React.ReactNode }) {
 
 // Always renders {children} so Next.js can validate every page for instant navigation;
 // each page's RequireOrg decides what is shown before sign-in.
+const SIDEBAR_KEY = "sidebar-hidden";
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { me, currentOrg } = useAuth();
   const pathname = usePathname();
+  // The shell only renders after /auth/me loads in the browser, so localStorage is there.
+  const [hidden, setHidden] = useState(
+    () => typeof window !== "undefined" && localStorage.getItem(SIDEBAR_KEY) === "1",
+  );
   if (!me?.user.email_verified || !currentOrg) return children;
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  function toggleSidebar() {
+    setHidden((h) => {
+      localStorage.setItem(SIDEBAR_KEY, h ? "0" : "1");
+      return !h;
+    });
+  }
 
   return (
     <>
       {me.unacknowledged_updates > 0 && !isActive("/updates") && (
         <UpdatesBanner count={me.unacknowledged_updates} />
       )}
-      <div className="flex min-h-screen flex-col md:flex-row">
-        <aside className="border-b bg-sidebar md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-r md:border-b-0">
-          <div className="flex items-center gap-2 px-4 py-4">
-            <Mail className="size-5" aria-hidden />
-            <span className="font-semibold">DMARC Analyzer</span>
-          </div>
-          <div className="px-3 pb-3">
-            <OrgSwitcher />
-          </div>
-          <nav aria-label="Main" className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
-            {NAV.map((item) => (
-              <NavLink key={item.href} {...item} active={isActive(item.href)} />
-            ))}
-            <NavLink
-              href="/updates"
-              label="Updates"
-              icon={Megaphone}
-              active={isActive("/updates")}
-              count={me.unacknowledged_updates}
-            />
-            <p className="hidden px-3 pt-4 pb-1 text-xs font-medium text-muted-foreground md:block">
-              Settings
-            </p>
-            {SETTINGS_NAV.map((item) => (
-              <NavLink key={item.href} {...item} active={isActive(item.href)} />
-            ))}
-            {currentOrg.role === "owner" &&
-              OWNER_NAV.map((item) => (
+      <header className="dark header-gloss sticky top-0 z-30 flex h-12 items-center gap-2 border-b px-2 md:px-4">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={toggleSidebar}
+          aria-label={hidden ? "Show navigation" : "Hide navigation"}
+          aria-expanded={!hidden}
+          aria-controls="app-sidebar"
+        >
+          {hidden ? <PanelLeftOpen /> : <PanelLeftClose />}
+        </Button>
+        <span className="flex items-center gap-2 font-semibold text-foreground">
+          <Mail className="size-5" aria-hidden />
+          DMARC Analyzer
+        </span>
+        <span className="ml-auto text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
+        <UserMenu />
+      </header>
+      <div className="flex min-h-[calc(100dvh-3rem)] flex-col md:flex-row">
+        {!hidden && (
+          <aside
+            id="app-sidebar"
+            className="border-b bg-sidebar md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:w-60 md:shrink-0 md:overflow-y-auto md:border-r md:border-b-0"
+          >
+            <div className="px-3 py-3">
+              <OrgSwitcher />
+            </div>
+            <nav aria-label="Main" className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
+              {NAV.map((item) => (
                 <NavLink key={item.href} {...item} active={isActive(item.href)} />
               ))}
-          </nav>
-        </aside>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex items-center justify-end gap-2 border-b px-4 py-2 md:px-8">
-            <span className="text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
-            <UserMenu />
-          </header>
-          <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 md:p-8">{children}</main>
-        </div>
+              <NavLink
+                href="/updates"
+                label="Updates"
+                icon={Megaphone}
+                active={isActive("/updates")}
+                count={me.unacknowledged_updates}
+              />
+              <p className="hidden px-3 pt-4 pb-1 text-xs font-medium text-muted-foreground md:block">
+                Settings
+              </p>
+              {SETTINGS_NAV.map((item) => (
+                <NavLink key={item.href} {...item} active={isActive(item.href)} />
+              ))}
+              {currentOrg.role === "owner" &&
+                OWNER_NAV.map((item) => (
+                  <NavLink key={item.href} {...item} active={isActive(item.href)} />
+                ))}
+            </nav>
+          </aside>
+        )}
+        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-6 p-4 md:p-8">{children}</main>
       </div>
     </>
   );

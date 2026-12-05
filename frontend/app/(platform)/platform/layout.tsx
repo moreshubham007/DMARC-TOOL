@@ -68,7 +68,7 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen">
-      <header className="flex items-center justify-between gap-4 border-b bg-sidebar px-4 py-3 md:px-8">
+      <header className="dark header-gloss flex items-center justify-between gap-4 border-b px-4 py-3 md:px-8">
         <div className="flex items-center gap-6">
           <span className="flex items-center gap-2 font-semibold">
             <Mail className="size-5" aria-hidden />

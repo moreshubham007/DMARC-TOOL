@@ -149,3 +149,17 @@
     @apply font-sans;
   }
 }
+/* Black, glossy top bars. Pair with the `dark` class so their contents use dark-theme colours. */
+@layer components {
+  .header-gloss {
+    background:
+      linear-gradient(180deg, rgb(255 255 255 / 0.13) 0%, rgb(255 255 255 / 0.05) 48%, transparent 50%),
+      linear-gradient(180deg, #1d1d1f 0%, #0b0b0c 55%, #000 100%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.28),
+      inset 0 -1px 0 rgb(255 255 255 / 0.06),
+      0 2px 10px rgb(0 0 0 / 0.35);
+    border-bottom-color: #000;
+    color: #fff;
+  }
+}
