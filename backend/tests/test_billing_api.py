@@ -127,6 +127,30 @@ def test_plan_in_use_cannot_be_deleted(
     assert owner.get(f"{API}/billing/subscription").json()["plan"]["name"] == "Pro"
 
 
+def test_currency_and_interval_are_fixed_once_customers_are_on_a_plan(
+    admin: TestClient, owner: TestClient
+) -> None:
+    """A subscriber's paid value is read in the plan's currency: were the plan to turn into
+    dollars, ₹999 of unused time would become $999 of credit."""
+    plan = _plan(admin)
+    url = f"{API}/platform/billing/plans/{plan['id']}"
+    org_id = admin.get(f"{API}/platform/organizations", params={"search": "acme"}).json()["items"][
+        0
+    ]["id"]
+    admin.put(f"{API}/platform/organizations/{org_id}/subscription", json={"plan_id": plan["id"]})
+
+    for change in ({"currency": "USD"}, {"interval": "yearly"}):
+        blocked = admin.patch(url, json=change)
+        assert blocked.status_code == 409 and "Create a new plan" in blocked.json()["detail"]
+    # Everything else stays editable, and resending the same currency and interval is fine.
+    edited = admin.patch(
+        url,
+        json={"name": "Pro Plus", "price_minor": 149900, "currency": "INR", "interval": "monthly"},
+    )
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["name"], edited.json()["price_minor"]) == ("Pro Plus", 149900)
+
+
 def test_invalid_plans_are_rejected(admin: TestClient) -> None:
     for body in (
         {"name": "X", "price_minor": 100, "interval": "monthly"},  # name too short
@@ -279,6 +303,39 @@ def test_a_fixed_discount_only_applies_in_its_own_currency(
         with pytest.raises(Exception, match="cannot be used"):
             quote(db, usd_plan, "RS100")  # rupee code on a dollar plan
         assert quote(db, usd_plan, "HALF")[0] == 600
+
+
+def test_editing_a_discount_checks_it_like_a_new_one(admin: TestClient) -> None:
+    inr = _plan(admin, name="Pro INR")
+    usd = _plan(admin, name="Pro USD", price_minor=1200, currency="USD")
+    post = lambda body: admin.post(f"{API}/platform/billing/discounts", json=body)  # noqa: E731
+    half = post({"code": "HALF", "type": "percentage", "percent_off_bp": 5000}).json()
+    post({"code": "TAKEN", "type": "percentage", "percent_off_bp": 1000})
+    url = f"{API}/platform/billing/discounts/{half['id']}"
+
+    assert admin.patch(url, json={"code": "taken"}).status_code == 409  # uppercased, then unique
+    assert admin.patch(url, json={"type": "fixed"}).status_code == 400  # but no amount given
+    moved = admin.patch(
+        url,
+        json={"code": "five-off", "type": "fixed", "amount_off_minor": 500, "plan_id": usd["id"]},
+    )
+    assert moved.status_code == 200, moved.text
+    body = moved.json()
+    # The currency comes from the plan, and the old percentage is gone.
+    assert (body["code"], body["percent_off_bp"], body["amount_off_minor"], body["currency"]) == (
+        "FIVE-OFF",
+        None,
+        500,
+        "USD",
+    )
+    # 500 cents off cannot become 500 paise off a rupee plan.
+    assert admin.patch(url, json={"plan_id": inr["id"]}).status_code == 400
+    # null for a field that cannot be empty leaves it as it was.
+    kept = admin.patch(url, json={"code": None, "type": None, "is_active": None})
+    assert kept.status_code == 200 and (kept.json()["code"], kept.json()["is_active"]) == (
+        "FIVE-OFF",
+        True,
+    )
 
 
 # --------------------------------------------------------------------------- subscriptions

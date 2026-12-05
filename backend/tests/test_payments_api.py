@@ -380,6 +380,18 @@ def test_payment_history_blocks_deleting_the_plan_and_organization(
     assert resp.status_code == 409 and "payment history" in resp.json()["detail"]
 
 
+def test_an_unpaid_order_fixes_the_plan_currency(
+    owner: TestClient, admin: TestClient, gateway: FakeRazorpay
+) -> None:
+    """The order is in rupees: had the plan become a dollar plan before the customer paid,
+    their rupee payment would be recorded as a dollar period. No one is subscribed yet."""
+    pro = _plan(admin, "Pro", 99900)
+    out = owner.post(f"{API}/billing/checkout", json={"plan_id": pro["id"]}).json()
+    assert out["status"] == "payment_required"
+    resp = admin.patch(f"{API}/platform/billing/plans/{pro['id']}", json={"currency": "USD"})
+    assert resp.status_code == 409
+
+
 def test_operator_assignment_gives_no_credit(
     owner: TestClient, admin: TestClient, gateway: FakeRazorpay
 ) -> None:

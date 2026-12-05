@@ -1425,6 +1425,9 @@ so existing organizations keep working.
   /platform/billing/plans/{id}`; the same four for `/platform/billing/discounts`;
   `GET/PUT/DELETE /platform/organizations/{id}/subscription` to view, assign or cancel
   an organization's plan.
+- Both PATCH endpoints change only the fields sent. A discount's new code, type, value,
+  currency or plan is checked with the same rules as a new discount (unique code, a
+  fixed amount in its plan's currency). Payments keep the amount they were charged.
 - Every write is audited: `platform.plan_*`, `platform.discount_*`,
   `platform.subscription_assigned` and `platform.subscription_canceled`.
 
@@ -1432,7 +1435,9 @@ so existing organizations keep working.
 
 - **Platform → Billing** (`app/(platform)/platform/billing/page.tsx`): plans and
   discount tables, "New plan" and "New discount" dialogs, plus activate, archive and
-  delete. The form takes rupees and sends paise.
+  delete. The form takes rupees and sends paise. **Edit** on each plan and code opens
+  the same form filled with the saved values (also plan description, and a code's
+  "Valid until" day, which runs to 23:59:59 UTC, and active state).
 - **Platform → Organizations → (organization)**: a Subscription card showing usage
   against limits, with assign-plan and cancel actions.
 
@@ -1500,6 +1505,11 @@ Auto-renewal can be added on top later.
   carry no credit (`period_value_minor` NULL). Switching to a free plan gives up
   unused paid time, and the dialog warns about it.
 - A paid plan must cost at least 100 minor units (₹1 / $1); `0` is free.
+- **A plan's currency and billing interval are fixed once an organization is on it or a
+  payment exists for it** (409, "create a new plan instead"). A subscriber's paid value
+  is read in the plan's currency, and a pending payment activates for the plan's
+  interval, so changing either would miscount money. Price, limits and the rest stay
+  editable; a new price applies from each customer's next payment.
 
 ### Data (migration `2fb7a6911fa1`)
 

@@ -14,6 +14,7 @@ there is no float anywhere in this module.
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -218,6 +219,17 @@ def update_plan(
     plan = get_plan(db, plan_id)
     if price_minor is not None:
         _validate_price(price_minor)
+    # A subscriber's paid value is read in the plan's currency, and a pending payment buys a
+    # period of the plan's interval: changing either under customers would miscount money.
+    if currency not in (None, plan.currency) or interval not in (None, plan.interval):
+        in_use = db.scalar(
+            select(Subscription.id).where(Subscription.plan_id == plan.id).limit(1)
+        ) or db.scalar(select(Payment.id).where(Payment.plan_id == plan.id).limit(1))
+        if in_use:
+            raise ConflictError(
+                "Customers are on this plan or have paid for it, so its currency and billing "
+                "interval cannot change. Create a new plan instead."
+            )
     updates: dict[str, object] = {}
     if name is not None:
         updates["name"] = validate_plan_name(name)
@@ -318,24 +330,9 @@ def create_discount(
     description: str | None = None,
 ) -> Discount:
     normalized = normalize_code(code)
-    if type == DiscountType.PERCENTAGE:
-        if percent_off_bp is None or not 1 <= percent_off_bp <= 10000:
-            raise ValidationError("A percentage discount needs percent_off_bp between 1 and 10000.")
-        amount_off_minor = None
-        currency = None  # a percentage works in any currency
-    else:
-        if amount_off_minor is None or amount_off_minor <= 0:
-            raise ValidationError("A fixed discount needs a positive amount_off_minor.")
-        percent_off_bp = None
-    plan = get_plan(db, plan_id) if plan_id is not None else None  # 404 for an unknown plan
-    if type == DiscountType.FIXED:
-        currency = currency or (plan.currency if plan else None)
-        if currency is None:
-            raise ValidationError("A fixed discount needs a currency.")
-        if plan is not None and plan.currency != currency:
-            raise ValidationError(
-                f"This plan is priced in {plan.currency}; the discount must be too."
-            )
+    percent_off_bp, amount_off_minor, currency = _discount_terms(
+        db, type, percent_off_bp, amount_off_minor, currency, plan_id
+    )
     discount = Discount(
         code=normalized,
         description=description,
@@ -366,27 +363,77 @@ def create_discount(
     return discount
 
 
-def update_discount(
-    db: Session, discount_id: uuid.UUID, *, actor: User, **fields: object
-) -> Discount:
+def _discount_terms(
+    db: Session,
+    type: DiscountType,
+    percent_off_bp: int | None,
+    amount_off_minor: int | None,
+    currency: str | None,
+    plan_id: uuid.UUID | None,
+) -> tuple[int | None, int | None, str | None]:
+    """(percent_off_bp, amount_off_minor, currency) as stored for a discount of this type."""
+    plan = get_plan(db, plan_id) if plan_id is not None else None  # 404 for an unknown plan
+    if type == DiscountType.PERCENTAGE:
+        if percent_off_bp is None or not 1 <= percent_off_bp <= 10000:
+            raise ValidationError("A percentage discount needs percent_off_bp between 1 and 10000.")
+        return percent_off_bp, None, None  # a percentage works in any currency
+    if amount_off_minor is None or amount_off_minor <= 0:
+        raise ValidationError("A fixed discount needs a positive amount_off_minor.")
+    currency = currency or (plan.currency if plan else None)
+    if currency is None:
+        raise ValidationError("A fixed discount needs a currency.")
+    if plan is not None and plan.currency != currency:
+        raise ValidationError(f"This plan is priced in {plan.currency}; the discount must be too.")
+    return None, amount_off_minor, currency
+
+
+#: Checked together: changing any of them re-runs the rules a new discount must pass.
+_DISCOUNT_TERMS = ("type", "percent_off_bp", "amount_off_minor", "currency", "plan_id")
+
+
+def update_discount(db: Session, discount_id: uuid.UUID, *, actor: User, **fields: Any) -> Discount:
+    """Change only the fields given. Payments keep the amount they were charged, so new
+    terms apply from the next checkout."""
     discount = get_discount(db, discount_id)
-    allowed = {"description", "max_redemptions", "expires_at", "is_active"}
-    changed = []
-    for key, value in fields.items():
-        if key in allowed and getattr(discount, key) != value:
-            setattr(discount, key, value)
-            changed.append(key)
-    if changed:
-        record_audit(
-            db,
-            action="platform.discount_updated",
-            organization_id=None,
-            actor_user_id=actor.id,
-            target_type="discount",
-            target_id=discount.id,
-            details={"fields": sorted(changed)},
+    # null for a column that cannot be empty means "leave it", as update_plan treats it.
+    fields = {
+        k: v for k, v in fields.items() if v is not None or k not in ("code", "type", "is_active")
+    }
+    updates: dict[str, Any] = {
+        k: fields[k]
+        for k in ("description", "max_redemptions", "expires_at", "is_active")
+        if k in fields
+    }
+    if "code" in fields:
+        updates["code"] = normalize_code(fields["code"])
+    if any(key in fields for key in _DISCOUNT_TERMS):
+        terms = {key: fields.get(key, getattr(discount, key)) for key in _DISCOUNT_TERMS}
+        updates["percent_off_bp"], updates["amount_off_minor"], updates["currency"] = (
+            _discount_terms(db, **terms)
         )
-        db.flush()
+        updates["type"], updates["plan_id"] = terms["type"], terms["plan_id"]
+    changed = sorted(k for k, v in updates.items() if getattr(discount, k) != v)
+    if not changed:
+        return discount
+    try:
+        with db.begin_nested():
+            for key in changed:
+                setattr(discount, key, updates[key])
+            db.flush()
+    except IntegrityError as exc:
+        if "code" not in changed:
+            raise
+        raise ConflictError(f"Discount code {updates['code']} already exists.") from exc
+    record_audit(
+        db,
+        action="platform.discount_updated",
+        organization_id=None,
+        actor_user_id=actor.id,
+        target_type="discount",
+        target_id=discount.id,
+        details={"fields": changed},
+    )
+    db.flush()
     return discount
 
 

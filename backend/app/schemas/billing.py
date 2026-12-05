@@ -96,7 +96,16 @@ class CreateDiscountRequest(BaseModel):
 
 
 class UpdateDiscountRequest(BaseModel):
+    """Every field optional; omit one to keep it. A new code, type, value, currency or plan
+    is checked with the same rules as creating a discount."""
+
+    code: str | None = Field(default=None, min_length=3, max_length=40)
     description: str | None = Field(default=None, max_length=2000)
+    type: DiscountType | None = None
+    percent_off_bp: int | None = Field(default=None, ge=1, le=10000)
+    amount_off_minor: int | None = Field(default=None, gt=0)
+    currency: Currency | None = None
+    plan_id: uuid.UUID | None = None
     max_redemptions: int | None = Field(default=None, gt=0)
     expires_at: datetime | None = None
     is_active: bool | None = None

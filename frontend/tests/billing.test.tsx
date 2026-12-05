@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -214,6 +214,77 @@ describe("platform billing page", () => {
 
     expect(await screen.findByText(/Archive it instead/)).toBeInTheDocument();
   });
+
+  it("edits a plan starting from its saved values", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: admin() });
+    server.on("GET", "/platform/billing/plans", { json: [pro] });
+    server.on("GET", "/platform/billing/discounts", { json: [] });
+    server.on("PATCH", "/platform/billing/plans/plan-pro", { json: { ...pro, price_minor: 149900 } });
+    renderWithAuth(<PlatformBillingPage />);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit Pro" }));
+    const price = await screen.findByLabelText("Price (₹ per period)");
+    expect(price).toHaveValue(999);
+    expect(screen.getByLabelText("Name")).toHaveValue("Pro");
+    expect(screen.getByLabelText("Max members")).toHaveValue(null); // unlimited
+    await user.clear(price);
+    await user.type(price, "1499");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    // Every field the form shows is sent as saved, so nothing else changes by accident.
+    await waitFor(() =>
+      expect(server.calls.find((c) => c.method === "PATCH")?.body).toEqual({
+        name: "Pro",
+        description: null,
+        price_minor: 149900,
+        currency: "INR",
+        interval: "monthly",
+        status: "active",
+        max_domains: 10,
+        max_members: null,
+        max_messages_per_month: null,
+        history_retention_days: 365,
+      }),
+    );
+  }, 15_000);
+
+  it("edits a discount code's value, expiry and whether it can be used", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: admin() });
+    server.on("GET", "/platform/billing/plans", { json: [pro] });
+    server.on("GET", "/platform/billing/discounts", { json: [launch] });
+    server.on("PATCH", "/platform/billing/discounts/disc-1", {
+      json: { ...launch, percent_off_bp: 2500 },
+    });
+    renderWithAuth(<PlatformBillingPage />);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit LAUNCH50" }));
+    expect(await screen.findByLabelText("Code")).toHaveValue("LAUNCH50");
+    const percent = screen.getByLabelText("Percent off");
+    expect(percent).toHaveValue(50);
+    await user.clear(percent);
+    await user.type(percent, "25");
+    fireEvent.change(screen.getByLabelText("Valid until"), { target: { value: "2027-01-31" } });
+    await user.click(screen.getByRole("checkbox", { name: /Active/ }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(server.calls.find((c) => c.method === "PATCH")?.body).toEqual({
+        code: "LAUNCH50",
+        type: "percentage",
+        percent_off_bp: 2500,
+        amount_off_minor: null,
+        currency: null,
+        plan_id: "plan-pro",
+        max_redemptions: 100,
+        expires_at: "2027-01-31T23:59:59Z", // through that whole day, UTC
+        is_active: false,
+      }),
+    );
+  }, 15_000);
 });
 
 const orgDetail: PlatformOrganizationDetail = {
