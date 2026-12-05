@@ -5,14 +5,39 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. Two additions
-outside the phase sequence — see [DEVELOPMENT.md](DEVELOPMENT.md):
-an owner-only "Danger zone" settings page (audit log, ownership transfer), and a
-platform-wide admin panel (`/platform/...`) for managing every organization and user
-across tenants. Grant the first platform admin with
-`python -m app.cli grant-platform-admin <email>` (see *Additional: Platform admin panel*);
-there is no other way to get that access.
+**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. Features added
+outside the phase sequence are listed below.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
+
+## Features
+
+**For customers** (each organization, by role):
+
+- **Domains:** add a domain to get its reporting address and DNS instructions (with a
+  suggested DMARC record for domains that have none), check DNS, disable and re-enable a
+  domain, and delete one permanently (owner only).
+- **Reports and analytics:** dashboard, aggregate reports, sending sources and the
+  ingestion log.
+- **Team:** invite members and give them a role (see *Roles and access*).
+- **Billing** (Settings → Billing): see the current plan and usage, pick a plan, apply a
+  discount code, and pay through Razorpay in **rupees or dollars**, whichever the customer
+  chooses. Switching plans credits the unused time of the current period (same currency
+  only).
+- **Updates:** news from the platform admin appears as a full-width coloured bar at the top
+  of every page (red incident, amber maintenance, green new feature, blue info) until the
+  user acknowledges it. The Updates page shows them as a board with "New" and
+  "Acknowledged" columns.
+- **Danger zone** (owner only): audit log and ownership transfer.
+
+**For the platform admin** (`/platform/...`, across all tenants):
+
+- **Organizations and users:** create, suspend, reactivate and delete them, and manage
+  membership.
+- **Billing:** create and edit plans with a price in ₹, $ or both and their limits
+  (domains, members, messages per month, history), create and edit discount codes, and
+  assign or cancel a plan for any organization.
+- **Updates:** post, edit and delete updates for all users, and see how many have
+  acknowledged each one and who hasn't.
 
 ## Layout
 
@@ -80,6 +105,12 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 `.env` is gitignored - never commit it.
+
+**Online payments (optional):** set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and
+`RAZORPAY_WEBHOOK_SECRET`. Leave them empty to turn payments off: free plans and plans an
+admin assigns still work. Use test keys in development. Payments in dollars need
+**International payments** enabled on the Razorpay account. Webhook setup is in
+[DEVELOPMENT.md](DEVELOPMENT.md) (*Razorpay payments*, Configuration).
 
 Keep `127.0.0.1` (not `localhost`) as the host in `DATABASE_URL` and `REDIS_URL`. On
 Windows, `localhost` tries IPv6 first, and the connection hangs because the containers
