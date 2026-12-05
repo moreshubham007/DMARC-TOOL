@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
@@ -38,17 +38,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { ROLE_LABELS } from "@/lib/permissions";
 import type { Announcement, AnnouncementKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const NAV = [
+const MONITOR_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/domains", label: "Domains", icon: Globe },
   { href: "/reports", label: "Reports", icon: FileText },
   { href: "/sources", label: "Sending sources", icon: Server },
+];
+
+const MANAGE_NAV = [
+  { href: "/domains", label: "Domains", icon: Globe },
   { href: "/ingestion", label: "Ingestion", icon: Inbox },
 ];
 
@@ -68,35 +72,76 @@ function NavLink({
   label,
   icon: Icon,
   active,
+  collapsed,
   count = 0,
 }: {
   href: string;
   label: string;
   icon: typeof Globe;
   active: boolean;
-  /** Shown as a pill after the label when above zero. */
+  /** Icon-only rail: the label is kept for screen readers and shown as a tooltip. */
+  collapsed: boolean;
+  /** Shown as a pill after the label (a dot on the icon when collapsed) when above zero. */
   count?: number;
 }) {
-  return (
+  const link = (
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative flex items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors",
+        "relative flex items-center gap-2.5 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors",
+        collapsed && "justify-center px-2",
         active
           ? "bg-accent font-medium text-accent-foreground md:before:absolute md:before:inset-y-1.5 md:before:left-0 md:before:w-0.5 md:before:rounded-full md:before:bg-primary"
           : "text-muted-foreground hover:bg-muted hover:text-foreground",
       )}
     >
-      <Icon className="size-4" aria-hidden />
-      {label}
+      <span className="relative">
+        <Icon className="size-4" aria-hidden />
+        {collapsed && count > 0 && (
+          <span className="absolute -top-1 -right-1 size-2 rounded-full bg-primary ring-2 ring-sidebar" aria-hidden />
+        )}
+      </span>
+      <span className={cn(collapsed && "sr-only")}>{label}</span>
       {count > 0 && (
-        <span className="ml-auto rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground">
+        <span
+          className={cn(
+            "ml-auto rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground",
+            collapsed && "sr-only",
+          )}
+        >
           {count}
           <span className="sr-only"> new</span>
         </span>
       )}
     </Link>
+  );
+  if (!collapsed) return link;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{link}</TooltipTrigger>
+      <TooltipContent side="right">
+        {label}
+        {count > 0 && ` (${count} new)`}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function NavSection({ title, collapsed, children }: { title: string; collapsed: boolean; children: React.ReactNode }) {
+  return (
+    <div className="flex gap-1 md:flex-col">
+      <p
+        className={cn(
+          "hidden px-3 pt-4 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase md:block",
+          collapsed && "md:hidden",
+        )}
+      >
+        {title}
+      </p>
+      {collapsed && <div className="mx-2 my-2 hidden border-t md:block" aria-hidden />}
+      {children}
+    </div>
   );
 }
 
@@ -167,7 +212,7 @@ function UpdatesBanner({ count }: { count: number }) {
   );
 }
 
-function OrgSwitcher() {
+function OrgSwitcher({ collapsed = false }: { collapsed?: boolean }) {
   const { me, currentOrg, switchOrganization } = useAuth();
   const router = useRouter();
   if (!me) return null;
@@ -184,10 +229,22 @@ function OrgSwitcher() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" className="w-full justify-between">
-          <span className="truncate">{currentOrg?.name ?? "Select organization"}</span>
+        <Button
+          variant="outline"
+          className={cn("h-auto w-full justify-between gap-2 px-2 py-1.5", collapsed && "justify-center px-1")}
+          title={collapsed ? currentOrg?.name : undefined}
+        >
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground uppercase">
+            {currentOrg?.name.charAt(0) ?? "?"}
+          </span>
+          <span className={cn("min-w-0 flex-1 text-left", collapsed && "sr-only")}>
+            <span className="block truncate text-sm">{currentOrg?.name ?? "Select organization"}</span>
+            {currentOrg && (
+              <span className="block text-xs font-normal text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
+            )}
+          </span>
           <span className="sr-only">(switch organization)</span>
-          <ChevronsUpDown className="opacity-60" />
+          {!collapsed && <ChevronsUpDown className="opacity-60" />}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
@@ -391,24 +448,36 @@ export function RequireOrg({ children }: { children: React.ReactNode }) {
 
 // Always renders {children} so Next.js can validate every page for instant navigation;
 // each page's RequireOrg decides what is shown before sign-in.
-const SIDEBAR_KEY = "sidebar-hidden";
+const SIDEBAR_KEY = "sidebar-hidden"; // "1" = collapsed to icons (key kept from the hide/show version)
+
+function toggleSidebarStorage(): boolean {
+  const next = localStorage.getItem(SIDEBAR_KEY) !== "1";
+  localStorage.setItem(SIDEBAR_KEY, next ? "1" : "0");
+  return next;
+}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { me, currentOrg } = useAuth();
   const pathname = usePathname();
   // The shell only renders after /auth/me loads in the browser, so localStorage is there.
-  const [hidden, setHidden] = useState(
+  const [collapsed, setCollapsed] = useState(
     () => typeof window !== "undefined" && localStorage.getItem(SIDEBAR_KEY) === "1",
   );
+  const toggleSidebar = useCallback(() => setCollapsed(toggleSidebarStorage()), []);
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key.toLowerCase() !== "b" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable=true]")) return; // leave bold etc. alone
+      e.preventDefault();
+      toggleSidebar();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleSidebar]);
   if (!me?.user.email_verified || !currentOrg) return children;
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
-  function toggleSidebar() {
-    setHidden((h) => {
-      localStorage.setItem(SIDEBAR_KEY, h ? "0" : "1");
-      return !h;
-    });
-  }
 
   return (
     <>
@@ -420,11 +489,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           variant="ghost"
           size="icon-sm"
           onClick={toggleSidebar}
-          aria-label={hidden ? "Show navigation" : "Hide navigation"}
-          aria-expanded={!hidden}
+          aria-label={collapsed ? "Expand navigation" : "Collapse navigation"}
+          aria-expanded={!collapsed}
           aria-controls="app-sidebar"
+          aria-keyshortcuts="Control+B Meta+B"
+          title={`${collapsed ? "Expand" : "Collapse"} navigation (Ctrl+B)`}
         >
-          {hidden ? <PanelLeftOpen /> : <PanelLeftClose />}
+          {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </Button>
         <span className="flex items-center gap-2 font-semibold text-foreground">
           <Mail className="size-5" aria-hidden />
@@ -434,38 +505,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <UserMenu />
       </header>
       <div className="flex min-h-[calc(100dvh-3rem)] flex-col md:flex-row">
-        {!hidden && (
-          <aside
-            id="app-sidebar"
-            className="animate-in fade-in slide-in-from-left-4 duration-200 border-b bg-sidebar md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:w-60 md:shrink-0 md:overflow-y-auto md:border-r md:border-b-0"
+        <TooltipProvider delayDuration={150}>
+        <aside
+          id="app-sidebar"
+          className={cn(
+            "border-b bg-sidebar transition-[width] duration-200 ease-out md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0",
+            collapsed ? "md:w-16" : "md:w-60",
+          )}
+        >
+          <div className={cn("px-3 py-3", collapsed && "md:px-2")}>
+            <OrgSwitcher collapsed={collapsed} />
+          </div>
+          <nav
+            aria-label="Main"
+            className={cn(
+              "flex gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-visible",
+              collapsed && "md:px-2",
+            )}
           >
-            <div className="px-3 py-3">
-              <OrgSwitcher />
-            </div>
-            <nav aria-label="Main" className="flex gap-1 overflow-x-auto px-3 pb-3 md:flex-col md:overflow-visible">
-              {NAV.map((item) => (
-                <NavLink key={item.href} {...item} active={isActive(item.href)} />
+            <NavSection title="Monitor" collapsed={collapsed}>
+              {MONITOR_NAV.map((item) => (
+                <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
+              ))}
+            </NavSection>
+            <NavSection title="Manage" collapsed={collapsed}>
+              {MANAGE_NAV.map((item) => (
+                <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
               ))}
               <NavLink
                 href="/updates"
                 label="Updates"
                 icon={Megaphone}
                 active={isActive("/updates")}
+                collapsed={collapsed}
                 count={me.unacknowledged_updates}
               />
-              <p className="hidden px-3 pt-4 pb-1 text-xs font-medium text-muted-foreground md:block">
-                Settings
-              </p>
+            </NavSection>
+            <NavSection title="Settings" collapsed={collapsed}>
               {SETTINGS_NAV.map((item) => (
-                <NavLink key={item.href} {...item} active={isActive(item.href)} />
+                <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
               ))}
               {currentOrg.role === "owner" &&
                 OWNER_NAV.map((item) => (
-                  <NavLink key={item.href} {...item} active={isActive(item.href)} />
+                  <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
                 ))}
-            </nav>
-          </aside>
-        )}
+            </NavSection>
+          </nav>
+        </aside>
+        </TooltipProvider>
         <main key={pathname} className="page-enter mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-6 p-4 md:p-8">
           {children}
         </main>

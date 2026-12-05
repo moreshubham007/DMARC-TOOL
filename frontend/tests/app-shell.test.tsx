@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -32,25 +32,29 @@ describe("app shell", () => {
     renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     expect(await screen.findByText("secret page content")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByText("Analyst")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByText("Analyst")).toBeInTheDocument();
     // Owner-only nav item hidden for everyone else (cosmetic; the backend enforces it).
     expect(screen.queryByRole("link", { name: "Danger zone" })).not.toBeInTheDocument();
   });
 
-  it("hides and shows the side navigation, and remembers the choice", async () => {
+  it("collapses the side navigation to icons, and remembers the choice", async () => {
     localStorage.clear();
     fakeApi().on("GET", "/auth/me", { json: me("owner") });
     const { unmount } = renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "Hide navigation" }));
-    expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
+    expect(await screen.findByText("Reports")).not.toHaveClass("sr-only");
+    await user.click(screen.getByRole("button", { name: "Collapse navigation" }));
+    // Labels stay for screen readers (and as tooltips), so links keep their names.
+    expect(screen.getByRole("link", { name: "Reports" })).toBeInTheDocument();
+    expect(screen.getByText("Reports")).toHaveClass("sr-only");
     expect(screen.getByText("secret page content")).toBeInTheDocument();
     unmount();
 
     renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
-    await user.click(await screen.findByRole("button", { name: "Show navigation" }));
-    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Expand navigation" })).toBeInTheDocument();
+    await user.keyboard("{Control>}b{/Control}");
+    expect(screen.getByRole("button", { name: "Collapse navigation" })).toBeInTheDocument();
     expect(localStorage.getItem("sidebar-hidden")).toBe("0");
   });
 
