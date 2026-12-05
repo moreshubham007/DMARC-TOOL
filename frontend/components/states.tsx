@@ -54,7 +54,9 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center">
-      <Inbox className="size-6 text-muted-foreground" aria-hidden />
+      <span className="flex size-11 items-center justify-center rounded-full bg-accent">
+        <Inbox className="size-5 text-accent-foreground" aria-hidden />
+      </span>
       <p className="font-medium">{title}</p>
       {description && <p className="max-w-md text-sm text-muted-foreground">{description}</p>}
       {action && <div className="mt-2">{action}</div>}

@@ -58,7 +58,7 @@ function IngestionPage() {
       ) : logs.data.total === 0 ? (
         <EmptyState title="No report emails yet" description="Emails appear here as soon as receivers send reports to your addresses." />
       ) : (
-        <div className="rounded-xl border p-2">
+        <div className="rounded-xl border bg-card shadow-xs p-2">
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>

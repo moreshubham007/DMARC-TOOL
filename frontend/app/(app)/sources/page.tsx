@@ -56,7 +56,7 @@ function SourcesPage() {
       ) : sources.data.total === 0 ? (
         <EmptyState title={onlyFailing ? "No failing sources in this period" : "No sending sources in this period"} />
       ) : (
-        <div className="rounded-xl border p-2">
+        <div className="rounded-xl border bg-card shadow-xs p-2">
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>

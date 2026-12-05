@@ -43,7 +43,7 @@ function ReportsPage() {
           description="Try a longer time range, or check the domain's setup status."
         />
       ) : (
-        <div className="rounded-xl border p-2">
+        <div className="rounded-xl border bg-card shadow-xs p-2">
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>

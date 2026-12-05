@@ -331,7 +331,7 @@ function BillingPage() {
                   <li
                     key={p.id}
                     aria-label={p.name}
-                    className={`flex flex-col gap-3 rounded-xl border p-4 ${current ? "border-primary" : ""}`}
+                    className={`flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs ${current ? "border-primary" : ""}`}
                   >
                     <div className="flex items-center justify-between">
                       <h3 className="font-semibold">{p.name}</h3>

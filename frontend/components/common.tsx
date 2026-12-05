@@ -97,7 +97,7 @@ export function StatTile({
   icon?: LucideIcon;
 }) {
   return (
-    <div className="rounded-xl border bg-card p-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md">
+    <div className="rounded-xl border bg-card p-4 shadow-xs transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md">
       <p className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
         {label}
         {Icon && <Icon className="size-4" aria-hidden />}
