@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
@@ -96,7 +97,7 @@ function InviteForm({ actor, onInvited }: { actor: Role; onInvited: () => void }
   );
 }
 
-export default function MembersPage() {
+function MembersPage() {
   const router = useRouter();
   const { currentOrg, refresh } = useAuth();
   const members = useApi<Member[]>("/organizations/current/members");
@@ -213,5 +214,13 @@ export default function MembersPage() {
         </div>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <MembersPage />
+    </RequireOrg>
   );
 }

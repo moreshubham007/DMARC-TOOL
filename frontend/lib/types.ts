@@ -334,3 +334,77 @@ export interface IngestionLog {
   error_code: string | null;
   attachments: IngestionAttachment[];
 }
+
+export type BillingInterval = "monthly" | "yearly";
+export type PlanStatus = "draft" | "active" | "archived";
+export type DiscountType = "percentage" | "fixed";
+export type Currency = "INR" | "USD";
+export type SubscriptionStatus = "active" | "past_due" | "canceled";
+
+export interface Plan {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  /** Minor units (paise for INR). Never a float. */
+  price_minor: number;
+  currency: Currency;
+  interval: BillingInterval;
+  status: PlanStatus;
+  /** null means unlimited, for every limit below. */
+  max_domains: number | null;
+  max_members: number | null;
+  max_messages_per_month: number | null;
+  history_retention_days: number | null;
+  sort_order: number;
+  subscriber_count: number;
+}
+
+export interface Discount {
+  id: string;
+  code: string;
+  description: string | null;
+  type: DiscountType;
+  /** Basis points: 1000 = 10%. */
+  percent_off_bp: number | null;
+  amount_off_minor: number | null;
+  currency: Currency | null; // fixed discounts only
+  plan_id: string | null;
+  max_redemptions: number | null;
+  times_redeemed: number;
+  expires_at: string | null;
+  is_active: boolean;
+}
+
+export interface PlanUsage {
+  domains_used: number;
+  domains_limit: number | null;
+  members_used: number;
+  members_limit: number | null;
+  max_messages_per_month: number | null;
+  history_retention_days: number | null;
+}
+
+export interface SubscriptionInfo {
+  plan: Plan | null;
+  status: SubscriptionStatus | null;
+  current_period_end: string | null;
+  usage: PlanUsage;
+}
+
+/** What switching to a plan costs right now. Minor units of `currency`. */
+export interface Quote {
+  plan_id: string;
+  plan_name: string;
+  currency: Currency;
+  price_minor: number;
+  credit_minor: number;
+  due_minor: number; // 0 = switch without paying
+  discount_code: string | null;
+}
+
+export interface CheckoutResult {
+  status: "switched" | "payment_required";
+  quote: Quote;
+  order: { key_id: string; order_id: string; amount_minor: number; currency: Currency } | null;
+}

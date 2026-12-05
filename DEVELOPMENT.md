@@ -23,6 +23,7 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 8     | Production hardening                 | Next        |            |
 | —     | Owner danger zone (additional, not a plan phase) | Done | 2026-12-04 |
 | —     | Platform admin panel (additional, not a plan phase) | Done | 2026-12-04 |
+| —     | Subscription plans, discounts and Razorpay payments (additional) | Done | 2026-12-05 |
 
 ---
 
@@ -606,9 +607,16 @@ Phase 7.
 | Manage domains                 |        |         | ✓     | ✓     |
 | Manage members (non-owners)    |        |         | ✓     | ✓     |
 | Manage owners, rename organization |    |         |       | ✓     |
+| View the audit log, transfer ownership |  |       |       | ✓     |
+| Delete a domain permanently    |        |         |       | ✓     |
 
+- `MemberRole.OWNER` is `frozenset(Permission)` — every permission, present and future —
+  so an owner-only permission is created simply by never adding it to the other sets.
 - Permissions are checked by route dependencies ([api/deps.py](backend/app/api/deps.py))
   **and** again inside the services.
+- `users.is_platform_admin` is **not** a role: it is a per-user boolean, independent of
+  any organization, and the only thing that opens `/platform/...` (see *Additional:
+  Platform admin panel*). No HTTP endpoint can set it.
 - An organization always keeps at least one owner. Demoting or removing the last owner
   returns `409`, and the check runs under row locks so two concurrent requests can't
   both succeed.
@@ -1200,7 +1208,8 @@ gracefully - `AuditLogEntry.actor_email` was already nullable, for "system" acti
    `currentOrg` (plan §4.3's "pick an organization" gate); a pure operator account
    could have zero organizations and would be permanently stuck behind it. `(platform)`
    has its own layout and never asks for an organization.
-3. **Creating an organization still requires an existing, *verified* user as owner -
+3. **(Superseded 2026-12-05, see *Platform admin: users and membership* below.)**
+   **Creating an organization still requires an existing, *verified* user as owner -
    never a new account.** Self-service registration stays the only way a new person
    joins the platform; this is onboarding for someone already on it, not a bypass.
 4. **Fixed a misleading error message before it ever shipped** (caught while writing
@@ -1243,3 +1252,342 @@ gracefully - `AuditLogEntry.actor_email` was already nullable, for "system" acti
   cover the 401/403 they'd see).
 - [ ] **CLI has no `--yes`/non-interactive safety prompt.** It's intentionally a blunt,
   direct instrument; consider confirmation if it ever grows destructive subcommands.
+
+## Additional: Re-enable a disabled domain
+
+Disabling a domain (`DELETE /domains/{id}`) used to be a dead end: the domain could
+not be turned back on, and adding it again failed with 409 because the row still exists.
+
+- `POST /api/v1/domains/{id}/enable` (owner/admin, `domains.manage`): sets a disabled
+  domain back to `pending`, writes a `domain.enabled` audit entry, then runs a DNS check
+  straight away and returns the reporting setup. It shares the manual DNS-check rate
+  limit (10 per 15 min per domain).
+- The domain goes back to `pending`, not `active`: ownership is proved again by DNS
+  before reports are accepted. The reporting endpoint is never revoked by disabling, so
+  the address is unchanged. Report history was kept while it was disabled.
+- UI: a disabled domain's detail page shows an "Enable domain" action to managers;
+  after it succeeds the user lands on the setup page.
+
+Verification (2026-12-05): `pytest tests/test_domains_api.py tests/test_domain_service.py`
+21 passed (including the role and cross-tenant checks for the new endpoint); frontend
+`npm test` 46 passed, `npm run lint` and `npm run typecheck` clean; `ruff check`,
+`ruff format --check`, `mypy app` clean.
+
+### Permanent deletion and bulk actions (2026-12-05)
+
+Requested by the project owner, so this deliberately relaxes plan §5.3 ("no cascading
+deletion of historical reports") for one explicit, owner-only action:
+
+- `DELETE /api/v1/domains/{id}/permanent` needs the new owner-only
+  `Permission.DOMAINS_DELETE` and a domain that is already **disabled** (409 otherwise),
+  so deletion is always a deliberate second step and the collector has already stopped
+  taking mail for it. In one transaction it removes, children first (every FK on the
+  chain is `ON DELETE RESTRICT`): auth results, records, reports, processing jobs,
+  attachments, email ingestion rows, reporting endpoints, DNS checks, then the domain.
+  A `domain.deleted` audit entry is kept. The domain name can then be added again.
+- Not removed: raw attachment files under the storage root
+  (`shortcut:` comment in `delete_domain`). They stay until the Phase 8 retention job
+  exists, which must also sweep files with no attachment row.
+- A parse job already queued for a deleted attachment finds no job row and is skipped.
+- Domains list: checkboxes (analyst and above) with bulk **Check DNS**, **Enable**,
+  **Disable** (admin+) and **Delete permanently** (owner). Each action runs only on the
+  selected domains it applies to (e.g. delete only on disabled ones, as the counts show)
+  and calls the existing per-domain endpoints, so permissions, rate limits and audit are
+  unchanged and a partial failure is reported per domain. No bulk API was added.
+- Domain detail page: owners get "Delete permanently" on a disabled domain.
+
+Verification: backend `pytest` 284 passed (`REQUIRE_DATABASE=1`), ruff, format and mypy
+clean; frontend `npm test` 50 passed, lint, typecheck and build clean.
+
+Note for Windows: run `npm test` from a path that starts with an uppercase `C:`. With a
+lowercase `c:` working directory, Vitest loads its runner twice and every file fails with
+"failed to find the current suite".
+
+## Additional: Suggested record for domains without DMARC (2026-12-05)
+
+Product-owner decision: when a domain has **no** DMARC record, the setup page suggests
+`v=DMARC1; p=reject; pct=100; rua=mailto:<reporting address>; ri=86400; aspf=s; adkim=s`
+(previously `p=none`). The note warns that strict alignment with `p=reject` rejects
+unaligned mail, so SPF/DKIM must be in place first. `ruf=`/`fo=` were deliberately left
+out: forensic reports are out of scope (plan §1.3) and the collector cannot use them.
+Domains that already publish a record are unchanged: their policy is kept and only our
+address is added to `rua=` (plan §6.2). Code: `suggest_dmarc_record` in
+`backend/app/services/dns/instructions.py`.
+
+## Additional: Platform admin: users and membership (2026-12-05)
+
+Product-owner request: the platform admin can create users and add or remove any user
+in any organization. This reverses decision 3 of the platform admin panel above.
+
+- `POST /api/v1/platform/users` `{email, full_name?}`: creates the account with an
+  unusable random password and emails a **set-password link** (a `PASSWORD_RESET`
+  token valid 7 days, `ACCOUNT_SETUP_LINK_DAYS`). The admin never sets or sees a
+  password. Completing the link verifies the email (existing `reset_password` rule).
+  If the link expires, the user uses "Forgot password?". 409 if the email exists.
+- `POST /api/v1/platform/organizations/{id}/members` `{email, role}`: adds an existing
+  user directly, any role including owner (no invitation). 404 unknown email, 409
+  already a member.
+- `DELETE /api/v1/platform/organizations/{id}/members/{member_id}`: removes them; the
+  last owner cannot be removed (409, same `ensure_another_owner` guard as the
+  organization's own Members page). Their sessions lose that organization at once.
+- `POST /platform/organizations` no longer requires a *verified* owner, so an admin
+  can create a user and immediately make them owner of a new organization. An
+  unverified owner still cannot use the app until they verify.
+- Audit: `platform.user_created`, `platform.member_added`, `platform.member_removed`.
+- `auth_service.issue_user_token` and `org_service.ensure_another_owner` were made public
+  (renamed from `_`-prefixed) for reuse.
+- UI: "Create user" dialog on Platform → Users; "Add member" form and a per-member
+  "Remove" action on Platform → Organizations → (organization).
+
+Verification: backend `pytest` 287 passed (`REQUIRE_DATABASE=1`), ruff, format and mypy
+clean; frontend `npm test` 53 passed, lint and typecheck clean.
+
+## Additional: Organization created after verification, not at signup (2026-12-05)
+
+Product-owner request: `/register` no longer asks for an organization name. The user
+verifies their email, signs in, and is prompted to name their organization from the app.
+
+- `RegisterRequest.organization_name` removed; `auth_service.register` creates only the
+  user (its `user.registered` audit entry now has `organization_id=None`). A user can
+  exist with zero organizations - already possible before this (invitees, platform
+  admins), so nothing downstream changed.
+- New `POST /api/v1/organizations` `{name}` - any **verified** user; creates the
+  organization, makes them its `owner`, and switches their session into it so the
+  response is the new current organization. Rate limited to 5 per user per hour.
+  Reuses `org_service.create_organization` (the same function registration used).
+- UI: the "You are not a member of any organization" dead end in `AppShell`
+  (`NoOrganization`) is now a **Name your organization** form. Users who *have*
+  organizations but none selected still get the "Choose an organization" switcher.
+  On success it calls `refresh()` and the page the user was heading to renders.
+- `ApiHarness.signup()` now registers *and* creates an organization, so existing tests
+  are unchanged; pass `organization=None` for a user with none.
+
+Verification: backend `pytest` 292 passed (`REQUIRE_DATABASE=1`), ruff, format, mypy
+clean; frontend `npm test` 55 passed, lint and typecheck clean. New backend tests cover
+first-organization creation, a second one getting a distinct slug, unverified/anonymous
+refusal (403/401), name validation and the rate limit; new frontend tests cover the
+prompt, that it unblocks the requested page, and a backend error being shown.
+
+## Additional: Subscription plans and discounts (2026-12-05)
+
+Product-owner request: subscription plans and discount codes that the platform admin can
+create, update and delete, with Razorpay as the payment gateway. Plan §1.3 listed
+billing as out of scope; the product owner moved it into v1 (plan §1.2 updated).
+Agreed order: **plans, limits and manual assignment first; Razorpay next.** Nothing in
+this step needs payment keys.
+
+### Data model (migration `93674ce1f71e`, `database/models/billing.py`)
+
+- `plans` and `discounts` are platform-wide (no `organization_id`), listed in
+  `GLOBAL_TABLES` in `test_model_conventions.py`. `subscriptions` is tenant-owned, one
+  row per organization.
+- **Money is an integer in minor units** (`price_minor`, `amount_off_minor`: paise).
+  Percentages are basis points (`percent_off_bp`, 5000 = 50%). Discount maths uses
+  integer floor division and never goes below zero. Not a single float in the path.
+- Every limit is nullable, and **NULL means unlimited**.
+- `subscriptions.plan_id` is `ON DELETE RESTRICT`: a plan with subscribers cannot be
+  deleted (the API says "archive it instead"). Archived plans keep existing subscribers
+  but are hidden from customers. Discount codes are stored uppercase (CHECK constraint)
+  and their value must match their type (CHECK).
+
+### Currencies: INR and USD (2026-12-05)
+
+- Each plan is priced in **INR or USD**, chosen in the "New plan" form. Nothing else is
+  accepted: the API returns 422, and a CHECK constraint (migration `5c1e7a9b2d40`) backs
+  that up. Prices always show in the plan's own currency. **There is no exchange-rate
+  conversion**: a plan sold in both currencies is two plans with two prices.
+- `price_minor` is paise for INR and cents for USD. Both have two decimals, so the
+  form's `× 100` conversion is the same for both.
+- **A fixed discount has its own currency** (`discounts.currency`, NULL for percentage
+  discounts) and is only redeemable on plans priced in that currency, so ₹100 off can
+  never become $100 off. If a plan is chosen the currency comes from it, and a
+  mismatch returns 400. A code for any plan must state its currency. The migration
+  set existing fixed discounts to INR, the only currency before this.
+
+### Limits (`services/billing_service.py`)
+
+| Limit | Enforced where | Behaviour |
+| ----- | -------------- | --------- |
+| Domains | `domain_service.add_domain` | 409 at the limit. Disabled domains still count, because they can be re-enabled. |
+| Members | `org_service` invite and `platform_admin_service.add_member` | 409 at the limit. Pending invitations don't hold a seat. |
+| History retention | `analytics_service` period resolution | Older start dates are clamped to the window, not rejected, so old bookmarks still work. The clamp runs before the 366-day length check. |
+| Messages per month | **Not enforced yet** | Stored and shown only. See follow-ups. |
+
+**An organization with no plan, or a canceled one, has no limits** (the `DEFAULT_*`
+constants are `None`). This was the product owner's choice: "unlimited until assigned",
+so existing organizations keep working.
+
+### API
+
+- Tenant (any verified member): `GET /billing/plans` (active plans only),
+  `GET /billing/subscription` (plan, status, usage against limits).
+- Platform admin: `GET/POST /platform/billing/plans`, `PATCH/DELETE
+  /platform/billing/plans/{id}`; the same four for `/platform/billing/discounts`;
+  `GET/PUT/DELETE /platform/organizations/{id}/subscription` to view, assign or cancel
+  an organization's plan.
+- Every write is audited: `platform.plan_*`, `platform.discount_*`,
+  `platform.subscription_assigned` and `platform.subscription_canceled`.
+
+### UI
+
+- **Platform → Billing** (`app/(platform)/platform/billing/page.tsx`): plans and
+  discount tables, "New plan" and "New discount" dialogs, plus activate, archive and
+  delete. The form takes rupees and sends paise.
+- **Platform → Organizations → (organization)**: a Subscription card showing usage
+  against limits, with assign-plan and cancel actions.
+
+### Verification (2026-12-05)
+
+Backend `pytest` 307 passed (`REQUIRE_DATABASE=1`); ruff, format, mypy clean; migration
+upgrade and downgrade tested, `alembic check` clean. Frontend `npm test` 65 passed
+(`tests/billing.test.tsx`: rupees to paise, percent to basis points, empty limit sent as
+null, archive, 409 on deleting a plan in use, subscription usage, assign and cancel);
+lint and typecheck clean.
+
+### Known issues and follow-ups
+
+- [ ] **Messages per month is not enforced.** Enforcing it means a report over the
+  quota is either *dropped*, which loses data the sender will never resend, or
+  *deferred*, meaning it is stored but not processed until the plan is upgraded or the
+  month rolls over. That choice belongs to the product owner.
+
+## Additional: Razorpay payments and customer plan selection (2026-12-05)
+
+Product-owner request: customers see their plan, choose one and switch plans, paying
+through Razorpay. The owner manages billing (`Permission.BILLING_MANAGE`, owner only);
+every member can see the plan and usage at **Settings → Billing**.
+
+### Model: prepaid periods, not Razorpay Subscriptions
+
+Each payment buys one period (a calendar month or year) of a plan, starting when it is
+paid. There is **no automatic renewal**: when the period ends the page shows "expired"
+and the owner pays again. Chosen because Razorpay's Subscriptions API needs plans
+mirrored in Razorpay and card/UPI e-mandates (RBI rules for recurring charges). Orders
+plus Checkout is one API call and two HMAC checks, and works with test keys today.
+Auto-renewal can be added on top later.
+
+### Flow
+
+1. `GET /billing/quote?plan_id=&discount_code=` shows the price, the credit for unused
+   time and what is due. Nothing is created.
+2. `POST /billing/checkout` either **switches immediately** (free plan, or credit covers
+   the price) or creates a Razorpay order **for the amount the server computed** and
+   a `payments` row (`created`). The browser gets only the public key id and order id.
+3. Razorpay Checkout runs in the browser. On success, `POST /billing/checkout/confirm`
+   sends `razorpay_order_id|razorpay_payment_id` and its signature. The server checks
+   `HMAC-SHA256(order|payment, key_secret)`, checks the order belongs to the caller's
+   organization, and activates the plan.
+4. `POST /billing/razorpay/webhook` (no session or CSRF; trusted only by
+   `X-Razorpay-Signature` over the raw body with `RAZORPAY_WEBHOOK_SECRET`). On
+   `payment.captured` / `order.paid` it activates the plan if the browser never
+   confirmed, e.g. the customer closed the tab. The amount and currency must match the
+   stored order. `payment.failed` marks the row `failed`; a later successful retry of
+   the same order still activates it.
+5. Activation is **idempotent** (row lock on the payment; already-paid is a no-op),
+   because the browser and the webhook both report the same payment.
+
+### Switching and proration (`services/payment_service.py`)
+
+- credit = value of the current period × unused time ÷ period length (integer seconds,
+  floored). Then due = new price after any discount − credit. A balance under ₹1 is
+  waived (Razorpay's minimum order); the new period is then slightly shorter.
+- **The new period's length is scaled by (amount paid + credit) ÷ price.** So a
+  downgrade whose credit exceeds the new price gives a longer first period instead of
+  losing the money, and paying twice by accident extends the period instead of
+  wasting the first payment. Credit is recomputed when the payment lands, not at
+  checkout.
+- No credit across currencies (no exchange rates). Operator-assigned and free plans
+  carry no credit (`period_value_minor` NULL). Switching to a free plan gives up
+  unused paid time, and the dialog warns about it.
+- A paid plan must cost at least 100 minor units (₹1 / $1); `0` is free.
+
+### Data (migration `2fb7a6911fa1`)
+
+- `payments` (tenant-owned): order id (unique), payment id (unique), plan, discount,
+  price, amount, currency, status, paid_at. A CHECK requires `paid` ⇔ paid_at and
+  payment id set. `organization_id` and `plan_id` are **RESTRICT**: payment history
+  is a financial record. Deleting a plan or organization with payments now returns
+  409 ("archive"/"suspend" instead).
+- `subscriptions.current_period_start`, `subscriptions.period_value_minor` for proration.
+- `discounts.times_redeemed` now increments when a code is used.
+
+### Configuration
+
+`.env`: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`. Empty keys
+turn online payments off: free plans and manual assignment still work, and paying for
+a plan answers 503 "Online payments are not set up yet". In the Razorpay Dashboard, add
+a webhook to `https://<api-host>/api/v1/billing/razorpay/webhook` for `payment.captured`,
+`order.paid` and `payment.failed`. Locally Razorpay cannot reach `localhost`, so the
+browser confirmation does the work (or use a tunnel to test webhooks). USD plans need
+**International payments** enabled on the Razorpay account.
+
+- **Keep Payment Capture on automatic** (Dashboard → Account & Settings → Payment
+  capture; this account is, as verified above). The plan activates when the
+  signature is verified. If capture were manual, Razorpay would refund the
+  uncaptured payment after a few days while the customer kept the plan.
+- Checkout asks the customer for a mobile number (Razorpay requires one; we don't
+  collect it). In test mode, use Razorpay's sample `9000090000`; it rejects obvious
+  dummies like `9876543210`.
+- The public key id reaches the browser in the `/billing/checkout` response, so
+  there is no `NEXT_PUBLIC_RAZORPAY_KEY_ID`. The key secret never leaves the API.
+
+### Verification (2026-12-05)
+
+- Backend: `tests/test_payments_api.py`, 16 tests on real PostgreSQL with a fake order
+  call and real HMACs. Covered: a forged signature is refused; only the owner can
+  pay; another organization cannot confirm your order; the webhook rejects a bad
+  signature, ignores mismatched amounts and unknown orders, and recovers after
+  `payment.failed`; double reporting is idempotent; upgrade credit; a downgrade
+  extending the period; no credit across currencies; discount and redemption count;
+  deletion blocked by payment history; free plans need no keys; missing keys give
+  503. **Mutation-checked**: removing the signature check, the organization check,
+  the webhook amount check or the idempotency guard each fails a test.
+- Frontend: `tests/customer-billing.test.tsx` (6), covering the Razorpay handler
+  forwarding the signed fields, the switch-without-payment path, the discount code,
+  the non-owner view and the expired badge.
+- Live, in the browser against the dev API with no keys set: Settings → Billing lists
+  the real catalogue, the quote dialog shows ₹1,000 due, and Pay shows "Online
+  payments are not set up yet". Nothing is created.
+- **Live against Razorpay (test mode, 2026-12-05)** with the product owner's test keys:
+  a direct ₹1 order succeeded, then the full browser flow ran (Settings → Billing →
+  Trial → Pay ₹1,000 → Checkout → Netbanking → mock bank "Success"). Our confirm
+  endpoint accepted Razorpay's real signature, the page showed "Payment received" and
+  the plan was active until 5 Jan 2027 with its limits applied. Razorpay's API
+  reported the payment `captured: true`. The test payment and subscription were then
+  removed from the dev database; the payment still shows in the Razorpay **test**
+  Dashboard.
+
+### Re-running the live test
+
+The live check above is saved as `backend/scripts/razorpay_live_test.py`. Run it with
+`python -m scripts.razorpay_live_test` from `backend/` (the README has prerequisites).
+It needs no existing account or plan: it creates a throwaway owner, organization and
+active ₹1 plan, buys the plan through the real Checkout (contact `9000090000`,
+Netbanking, mock bank "Success"), then checks the page shows "Paid until", the
+`payments` row is paid, the one-month period, and that Razorpay reports the payment
+`captured`. A `finally` block deletes everything it created, pass or fail. It refuses
+live keys and `APP_ENV=production`.
+
+- Verified 2026-12-05: passed against the dev stack in about 2.5 minutes, leaving no
+  rows behind. With signature checking deliberately broken in the running API it
+  **failed** at "Paid until" and still cleaned up, so it does catch a broken
+  integration.
+- It drives Razorpay's own Checkout UI through the agent-browser CLI, which adds no
+  project dependency. If Razorpay changes that UI (the "Mobile number" step, the
+  "Netbanking" label, bank names, the mock bank's "Success" button), update the
+  patterns in `pay_in_browser`. On failure it saves a screenshot to the system temp
+  folder and prints the path.
+- Each run leaves one ₹1 **test-mode** payment and order in the Razorpay Dashboard,
+  and the temporary plan is visible on other dev accounts' Billing pages while it runs.
+
+### Known issues and follow-ups
+
+- [ ] **No automatic renewal or reminder emails.** After the period ends the plan's
+  limits still apply (it does not drop to "unlimited") and the page asks the owner to
+  renew. Whether to restrict features after a grace period is a product decision.
+- [ ] **No invoices or payment history page** for customers. Payments are in the
+  `payments` table and the audit log (`billing.payment_received`, `billing.plan_changed`).
+- [ ] **No refunds** through the app. Use the Razorpay Dashboard.
+- [ ] Platform admin pages (`/platform/*`) have the same Next.js "dropped segment"
+  instant-navigation warning the main app had: `PlatformShell` renders its guards
+  instead of `{children}`. The fix is the `RequireOrg` pattern used in `(app)`.

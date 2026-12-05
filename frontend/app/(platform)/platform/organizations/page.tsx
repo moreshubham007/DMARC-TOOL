@@ -74,9 +74,8 @@ function CreateOrganizationDialog({ onCreated }: { onCreated: () => void }) {
           <DialogHeader>
             <DialogTitle>Create organization</DialogTitle>
             <DialogDescription>
-              The owner must already have an account with a verified email address.
-              Self-service registration remains the normal way to create an organization;
-              use this only for white-glove onboarding.
+              The owner must already have an account. Create one under Users first if they
+              don&apos;t. You can add more members from the organization&apos;s page afterwards.
             </DialogDescription>
           </DialogHeader>
           <FormMessage error={error} />

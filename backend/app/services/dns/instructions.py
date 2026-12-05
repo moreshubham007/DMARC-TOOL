@@ -35,7 +35,10 @@ def suggest_dmarc_record(
     """Return (suggested TXT value, already_configured)."""
     mailto = f"mailto:{reporting_address}"
     if record is None:
-        return f"v=DMARC1; p=none; rua={mailto}", False
+        return (
+            f"v=DMARC1; p=reject; pct=100; rua={mailto}; ri=86400; aspf=s; adkim=s",
+            False,
+        )
     if reporting_address.lower() in record.rua_addresses():
         return record.raw.strip(), True
 
@@ -97,7 +100,9 @@ def build_dmarc_instruction(
     elif record is None:
         note = (
             "No DMARC record found. Publish this record to start receiving reports. "
-            "p=none only monitors; it does not affect delivery."
+            "p=reject with strict alignment (aspf=s, adkim=s) tells receivers to reject "
+            "every message that does not pass SPF or DKIM on exactly this domain, so set up "
+            "SPF and DKIM for all your senders first, or start with p=none to only monitor."
         )
     else:
         note = (

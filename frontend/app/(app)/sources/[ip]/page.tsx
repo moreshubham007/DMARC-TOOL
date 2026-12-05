@@ -2,6 +2,7 @@
 
 import { useParams } from "next/navigation";
 
+import { RequireOrg } from "@/components/app-shell";
 import { Pagination, StatTile } from "@/components/common";
 import { FilterBar, useFilters } from "@/components/filter-bar";
 import { RecordsTable } from "@/components/records-table";
@@ -45,7 +46,7 @@ function BreakdownTable({ rows, label }: { rows: Breakdown[]; label: string }) {
   );
 }
 
-export default function SourceDetailPage() {
+function SourceDetailPage() {
   const ip = decodeURIComponent(useParams<{ ip: string }>().ip);
   const { filters, page, setPage } = useFilters();
   const source = useApi<SourceDetail>(`/sources/${encodeURIComponent(ip)}`, {
@@ -113,5 +114,13 @@ export default function SourceDetailPage() {
         </>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <SourceDetailPage />
+    </RequireOrg>
   );
 }

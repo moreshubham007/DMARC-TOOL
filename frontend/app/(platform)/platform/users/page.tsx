@@ -1,12 +1,27 @@
 "use client";
 
+import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
+import { toast } from "sonner";
 
 import { Pagination } from "@/components/common";
+import { Field, FormMessage } from "@/components/form";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { YesNo } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -17,10 +32,71 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useApi } from "@/hooks/use-api";
+import { api, ApiError } from "@/lib/api";
 import { formatDate, formatExact } from "@/lib/format";
 import type { Page, PlatformUser } from "@/lib/types";
 
 const PAGE_SIZE = 25;
+
+function CreateUserDialog({ onCreated }: { onCreated: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/platform/users", {
+        method: "POST",
+        body: { email: form.get("email"), full_name: form.get("full_name") || null },
+      });
+      toast.success("User created. They have been emailed a link to choose a password.");
+      setOpen(false);
+      onCreated();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not create the user.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button>
+          <Plus /> Create user
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <form onSubmit={submit} className="space-y-4" noValidate>
+          <DialogHeader>
+            <DialogTitle>Create user</DialogTitle>
+            <DialogDescription>
+              We email them a link to choose their own password; you never see it. The link is valid for 7
+              days. Then add them to an organization from its page.
+            </DialogDescription>
+          </DialogHeader>
+          <FormMessage error={error} />
+          <Field label="Email address" name="email" type="email" autoComplete="off" required />
+          <Field label="Full name (optional)" name="full_name" autoComplete="off" />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={busy}>
+              {busy ? "Creating…" : "Create user"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export default function PlatformUsersPage() {
   const router = useRouter();
@@ -46,7 +122,11 @@ export default function PlatformUsersPage() {
 
   return (
     <>
-      <PageHeader title="Users" description="Every account on the platform, across every organization." />
+      <PageHeader
+        title="Users"
+        description="Every account on the platform, across every organization."
+        actions={<CreateUserDialog onCreated={users.reload} />}
+      />
       <Input
         placeholder="Search by email or name…"
         defaultValue={search}

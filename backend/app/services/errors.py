@@ -27,3 +27,7 @@ class PermissionDeniedError(ServiceError):
 
 class RateLimitedError(ServiceError):
     pass
+
+
+class UnavailableError(ServiceError):
+    """A dependency (e.g. the payment provider) is not configured or not responding."""

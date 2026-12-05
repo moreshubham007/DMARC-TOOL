@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import DashboardPage from "@/app/(app)/dashboard/page";
+import DashboardPage from "@/app/(app)/dashboard/dashboard";
 
 import { emptySummary, overview, trends } from "./fixtures";
 import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";

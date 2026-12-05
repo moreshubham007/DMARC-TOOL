@@ -2,7 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { AppShell } from "@/components/app-shell";
+import { AppShell, RequireOrg } from "@/components/app-shell";
 
 import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
 
@@ -13,7 +13,7 @@ const page = <p>secret page content</p>;
 describe("app shell", () => {
   it("sends anonymous users to login and remembers where they were", async () => {
     fakeApi().on("GET", "/auth/me", { status: 401, json: { detail: "Sign in to continue." } });
-    renderWithAuth(<AppShell>{page}</AppShell>);
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(
         `/login?next=${encodeURIComponent("/reports?days=7&domain=d1")}`,
       ),);
@@ -22,14 +22,14 @@ describe("app shell", () => {
 
   it("blocks unverified users until they verify", async () => {
     fakeApi().on("GET", "/auth/me", { json: me("owner", { email_verified: false }) });
-    renderWithAuth(<AppShell>{page}</AppShell>);
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     expect(await screen.findByText("Verify your email address")).toBeInTheDocument();
     expect(screen.queryByText("secret page content")).not.toBeInTheDocument();
   });
 
   it("shows the app with navigation and the user's role", async () => {
     fakeApi().on("GET", "/auth/me", { json: me("analyst") });
-    renderWithAuth(<AppShell>{page}</AppShell>);
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     expect(await screen.findByText("secret page content")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByText("Analyst")).toBeInTheDocument();
@@ -39,7 +39,7 @@ describe("app shell", () => {
 
   it("only shows Danger zone in the nav for owners", async () => {
     fakeApi().on("GET", "/auth/me", { json: me("owner") });
-    renderWithAuth(<AppShell>{page}</AppShell>);
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     expect(await screen.findByRole("link", { name: "Danger zone" })).toHaveAttribute(
       "href",
       "/settings/danger-zone",
@@ -54,7 +54,7 @@ describe("app shell", () => {
       current = (body as { slug: string }).slug;
       return { json: { slug: current, name: "Beta", status: "active", role: "viewer" } };
     });
-    renderWithAuth(<AppShell>{page}</AppShell>);
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: /switch organization/i }));
@@ -65,10 +65,44 @@ describe("app shell", () => {
     expect(await screen.findByRole("button", { name: /switch organization/i })).toHaveTextContent("Beta");
   });
 
-  it("asks to pick an organization when the session has none", async () => {
+  it("asks to pick an organization when the session has none selected", async () => {
     fakeApi().on("GET", "/auth/me", { json: { ...me(), current_organization: null } });
-    renderWithAuth(<AppShell>{page}</AppShell>);
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     expect(await screen.findByText("Choose an organization")).toBeInTheDocument();
     expect(screen.queryByText("secret page content")).not.toBeInTheDocument();
+  });
+
+  it("prompts a newly verified user with no organizations to name one", async () => {
+    const server = fakeApi();
+    const fresh = { ...me(), organizations: [], current_organization: null };
+    let created = false;
+    server.on("GET", "/auth/me", () => ({ json: created ? me() : fresh }));
+    server.on("POST", "/organizations", () => {
+      created = true;
+      return { status: 201, json: { slug: "acme", name: "Acme", role: "owner", status: "active" } };
+    });
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
+
+    expect(await screen.findByText("Name your organization")).toBeInTheDocument();
+    expect(screen.queryByText("secret page content")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Organization name"), "Acme");
+    await user.click(screen.getByRole("button", { name: "Create organization" }));
+
+    // Created, made current, and the page it was blocking renders.
+    expect(await screen.findByText("secret page content")).toBeInTheDocument();
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ name: "Acme" });
+  });
+
+  it("shows the backend's error if creating the organization fails", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: { ...me(), organizations: [], current_organization: null } });
+    server.on("POST", "/organizations", { status: 429, json: { detail: "Too many requests." } });
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
+
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Organization name"), "Acme");
+    await user.click(screen.getByRole("button", { name: "Create organization" }));
+    expect(await screen.findByText("Too many requests.")).toBeInTheDocument();
   });
 });

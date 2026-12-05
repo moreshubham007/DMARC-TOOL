@@ -1,5 +1,7 @@
 """Phase 3 service layer against PostgreSQL (rolled back per test)."""
 
+import re
+
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -7,7 +9,6 @@ from sqlalchemy.orm import Session
 from app.database.models import AuditLog, DnsCheck, Organization, ReportingEndpoint
 from app.database.models.enums import DmarcPolicy, DnsCheckStatus, DomainStatus, EndpointStatus
 from app.services import domain_service as svc
-from app.services import reporting_tokens
 from app.services.dns.instructions import Publisher
 from app.services.dns.resolver import LookupStatus, TxtLookup
 from app.services.errors import ConflictError, NotFoundError, ValidationError
@@ -41,10 +42,10 @@ def test_add_domain_normalizes_and_creates_hashed_endpoint(db: Session) -> None:
     assert created.domain.domain_name == "example.com"
     assert created.domain.organization_id == org.id
     assert created.domain.status == DomainStatus.PENDING
-    token = reporting_tokens.extract_token(created.reporting_address, "reports", REPORTING)
-    assert token is not None
-    assert created.endpoint.recipient_token_hash == reporting_tokens.hash_token(token)
-    assert token not in created.endpoint.recipient_token_hash  # raw token not stored
+    assert created.reporting_address == f"reports@{REPORTING}"  # shared by every customer
+    # The endpoint still carries a hashed token: addresses issued before the shared
+    # address are published in customer DNS and must keep reaching the mailbox.
+    assert re.fullmatch(r"[0-9a-f]{64}", created.endpoint.recipient_token_hash)
     assert db.scalar(select(func.count()).select_from(AuditLog)) == 1
 
 
@@ -65,7 +66,8 @@ def test_rotation_revokes_previous_address(db: Session) -> None:
     second = svc.rotate_reporting_endpoint(
         db, organization_id=org.id, domain_id=first.domain.id, settings=SETTINGS
     )
-    assert second.reporting_address != first.reporting_address
+    # The shared address does not change; rotation revokes the endpoint behind it.
+    assert second.reporting_address == first.reporting_address
     db.refresh(first.endpoint)
     assert first.endpoint.status == EndpointStatus.REVOKED and first.endpoint.revoked_at
     active = db.scalars(
@@ -243,7 +245,10 @@ def test_rotation_requires_reverification(db: Session) -> None:
         resolver=resolver,
         settings=SETTINGS,
     )
-    assert not summary.address_published  # DNS still has the old, revoked address
+    # The address is shared and unchanged, so it is still published; what rotation
+    # does is revoke the endpoint and clear ACTIVE until the next check confirms it.
+    assert summary.address_published and summary.verified
+    assert created.domain.status == DomainStatus.ACTIVE
 
 
 def test_setup_before_first_check(db: Session) -> None:

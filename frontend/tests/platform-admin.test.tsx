@@ -183,6 +183,44 @@ describe("platform organization detail", () => {
     expect(await screen.findByText(/can only be suspended, not deleted/)).toBeInTheDocument();
     expect(navigation.push).not.toHaveBeenCalled();
   });
+  it("adds an existing user as a member", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: admin() });
+    server.on("GET", "/platform/organizations/org-1", { json: orgDetail });
+    server.on("POST", "/platform/organizations/org-1/members", {
+      status: 201,
+      json: { id: "m2", email: "bob@acme.example", full_name: null, role: "viewer" },
+    });
+    renderWithAuth(<PlatformOrganizationDetailPage />);
+
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("User's email address"), "bob@acme.example");
+    await user.click(screen.getByRole("button", { name: "Add member" }));
+
+    await waitFor(() =>
+      expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+        email: "bob@acme.example",
+        role: "viewer",
+      }),
+    );
+  });
+
+  it("shows the backend's refusal when removing the last owner", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: admin() });
+    server.on("GET", "/platform/organizations/org-1", { json: orgDetail });
+    server.on("DELETE", "/platform/organizations/org-1/members/m1", {
+      status: 409,
+      json: { detail: "An organization must keep at least one owner." },
+    });
+    renderWithAuth(<PlatformOrganizationDetailPage />);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    await user.click(await screen.findByRole("button", { name: "Remove member" }));
+
+    expect(await screen.findByText("An organization must keep at least one owner.")).toBeInTheDocument();
+  });
 });
 
 const platformUser: PlatformUser = {
@@ -207,6 +245,25 @@ describe("platform users", () => {
       "/platform/users/u1",
     );
     expect(screen.getByText("Verified")).toBeInTheDocument();
+  });
+  it("creates a user", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: admin() });
+    server.on("GET", "/platform/users", { json: { items: [], total: 0, page: 1, page_size: 25 } });
+    server.on("POST", "/platform/users", { status: 201, json: { ...platformUser, id: "u2", email: "new@acme.example" } });
+    renderWithAuth(<PlatformUsersPage />);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Create user" }));
+    await user.type(await screen.findByLabelText("Email address"), "new@acme.example");
+    await user.click(screen.getAllByRole("button", { name: "Create user" }).at(-1)!);
+
+    await waitFor(() =>
+      expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+        email: "new@acme.example",
+        full_name: null,
+      }),
+    );
   });
 });
 

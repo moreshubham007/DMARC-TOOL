@@ -7,13 +7,15 @@ this access; see app/cli.py.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from app.api.deps import DbSession, PlatformAdmin
 from app.schemas.analytics import Page
 from app.schemas.auth import Message
 from app.schemas.platform import (
+    AddMemberRequest,
     CreateOrganizationForUserRequest,
+    CreateUserRequest,
     PlatformOrganizationDetailOut,
     PlatformOrganizationOut,
     PlatformOrgMemberOut,
@@ -22,10 +24,12 @@ from app.schemas.platform import (
     PlatformUserOut,
 )
 from app.services import platform_admin_service as platform
+from app.services.email import EmailSender, get_email_sender, send_safely
 
 router = APIRouter(prefix="/platform", tags=["platform-admin"])
 
 PageNo = Annotated[int, Query(ge=1)]
+Mailer = Annotated[EmailSender, Depends(get_email_sender)]
 PageSize = Annotated[int, Query(ge=1, le=platform.PLATFORM_MAX_PAGE_SIZE)]
 
 
@@ -88,6 +92,31 @@ def get_organization(
     )
 
 
+@router.post(
+    "/organizations/{organization_id}/members",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PlatformOrgMemberOut,
+)
+def add_member(
+    organization_id: uuid.UUID, body: AddMemberRequest, admin: PlatformAdmin, db: DbSession
+) -> PlatformOrgMemberOut:
+    member = platform.add_member(db, organization_id, email=body.email, role=body.role, actor=admin)
+    db.commit()
+    return PlatformOrgMemberOut(**vars(member))
+
+
+@router.delete(
+    "/organizations/{organization_id}/members/{member_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_member(
+    organization_id: uuid.UUID, member_id: uuid.UUID, admin: PlatformAdmin, db: DbSession
+) -> Response:
+    platform.remove_member(db, organization_id, member_id, admin)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post("/organizations/{organization_id}/suspend", response_model=Message)
 def suspend_organization(
     organization_id: uuid.UUID, admin: PlatformAdmin, db: DbSession
@@ -132,6 +161,29 @@ def list_users(
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.post("/users", status_code=status.HTTP_201_CREATED, response_model=PlatformUserOut)
+def create_user(
+    body: CreateUserRequest,
+    admin: PlatformAdmin,
+    db: DbSession,
+    mailer: Mailer,
+    tasks: BackgroundTasks,
+) -> PlatformUserOut:
+    user, email = platform.create_user(db, email=body.email, full_name=body.full_name, actor=admin)
+    db.commit()
+    tasks.add_task(send_safely, mailer, email)
+    return PlatformUserOut(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        is_active=user.is_active,
+        is_platform_admin=user.is_platform_admin,
+        email_verified=False,
+        created_at=user.created_at,
+        organization_count=0,
     )
 
 

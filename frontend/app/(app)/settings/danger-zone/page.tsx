@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Pagination } from "@/components/common";
@@ -115,7 +116,7 @@ function AuditLogDetails({ entry }: { entry: AuditLogEntry }) {
   );
 }
 
-export default function DangerZonePage() {
+function DangerZonePage() {
   const [page, setPage] = useState(1);
   const members = useApi<Member[]>("/organizations/current/members");
   const auditLog = useApi<Page<AuditLogEntry>>("/organizations/current/audit-log", {
@@ -203,5 +204,13 @@ export default function DangerZonePage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <DangerZonePage />
+    </RequireOrg>
   );
 }

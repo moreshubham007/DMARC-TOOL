@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 
+import { RequireOrg } from "@/components/app-shell";
 import { Pagination } from "@/components/common";
 import { FilterBar, useFilters } from "@/components/filter-bar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
@@ -21,7 +22,7 @@ import type { Page, SourceSummary } from "@/lib/types";
 
 const PAGE_SIZE = 25;
 
-export default function SourcesPage() {
+function SourcesPage() {
   const { filters, page, setPage, params, update } = useFilters();
   const onlyFailing = params.get("failing") === "1";
   const sources = useApi<Page<SourceSummary>>("/sources", {
@@ -90,5 +91,13 @@ export default function SourcesPage() {
         </div>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <SourcesPage />
+    </RequireOrg>
   );
 }

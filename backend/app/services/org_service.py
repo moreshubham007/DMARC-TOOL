@@ -31,6 +31,7 @@ from app.database.models import (
     UserSession,
 )
 from app.database.models.enums import MemberRole, OrganizationStatus
+from app.services import billing_service
 from app.services import email as emails
 from app.services.audit import record_audit
 from app.services.email_address import normalize_email
@@ -194,7 +195,7 @@ def _get_member(db: Session, ctx: OrgContext, member_id: uuid.UUID) -> Organizat
     return member
 
 
-def _ensure_another_owner(db: Session, organization_id: uuid.UUID, member_id: uuid.UUID) -> None:
+def ensure_another_owner(db: Session, organization_id: uuid.UUID, member_id: uuid.UUID) -> None:
     owners = db.scalars(
         select(OrganizationMember.id)
         .where(
@@ -217,7 +218,7 @@ def change_member_role(
     if member.role == new_role:
         return member
     if member.role == MemberRole.OWNER:
-        _ensure_another_owner(db, ctx.organization.id, member.id)
+        ensure_another_owner(db, ctx.organization.id, member.id)
     old = member.role
     member.role = new_role
     record_audit(
@@ -242,7 +243,7 @@ def remove_member(db: Session, ctx: OrgContext, member_id: uuid.UUID) -> None:
         if not can_manage_role(ctx.role, member.role):
             raise PermissionDeniedError("Only owners can manage owners.")
     if member.role == MemberRole.OWNER:
-        _ensure_another_owner(db, ctx.organization.id, member.id)
+        ensure_another_owner(db, ctx.organization.id, member.id)
 
     db.delete(member)
     # Sessions pointing at this organization lose it immediately.
@@ -280,6 +281,7 @@ def invite_member(
     ctx.require(Permission.MEMBERS_MANAGE)
     if not can_manage_role(ctx.role, role):
         raise PermissionDeniedError("Only owners can invite owners.")
+    billing_service.enforce_member_limit(db, ctx.organization.id)
     email = normalize_email(email)
 
     already_member = db.scalar(

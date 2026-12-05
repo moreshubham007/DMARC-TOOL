@@ -1,13 +1,17 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { ConfirmButton } from "@/components/confirm-button";
+import { Field, FormMessage } from "@/components/form";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -20,7 +24,192 @@ import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { ROLE_LABELS } from "@/lib/permissions";
-import type { PlatformOrganizationDetail } from "@/lib/types";
+import { formatLimit, formatMoney } from "@/lib/format";
+import type { Plan, PlatformOrganizationDetail, Role, SubscriptionInfo } from "@/lib/types";
+
+const ROLES: Role[] = ["owner", "admin", "analyst", "viewer"];
+
+function SubscriptionCard({ organizationId }: { organizationId: string }) {
+  const subscription = useApi<SubscriptionInfo>(
+    `/platform/organizations/${organizationId}/subscription`,
+  );
+  const plans = useApi<Plan[]>("/platform/billing/plans");
+  const [planId, setPlanId] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const info = subscription.data;
+
+  async function assign() {
+    if (!planId) return;
+    setBusy(true);
+    try {
+      await api(`/platform/organizations/${organizationId}/subscription`, {
+        method: "PUT",
+        body: { plan_id: planId },
+      });
+      toast.success("Plan assigned.");
+      subscription.reload();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not assign the plan.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Subscription</CardTitle>
+        <CardDescription>
+          An organization with no plan has no limits. Assigning one starts enforcing its limits
+          immediately.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {info?.plan ? (
+          <dl className="grid gap-4 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="text-muted-foreground">Plan</dt>
+              <dd className="font-medium">{info.plan.name}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Price</dt>
+              <dd className="font-medium">
+                {formatMoney(info.plan.price_minor, info.plan.currency)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="font-medium">{info.status}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Domains</dt>
+              <dd>
+                {info.usage.domains_used} / {formatLimit(info.usage.domains_limit)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Members</dt>
+              <dd>
+                {info.usage.members_used} / {formatLimit(info.usage.members_limit)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">History</dt>
+              <dd>{formatLimit(info.usage.history_retention_days, "days")}</dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            No plan assigned, so nothing is limited.
+          </p>
+        )}
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="assign-plan">Assign a plan</Label>
+            <Select value={planId} onValueChange={setPlanId}>
+              <SelectTrigger id="assign-plan" className="w-56">
+                <SelectValue placeholder="Choose a plan" />
+              </SelectTrigger>
+              <SelectContent>
+                {(plans.data ?? []).map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name} — {formatMoney(p.price_minor, p.currency)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button onClick={() => void assign()} disabled={busy || !planId}>
+            {busy ? "Assigning…" : "Assign"}
+          </Button>
+          {info?.plan && info.status !== "canceled" && (
+            <ConfirmButton
+              label="Cancel subscription"
+              destructive
+              title="Cancel this subscription?"
+              description={
+                <p>
+                  The organization drops back to having no plan, and its limits stop applying. Its
+                  data is untouched.
+                </p>
+              }
+              confirmLabel="Cancel subscription"
+              onConfirm={async () => {
+                try {
+                  await api(`/platform/organizations/${organizationId}/subscription`, {
+                    method: "DELETE",
+                  });
+                  toast.success("Subscription canceled.");
+                  subscription.reload();
+                } catch (err) {
+                  toast.error(err instanceof ApiError ? err.message : "Could not cancel it.");
+                }
+              }}
+            />
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function AddMemberForm({ organizationId, onAdded }: { organizationId: string; onAdded: () => void }) {
+  const [role, setRole] = useState<Role>("viewer");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formEl = event.currentTarget;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/platform/organizations/${organizationId}/members`, {
+        method: "POST",
+        body: { email: new FormData(formEl).get("email"), role },
+      });
+      toast.success("Member added.");
+      formEl.reset();
+      onAdded();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not add the member.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3" noValidate>
+      <FormMessage error={error} />
+      <div className="grid gap-3 sm:grid-cols-[1fr_12rem_auto] sm:items-end">
+        <Field label="User's email address" name="email" type="email" autoComplete="off" required />
+        <div className="space-y-1.5">
+          <Label htmlFor="add-member-role">Role</Label>
+          <Select value={role} onValueChange={(v) => setRole(v as Role)}>
+            <SelectTrigger id="add-member-role" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ROLES.map((r) => (
+                <SelectItem key={r} value={r}>
+                  {ROLE_LABELS[r]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <Button type="submit" disabled={busy}>
+          {busy ? "Adding…" : "Add member"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        The user must already have an account (create one under Users). They are added directly, without an
+        invitation.
+      </p>
+    </form>
+  );
+}
 
 export default function PlatformOrganizationDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -115,11 +304,14 @@ export default function PlatformOrganizationDetailPage() {
         }
       />
 
+      <SubscriptionCard organizationId={id} />
+
       <Card>
         <CardHeader>
           <CardTitle>Members</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-6">
+          <AddMemberForm organizationId={id} onAdded={org.reload} />
           {o.members.length === 0 ? (
             <p className="text-sm text-muted-foreground">No members.</p>
           ) : (
@@ -128,6 +320,7 @@ export default function PlatformOrganizationDetailPage() {
                 <TableRow>
                   <TableHead>Member</TableHead>
                   <TableHead>Role</TableHead>
+                  <TableHead className="sr-only">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -138,6 +331,27 @@ export default function PlatformOrganizationDetailPage() {
                       {m.full_name && <div className="text-xs text-muted-foreground">{m.email}</div>}
                     </TableCell>
                     <TableCell>{ROLE_LABELS[m.role]}</TableCell>
+                    <TableCell className="text-right">
+                      <ConfirmButton
+                        label="Remove"
+                        variant="ghost"
+                        destructive
+                        title={`Remove ${m.email} from ${o.name}?`}
+                        description={
+                          <p>They lose access to this organization immediately. Their account is kept.</p>
+                        }
+                        confirmLabel="Remove member"
+                        onConfirm={async () => {
+                          try {
+                            await api(`/platform/organizations/${id}/members/${m.id}`, { method: "DELETE" });
+                            toast.success("Member removed.");
+                            org.reload();
+                          } catch (err) {
+                            fail(err, "Could not remove the member.");
+                          }
+                        }}
+                      />
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

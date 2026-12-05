@@ -28,7 +28,7 @@ Deliver a secure SaaS application where customers can:
 2.  Create and access an organization.
 3.  Add one or more domains.
 4.  Automatically discover and inspect the domain's DMARC DNS record.
-5.  Receive a unique reporting address for each domain.
+5.  Receive the shared reporting address to publish.
 6.  Configure their DMARC `rua` destination and external reporting
     authorization.
 7.  Have aggregate DMARC reports automatically collected from one
@@ -41,7 +41,8 @@ Deliver a secure SaaS application where customers can:
 -   Multi-tenant organizations and membership roles.
 -   Managed email/password authentication.
 -   Domain onboarding and DNS discovery.
--   Unique, unguessable reporting addresses per domain.
+-   One shared reporting address; reports are attributed by the domain
+    inside each report, gated on DNS-verified ownership.
 -   Centralized inbound mailbox using IMAP polling initially.
 -   Email attachment extraction for XML, ZIP and GZIP.
 -   Safe report processing with `parsedmarc`.
@@ -50,6 +51,11 @@ Deliver a secure SaaS application where customers can:
 -   Dashboard overview, domains, reports, sending sources and report
     details.
 -   Basic audit and operational logs.
+-   Subscription plans and discount codes, managed by the platform
+    admin, with per-plan limits (domains, members, messages per month,
+    history retention). Plans are assigned manually first; Razorpay
+    payments follow. (Moved in from §1.3 by the product owner,
+    2026-12-05.)
 -   Docker-based local development and initial deployment.
 
 ### 1.3 Explicitly out of scope for v1
@@ -63,7 +69,6 @@ scope:
 -   BIMI management.
 -   MTA-STS / TLS-RPT analysis.
 -   AI-based threat detection.
--   Billing and subscription payments.
 -   Kubernetes or microservices.
 -   ClickHouse, Kafka or Elasticsearch.
 -   Customer-specific mailbox integrations (Gmail, Microsoft Graph or
@@ -167,7 +172,7 @@ Central reporting mailbox
 IMAP collector (polling)
       |
       v
-Recipient token resolution
+Report domain -> verified owner
       |
       v
 Email and attachment extraction
@@ -197,8 +202,8 @@ Dashboard APIs
 2.  The IMAP collector must not trust the email `To` header as proof of
     the actual recipient. Prefer trusted envelope-recipient data or
     trusted delivery headers from the mail provider.
-3.  Resolve the unique recipient token to a reporting endpoint and then
-    to its domain and organization.
+3.  Resolve the domain named in the report to the organization with
+    DNS-verified ownership of it; refuse anything unattributable.
 4.  Never trust an `organization_id`, `domain_id` or report ID supplied
     by the client without checking authorization.
 5.  The database is the source of truth; Redis is not the permanent
@@ -284,9 +289,9 @@ commonly queried data.
                                                    `subdomain_policy`,
                                                    `pct`, `dns_checked_at`
 
-  `reporting_endpoints`    Unique inbound address  `id`, `organization_id`,
-                           per domain              `domain_id`,
-                                                   `recipient_token_hash`,
+  `reporting_endpoints`    Per-domain endpoint     `id`, `organization_id`,
+                           behind the shared       `domain_id`,
+                           address                 `recipient_token_hash`,
                                                    `status`, timestamps
 
   `mailbox_accounts`       Central mailbox         `id`, `name`, `provider`,
@@ -416,8 +421,8 @@ For attachments:
     destinations.
 7.  Generate a cryptographically random reporting token.
 8.  Store only a secure hash of the token.
-9.  Construct the reporting address, for example
-    `reports+<token>@reports.example-saas.com`.
+9.  Show the shared reporting address, for example
+    `reports@reports.example-saas.com`.
 10. Display the required DMARC `rua` configuration.
 11. Display external reporting authorization DNS instructions.
 12. Periodically verify the DMARC and authorization records.
@@ -478,9 +483,17 @@ collector for the first release.
 
 Do not create a separate mailbox per customer.
 
-Each domain gets a unique unguessable recipient token. The collector
-resolves the trusted actual recipient to a reporting endpoint, then to
-the domain and organization.
+Every customer publishes the same address. The collector checks that the
+trusted actual recipient is that address, then reads the domain from the
+report itself and resolves it to the organization that has proved DNS
+ownership of it (our address published in the domain's own `_dmarc` TXT
+record, which only the domain's DNS operator can do).
+
+The domain inside a report is sender-controlled, so verified ownership is
+what authorizes it. A report naming a domain no organization has verified
+is recorded as `unmatched` and stored for nobody. A domain is unique per
+organization, so if two have both verified the same name there is no
+tie-break left and the report is refused rather than guessed at.
 
 ### 7.2 Collector workflow
 
@@ -489,8 +502,9 @@ the domain and organization.
 3.  Record ingestion idempotently.
 4.  Determine actual envelope recipient from trusted provider delivery
     metadata.
-5.  Match recipient token using a secure hash lookup.
-6.  Reject or quarantine unmatched recipients.
+5.  Confirm the recipient is our shared reporting address.
+6.  Read the report's policy domain and resolve its DNS-verified owner;
+    reject or quarantine anything unattributable.
 7.  Extract eligible attachments.
 8.  Enforce file count, size, MIME and decompression limits.
 9.  Calculate SHA-256 and store attachment metadata.
@@ -905,8 +919,8 @@ Acceptance criteria:
 -   [x] Domain is linked to the correct organization.
 -   [x] Existing policy is preserved.
 -   [x] No DNS record is modified automatically.
--   [x] Reporting address cannot be guessed.
--   [x] Token rotation invalidates the previous token.
+-   [x] Reports are only accepted for DNS-verified domains.
+-   [x] Rotation returns the domain to PENDING until it reverifies.
 -   [x] DNS failure and propagation states are clear.
 
 ### Phase 4 --- Central mailbox and ingestion
@@ -921,7 +935,7 @@ Tasks:
 -   [x] Implement IMAP TLS connection.
 -   [x] Implement UID-based message polling.
 -   [x] Capture trusted envelope recipient.
--   [x] Resolve recipient token hash.
+-   [x] Resolve the report's domain to its verified owner.
 -   [x] Store ingestion record idempotently.
 -   [x] Extract attachments.
 -   [x] Validate type, size and archive limits.
@@ -1253,7 +1267,7 @@ The MVP is complete when a real customer can:
 2.  Create an organization.
 3.  Add a domain.
 4.  See the existing DMARC DNS configuration.
-5.  Receive a unique reporting address and DNS instructions.
+5.  Receive the shared reporting address and DNS instructions.
 6.  Publish the required reporting configuration.
 7.  Have aggregate reports delivered to the centralized mailbox.
 8.  See those reports processed and stored correctly.

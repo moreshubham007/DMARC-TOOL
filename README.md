@@ -23,6 +23,38 @@ docker-compose.yml   Local PostgreSQL 16 and Redis 7
 .env.example         Configuration template (copy to .env)
 ```
 
+## Roles and access
+
+Four roles live in `organization_members.role`. They are **per organization**, so the same
+person can be an owner in one and a viewer in another.
+
+| Role | Can do |
+| ---- | ------ |
+| `viewer`  | Read-only: dashboard, domains, reports, sending sources. |
+| `analyst` | Everything a viewer can, plus running a DNS check. |
+| `admin`   | Everything an analyst can, plus managing domains and members - but never owners. |
+| `owner`   | Everything: rename the organization, transfer ownership, view the audit log, delete a domain permanently. |
+
+Two rules cut across all of them:
+
+- Admins cannot grant, change or remove the owner role.
+- An organization always keeps at least one owner; removing or demoting the last one
+  returns `409`.
+
+Roles are defined in [backend/app/services/permissions.py](backend/app/services/permissions.py)
+and enforced on every request by the backend. The frontend copy in
+[frontend/lib/permissions.ts](frontend/lib/permissions.ts) only hides controls - it is not
+what protects anything.
+
+**Platform admin is separate.** `users.is_platform_admin` is a boolean on the user, not a
+role, and belongs to no organization. It grants `/platform/...`, which manages every
+organization and user across all tenants. It can only be granted from a shell on the
+server, never over HTTP:
+
+```bash
+python -m app.cli grant-platform-admin you@example.com
+```
+
 ## Prerequisites
 
 - Python 3.11+
@@ -94,8 +126,9 @@ npm run dev
 ```
 
 Open <http://localhost:3000>, create an account and verify it with the link from
-`data/outbox/` (see above). Then add a domain to get its reporting address and DNS
-instructions.
+`data/outbox/` (see above). Signing in after that prompts you to name your organization
+(registration no longer asks for one). Then add a domain to get its reporting address
+and DNS instructions.
 
 The browser only ever talks to the Next.js server. Next.js forwards `/api/*` to FastAPI,
 so session cookies stay first-party and no CORS setup is needed. The target is
@@ -162,6 +195,16 @@ so a run can't look green just because the database was down:
 
 ```bash
 REQUIRE_DATABASE=1 pytest
+```
+
+Live Razorpay payment test (from `backend/`, venv active). Unlike `pytest`, this one
+uses your running dev stack and **dev database**: it creates a throwaway user,
+organization and ₹1 plan, pays through Razorpay's real Checkout in test mode, checks the
+result, and deletes everything it created. It needs the API and frontend running,
+Razorpay **test** keys in `.env` (it refuses live keys), and the `agent-browser` CLI:
+
+```bash
+python -m scripts.razorpay_live_test   # 2-3 minutes; PASSED / FAILED + screenshot
 ```
 
 Frontend (from `frontend/`):

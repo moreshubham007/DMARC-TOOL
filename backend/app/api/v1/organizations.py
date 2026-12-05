@@ -53,6 +53,21 @@ def list_organizations(auth: VerifiedAuth, db: DbSession) -> list[OrganizationSu
     ]
 
 
+@router.post(
+    "/organizations", status_code=status.HTTP_201_CREATED, response_model=CurrentOrganization
+)
+def create_organization(
+    body: UpdateOrganizationRequest, auth: VerifiedAuth, db: DbSession, limiter: Limiter
+) -> CurrentOrganization:
+    """Any verified user may create an organization and becomes its owner. It is made
+    current, so the caller is working in it immediately."""
+    limiter.hit("organization-create", str(auth.user.id), limit=5, window_seconds=3600)
+    organization = org_service.create_organization(db, name=body.name, owner=auth.user)
+    ctx = org_service.switch_organization(db, auth.session, auth.user, organization.slug)
+    db.commit()
+    return _current(ctx.organization, ctx.role)
+
+
 @router.post("/organizations/current", response_model=CurrentOrganization)
 def switch_organization(
     body: SwitchOrganizationRequest, auth: VerifiedAuth, db: DbSession

@@ -438,3 +438,27 @@ def test_default_period_is_last_30_days(seeded: Any) -> None:
     end = date.fromisoformat(period["end"])
     assert end == datetime.now(UTC).date()
     assert (end - date.fromisoformat(period["start"])).days == 29
+
+
+# --- permanent domain deletion (needs real report data, hence here)
+
+
+def test_delete_domain_removes_its_data_only(api: ApiHarness, seeded: Any) -> None:
+    client, seeder, domain_id, org_id = seeded
+    other = client.post(f"{API}/domains", json={"domain": "other.example"}).json()["domain"]["id"]
+    seeder.report(org_id, other, MAIN_RECORDS[:1], reporter="yahoo.com")
+
+    path = f"{API}/domains/{domain_id}/permanent"
+    assert client.delete(path).status_code == 409  # must be disabled first
+    client.delete(f"{API}/domains/{domain_id}")
+    assert client.delete(path).status_code == 204
+    assert client.get(f"{API}/domains/{domain_id}").status_code == 404
+
+    with api.sessions() as db:
+        for model in (DmarcReport, DmarcRecord, EmailIngestion, Attachment, ProcessingJob):
+            assert len(db.scalars(select(model)).all()) == 1, model  # only other.example's
+    body = _get(client, "/dashboard/overview", **PERIOD)
+    assert [d["domain_name"] for d in body["domains"]] == ["other.example"]
+
+    # The name can be added again from scratch.
+    assert client.post(f"{API}/domains", json={"domain": "acme.example"}).status_code == 201

@@ -94,7 +94,6 @@ def register(
         email=body.email,
         password=body.password,
         full_name=body.full_name,
-        organization_name=body.organization_name,
     )
     db.commit()
     tasks.add_task(send_safely, mailer, email)

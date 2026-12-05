@@ -1,5 +1,6 @@
 "use client";
 
+import { RequireOrg } from "@/components/app-shell";
 import { Pagination } from "@/components/common";
 import { useFilters } from "@/components/filter-bar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
@@ -26,7 +27,7 @@ const PAGE_SIZE = 25;
 const STATUSES = ["extracted", "duplicate", "quarantined", "rejected", "failed", "received"];
 const ALL = "all";
 
-export default function IngestionPage() {
+function IngestionPage() {
   const { page, setPage, params, update } = useFilters();
   const status = params.get("status");
   const logs = useApi<Page<IngestionLog>>("/ingestion/logs", { page, page_size: PAGE_SIZE, status });
@@ -110,5 +111,13 @@ export default function IngestionPage() {
         </div>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <IngestionPage />
+    </RequireOrg>
   );
 }

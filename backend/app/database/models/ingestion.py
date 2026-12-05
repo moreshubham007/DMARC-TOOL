@@ -61,8 +61,9 @@ class MailboxAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class EmailIngestion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One received email. Tenant is unknown until the recipient token is matched,
-    so organization_id / reporting_endpoint_id are NULL for unmatched mail."""
+    """One received email. Tenant is unknown until the report's domain is resolved to
+    its verified owner, so organization_id / reporting_endpoint_id are NULL for
+    unmatched mail."""
 
     __tablename__ = "email_ingestion"
     __table_args__ = (
@@ -104,7 +105,7 @@ class EmailIngestion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     error_code: Mapped[str | None] = mapped_column(String(64))
     attempts: Mapped[int] = mapped_column(default=0, server_default=text("0"))
-    # The raw recipient address is deliberately not stored: it contains the token.
+    # The raw recipient address is deliberately not stored: older ones carry a token.
 
 
 class Attachment(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):

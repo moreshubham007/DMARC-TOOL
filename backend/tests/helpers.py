@@ -8,9 +8,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import format_datetime
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings, get_settings
 from app.ingestion.source import MessageRef
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 from app.services.dns.resolver import LookupStatus, TxtLookup
 
 REPORT_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -94,6 +98,36 @@ class FakeResolver:
     def lookup_txt(self, name: str) -> TxtLookup:
         self.queried.append(name)
         return self.answers.get(name, TxtLookup(LookupStatus.NOT_FOUND))
+
+
+def verify_domain(
+    db: "Session",
+    *,
+    organization_id: uuid.UUID,
+    domain_id: uuid.UUID,
+    domain_name: str,
+    reporting_address: str,
+    settings: Settings,
+    policy: str = "p=none",
+) -> None:
+    """Publish our address in the domain's DMARC record and run the real DNS check.
+
+    Reports are only accepted for domains with DNS-verified ownership, so a test
+    that delivers mail must take a domain through this first.
+    """
+    from app.services import domain_service
+
+    resolver = FakeResolver()
+    resolver.set(f"_dmarc.{domain_name}", f"v=DMARC1; {policy}; rua=mailto:{reporting_address}")
+    resolver.set(f"{domain_name}._report._dmarc.{settings.reporting_domain}", "v=DMARC1")
+    summary = domain_service.run_dns_check(
+        db,
+        organization_id=organization_id,
+        domain_id=domain_id,
+        resolver=resolver,
+        settings=settings,
+    )
+    assert summary.verified, "test domain did not reach DNS-verified ownership"
 
 
 @dataclass

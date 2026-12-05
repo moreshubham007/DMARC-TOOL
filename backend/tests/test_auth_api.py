@@ -26,23 +26,19 @@ def test_register_verify_login_flow(api: ApiHarness) -> None:
     client = api.client()
     resp = client.post(
         f"{API}/auth/register",
-        json={
-            "email": " Owner@Acme.Example ",
-            "password": PASSWORD,
-            "organization_name": "Acme Inc",
-        },
+        json={"email": " Owner@Acme.Example ", "password": PASSWORD},
     )
     assert resp.status_code == 202
 
     with api.sessions() as db:
         user = db.scalars(select(User)).one()
-        member = db.scalars(select(OrganizationMember)).one()
-        org = db.get(Organization, member.organization_id)
+        # Registration creates no organization: the user names one after verifying.
+        assert db.scalar(select(func.count()).select_from(OrganizationMember)) == 0
+        assert db.scalar(select(func.count()).select_from(Organization)) == 0
     assert user.email == "owner@acme.example"  # normalized
     assert user.password_hash.startswith("$argon2id$")
     assert PASSWORD not in user.password_hash
     assert user.email_verified_at is None
-    assert member.role == MemberRole.OWNER and org is not None and org.slug == "acme-inc"
 
     login = client.post(
         f"{API}/auth/login", json={"email": "owner@acme.example", "password": PASSWORD}
@@ -55,7 +51,7 @@ def test_register_verify_login_flow(api: ApiHarness) -> None:
     assert "HttpOnly" not in csrf_cookie
     body = login.json()
     assert body["user"]["email_verified"] is False
-    assert body["current_organization"] == "acme-inc"
+    assert body["current_organization"] is None
     client.headers["X-CSRF-Token"] = body["csrf_token"]
 
     # Unverified users can see who they are, but no organization data.
@@ -64,6 +60,20 @@ def test_register_verify_login_flow(api: ApiHarness) -> None:
 
     token = api.mailer.token_for("owner@acme.example")
     assert client.post(f"{API}/auth/verify-email", json={"token": token}).status_code == 200
+    assert client.get(f"{API}/organizations").json() == []  # none yet
+
+    created = client.post(f"{API}/organizations", json={"name": "Acme Inc"})
+    assert created.status_code == 201, created.text
+    assert created.json() == {
+        "slug": "acme-inc",
+        "name": "Acme Inc",
+        "role": "owner",
+        "status": "active",
+    }
+    # Creating it makes it current, so the user is working in it right away.
+    assert client.get(f"{API}/auth/me").json()["current_organization"] == "acme-inc"
+    with api.sessions() as db:
+        assert db.scalars(select(OrganizationMember)).one().role == MemberRole.OWNER
     orgs = client.get(f"{API}/organizations")
     assert orgs.status_code == 200
     assert orgs.json() == [
@@ -74,7 +84,7 @@ def test_register_verify_login_flow(api: ApiHarness) -> None:
 
 
 def test_register_does_not_reveal_existing_accounts(api: ApiHarness) -> None:
-    body = {"email": "dup@acme.example", "password": PASSWORD, "organization_name": "Acme"}
+    body = {"email": "dup@acme.example", "password": PASSWORD}
     first = api.client().post(f"{API}/auth/register", json=body)
     second = api.client().post(
         f"{API}/auth/register", json=body | {"password": "another long password"}
@@ -86,7 +96,6 @@ def test_register_does_not_reveal_existing_accounts(api: ApiHarness) -> None:
     ]
     with api.sessions() as db:
         assert db.scalar(select(func.count()).select_from(User)) == 1
-        assert db.scalar(select(func.count()).select_from(Organization)) == 1
 
 
 @pytest.mark.parametrize(
@@ -101,7 +110,7 @@ def test_register_does_not_reveal_existing_accounts(api: ApiHarness) -> None:
 def test_invalid_registration_rejected(api: ApiHarness, email: str, password: str) -> None:
     resp = api.client().post(
         f"{API}/auth/register",
-        json={"email": email, "password": password, "organization_name": "Acme"},
+        json={"email": email, "password": password},
     )
     assert resp.status_code == 400
     assert api.mailer.sent == []
@@ -180,7 +189,7 @@ def test_expired_links_rejected(api: ApiHarness) -> None:
     client = api.client()
     client.post(
         f"{API}/auth/register",
-        json={"email": "owner@acme.example", "password": PASSWORD, "organization_name": "Acme"},
+        json={"email": "owner@acme.example", "password": PASSWORD},
     )
     token = api.mailer.token_for("owner@acme.example")
     with api.sessions() as db:

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 
+import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { PageHeader } from "@/components/states";
 import { YesNo } from "@/components/status";
@@ -9,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ROLE_LABELS } from "@/lib/permissions";
 
-export default function ProfilePage() {
+function ProfilePage() {
   const { me } = useAuth();
   if (!me) return null;
   return (
@@ -61,5 +62,13 @@ export default function ProfilePage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <ProfilePage />
+    </RequireOrg>
   );
 }

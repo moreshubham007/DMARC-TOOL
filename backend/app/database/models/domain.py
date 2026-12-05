@@ -65,7 +65,12 @@ class Domain(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
 
 
 class ReportingEndpoint(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
-    """Unique inbound reporting address for a domain. Only the token hash is stored."""
+    """A domain's reporting endpoint behind the shared inbound address.
+
+    The address is the same for every customer; this row records the endpoint (and
+    the hash of the token its pre-shared-address form carried) and is what
+    email_ingestion.reporting_endpoint_id points at.
+    """
 
     __tablename__ = "reporting_endpoints"
     __table_args__ = (

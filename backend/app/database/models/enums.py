@@ -136,3 +136,31 @@ class SpfScope(StrEnum):
 class UserTokenPurpose(StrEnum):
     EMAIL_VERIFICATION = "email_verification"
     PASSWORD_RESET = "password_reset"  # noqa: S105  # token purpose, not a password
+
+
+class BillingInterval(StrEnum):
+    MONTHLY = "monthly"
+    YEARLY = "yearly"
+
+
+class PlanStatus(StrEnum):
+    DRAFT = "draft"  # not offered yet; assignable by an operator
+    ACTIVE = "active"  # offered to customers
+    ARCHIVED = "archived"  # no new subscriptions; existing ones keep working
+
+
+class DiscountType(StrEnum):
+    PERCENTAGE = "percentage"
+    FIXED = "fixed"
+
+
+class SubscriptionStatus(StrEnum):
+    ACTIVE = "active"
+    PAST_DUE = "past_due"  # payment failed; access continues during the grace period
+    CANCELED = "canceled"
+
+
+class PaymentStatus(StrEnum):
+    CREATED = "created"  # Razorpay order exists; the customer has not paid yet
+    PAID = "paid"
+    FAILED = "failed"

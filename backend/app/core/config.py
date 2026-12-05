@@ -80,6 +80,14 @@ class Settings(BaseSettings):
     # Development only, when SMTP_HOST is empty: emails are written here as .eml files.
     email_outbox_dir: Path = _REPO_ROOT / "data" / "outbox"
 
+    # --- Razorpay (billing) ---
+    # Empty = online payments off: free plans and manual assignment still work, and
+    # buying a paid plan answers 503. Test keys start with rzp_test_.
+    razorpay_key_id: str = ""
+    razorpay_key_secret: SecretStr = SecretStr("")
+    # Set in Razorpay Dashboard -> Webhooks; distinct from the key secret.
+    razorpay_webhook_secret: SecretStr = SecretStr("")
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"

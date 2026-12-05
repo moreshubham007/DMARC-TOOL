@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.services.dns.resolver import LookupStatus, TxtLookup
 from tests.conftest import ApiHarness
 
@@ -20,7 +21,7 @@ def _join(api: ApiHarness, owner: TestClient, email: str, role: str) -> TestClie
 
 
 def _publish(api: ApiHarness, domain: str, address: str, policy: str = "reject") -> None:
-    reporting = "reports.example-saas.com"  # REPORTING_DOMAIN default
+    reporting = get_settings().reporting_domain  # not a literal: comes from the environment
     api.resolver.set(f"_dmarc.{domain}", f"v=DMARC1; p={policy}; rua=mailto:{address}")
     api.resolver.set(f"{domain}._report._dmarc.{reporting}", "v=DMARC1")
 
@@ -46,7 +47,9 @@ def test_add_domain_discovers_dns_and_returns_setup(api: ApiHarness, owner: Test
     assert "_dmarc.acme.example" in api.resolver.queried
 
     address = setup["reporting_address"]
-    assert address.startswith("reports+") and address.endswith("@reports.example-saas.com")
+    settings = get_settings()
+    # One shared address for every customer; the tenant comes from the report itself.
+    assert address == f"{settings.reporting_local_part}@{settings.reporting_domain}"
     assert setup["dmarc_status"] == "valid" and setup["dns_record_detected"] is False
     # Suggestion keeps policy and the customer's own rua, and adds ours.
     assert setup["dmarc_record"]["value"] == (
@@ -92,11 +95,12 @@ def test_rotation_issues_new_address_and_requires_reverification(
     owner.post(f"{API}/domains/{domain_id}/dns-check")
 
     rotated = owner.post(f"{API}/domains/{domain_id}/reporting-endpoint/rotate").json()
-    assert rotated["reporting_address"] != old
+    # The address is shared, so rotation cannot change it; it revokes the old endpoint
+    # and sends the domain back to PENDING, which is what stops reports until recheck.
+    assert rotated["reporting_address"] == old
     assert rotated["verified"] is False
     assert (
-        owner.get(f"{API}/domains/{domain_id}/reporting-setup").json()["reporting_address"]
-        == (rotated["reporting_address"])
+        owner.get(f"{API}/domains/{domain_id}/reporting-setup").json()["reporting_address"] == old
     )
 
 
@@ -106,6 +110,21 @@ def test_disable_keeps_history_and_blocks_rotation(owner: TestClient) -> None:
     assert owner.get(f"{API}/domains/{domain_id}").json()["status"] == "disabled"
     assert len(owner.get(f"{API}/domains/{domain_id}/dns-checks").json()) == 2  # kept
     assert owner.post(f"{API}/domains/{domain_id}/reporting-endpoint/rotate").status_code == 409
+
+
+def test_enable_reverifies_disabled_domain(api: ApiHarness, owner: TestClient) -> None:
+    body = _add(owner)
+    domain_id, address = body["domain"]["id"], body["setup"]["reporting_address"]
+    owner.delete(f"{API}/domains/{domain_id}")
+
+    resp = owner.post(f"{API}/domains/{domain_id}/enable")  # DNS not published yet
+    assert resp.status_code == 200 and resp.json()["verified"] is False
+    assert owner.get(f"{API}/domains/{domain_id}").json()["status"] == "pending"
+
+    owner.delete(f"{API}/domains/{domain_id}")
+    _publish(api, "acme.example", address)
+    assert owner.post(f"{API}/domains/{domain_id}/enable").json()["verified"] is True
+    assert owner.get(f"{API}/domains/{domain_id}").json()["status"] == "active"
 
 
 def test_invalid_and_duplicate_domains(owner: TestClient) -> None:
@@ -125,12 +144,16 @@ def test_role_permissions(api: ApiHarness, owner: TestClient) -> None:
         assert client.get(f"{API}/domains/{domain_id}/reporting-setup").status_code == 200
         assert client.post(f"{API}/domains", json={"domain": "new.example"}).status_code == 403
         assert client.delete(f"{API}/domains/{domain_id}").status_code == 403
+        assert client.post(f"{API}/domains/{domain_id}/enable").status_code == 403
         assert (
             client.post(f"{API}/domains/{domain_id}/reporting-endpoint/rotate").status_code == 403
         )
     assert analyst.post(f"{API}/domains/{domain_id}/dns-check").status_code == 200
     assert viewer.post(f"{API}/domains/{domain_id}/dns-check").status_code == 403
     assert admin.post(f"{API}/domains", json={"domain": "new.example"}).status_code == 201
+    owner.delete(f"{API}/domains/{domain_id}")  # disabled, so only the role can refuse below
+    for client in (analyst, viewer, admin):  # permanent deletion is owner-only
+        assert client.delete(f"{API}/domains/{domain_id}/permanent").status_code == 403
 
 
 def test_other_tenant_cannot_see_or_touch_domain(api: ApiHarness, owner: TestClient) -> None:
@@ -146,6 +169,8 @@ def test_other_tenant_cannot_see_or_touch_domain(api: ApiHarness, owner: TestCli
         ("POST", f"/domains/{domain_id}/dns-check"),
         ("POST", f"/domains/{domain_id}/reporting-endpoint/rotate"),
         ("DELETE", f"/domains/{domain_id}"),
+        ("POST", f"/domains/{domain_id}/enable"),
+        ("DELETE", f"/domains/{domain_id}/permanent"),
     ]:
         assert other.request(method, f"{API}{path}").status_code == 404, path
     assert len(api.resolver.queried) == queried_before  # no DNS work for the other tenant

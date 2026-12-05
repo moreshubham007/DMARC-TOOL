@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 
+import { RequireOrg } from "@/components/app-shell";
 import { Pagination, StatTile } from "@/components/common";
 import { RecordsTable } from "@/components/records-table";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
@@ -15,7 +16,7 @@ import type { ReportDetail } from "@/lib/types";
 const PAGE_SIZE = 50;
 const ALIGNMENT = { r: "relaxed", s: "strict" } as const;
 
-export default function ReportDetailPage() {
+function ReportDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [page, setPage] = useState(1);
   const report = useApi<ReportDetail>(`/reports/${id}`, { page, page_size: PAGE_SIZE });
@@ -94,5 +95,13 @@ export default function ReportDetailPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <ReportDetailPage />
+    </RequireOrg>
   );
 }

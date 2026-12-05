@@ -72,7 +72,7 @@ from app.schemas.analytics import (
     TrendPoint,
     Trends,
 )
-from app.services import domain_service
+from app.services import billing_service, domain_service
 from app.services.errors import NotFoundError, ValidationError
 
 DEFAULT_PERIOD_DAYS = 30
@@ -108,6 +108,12 @@ def make_scope(
     start_day = start or end_day - timedelta(days=DEFAULT_PERIOD_DAYS - 1)
     if start_day > end_day:
         raise ValidationError("The start date must not be after the end date.")
+    # Clamp to the plan's history window BEFORE the length check: an old bookmarked
+    # range should show what the plan covers, not be refused for being too long.
+    retention = billing_service.limits_for(db, organization_id).history_retention_days
+    if retention is not None:
+        earliest = (today or datetime.now(UTC).date()) - timedelta(days=retention - 1)
+        start_day = min(max(start_day, earliest), end_day)
     if (end_day - start_day).days + 1 > MAX_PERIOD_DAYS:
         raise ValidationError(f"The period can be at most {MAX_PERIOD_DAYS} days.")
     if domain_id is not None:

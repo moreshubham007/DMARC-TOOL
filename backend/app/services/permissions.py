@@ -18,6 +18,8 @@ class Permission(StrEnum):
     # never added to _VIEW or the admin set.
     AUDIT_LOG_VIEW = "audit_log:view"
     OWNERSHIP_TRANSFER = "organization:transfer_ownership"
+    DOMAINS_DELETE = "domains:delete"  # permanent: destroys report history
+    BILLING_MANAGE = "billing:manage"  # choose, pay for and switch the plan
 
 
 _VIEW = {

@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { RequireOrg } from "@/components/app-shell";
 import { Field, FormMessage } from "@/components/form";
 import { PageHeader } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { api, ApiError } from "@/lib/api";
 import type { Domain } from "@/lib/types";
 
-export default function NewDomainPage() {
+function NewDomainPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -33,7 +34,7 @@ export default function NewDomainPage() {
     <>
       <PageHeader
         title="Add domain"
-        description="We read your current DMARC record and give you a unique reporting address. We never change your DNS."
+        description="We read your current DMARC record and give you the reporting address to add. We never change your DNS."
       />
       <Card className="max-w-lg">
         <CardContent>
@@ -54,5 +55,13 @@ export default function NewDomainPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <NewDomainPage />
+    </RequireOrg>
   );
 }

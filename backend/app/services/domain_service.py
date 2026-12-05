@@ -12,12 +12,22 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import exists, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.database.models import DnsCheck, Domain, EmailIngestion, ReportingEndpoint
+from app.database.models import (
+    Attachment,
+    AuthResult,
+    DmarcRecord,
+    DmarcReport,
+    DnsCheck,
+    Domain,
+    EmailIngestion,
+    ProcessingJob,
+    ReportingEndpoint,
+)
 from app.database.models.enums import (
     DnsCheckStatus,
     DnsCheckType,
@@ -25,7 +35,7 @@ from app.database.models.enums import (
     EndpointStatus,
     IngestionStatus,
 )
-from app.services import reporting_tokens
+from app.services import billing_service, reporting_tokens
 from app.services.audit import record_audit
 from app.services.dns.checks import (
     DnsCheckOutcome,
@@ -83,11 +93,9 @@ def _secret(settings: Settings) -> bytes:
 
 
 def reporting_address(endpoint: ReportingEndpoint, settings: Settings | None = None) -> str:
+    """The shared address every customer publishes; the endpoint is kept for history."""
     settings = settings or get_settings()
-    token = reporting_tokens.derive_token(_secret(settings), endpoint.id)
-    return reporting_tokens.build_address(
-        token, settings.reporting_local_part, settings.reporting_domain
-    )
+    return reporting_tokens.shared_address(settings.reporting_local_part, settings.reporting_domain)
 
 
 def get_domain(db: Session, organization_id: uuid.UUID, domain_id: uuid.UUID) -> Domain:
@@ -156,6 +164,7 @@ def add_domain(
     """
     settings = settings or get_settings()
     name = normalize_domain(raw_domain)
+    billing_service.enforce_domain_limit(db, organization_id)
 
     duplicate = db.scalar(
         select(
@@ -249,6 +258,101 @@ def disable_domain(
         )
         db.flush()
     return domain
+
+
+def enable_domain(
+    db: Session,
+    *,
+    organization_id: uuid.UUID,
+    domain_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None = None,
+) -> Domain:
+    """Undo `disable_domain`. The domain returns to PENDING, so reports stay refused
+    until a DNS check proves ownership again."""
+    domain = get_domain(db, organization_id, domain_id)
+    if domain.status == DomainStatus.DISABLED:
+        domain.status = DomainStatus.PENDING
+        record_audit(
+            db,
+            action="domain.enabled",
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            target_type="domain",
+            target_id=domain.id,
+            details={"domain_name": domain.domain_name},
+        )
+        db.flush()
+    return domain
+
+
+def delete_domain(
+    db: Session,
+    *,
+    organization_id: uuid.UUID,
+    domain_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None = None,
+) -> None:
+    """Permanently delete a disabled domain and everything received for it: reports,
+    records, auth results, emails, attachments, jobs, endpoints and DNS history.
+
+    Disabling first is required, so deletion is always a deliberate second step and the
+    collector has already stopped accepting mail for the domain. The audit entry
+    survives (audit_logs keeps no FK to the domain).
+    shortcut: raw attachment files stay on disk; Phase 8 retention cleanup removes them.
+    """
+    domain = get_domain(db, organization_id, domain_id)
+    if domain.status != DomainStatus.DISABLED:
+        raise ConflictError("Disable the domain before deleting it.")
+
+    org = organization_id
+    endpoints = select(ReportingEndpoint.id).where(
+        ReportingEndpoint.organization_id == org, ReportingEndpoint.domain_id == domain_id
+    )
+    ingestions = select(EmailIngestion.id).where(
+        EmailIngestion.organization_id == org, EmailIngestion.reporting_endpoint_id.in_(endpoints)
+    )
+    attachments = select(Attachment.id).where(
+        Attachment.organization_id == org, Attachment.ingestion_id.in_(ingestions)
+    )
+    reports = select(DmarcReport.id).where(
+        DmarcReport.organization_id == org, DmarcReport.domain_id == domain_id
+    )
+    records = select(DmarcRecord.id).where(
+        DmarcRecord.organization_id == org, DmarcRecord.report_id.in_(reports)
+    )
+    # Children before parents: every FK on this chain is ON DELETE RESTRICT.
+    for stmt in (
+        delete(AuthResult).where(
+            AuthResult.organization_id == org, AuthResult.record_id.in_(records)
+        ),
+        delete(DmarcRecord).where(DmarcRecord.organization_id == org, DmarcRecord.id.in_(records)),
+        delete(DmarcReport).where(DmarcReport.organization_id == org, DmarcReport.id.in_(reports)),
+        delete(ProcessingJob).where(
+            ProcessingJob.organization_id == org,
+            ProcessingJob.attachment_id.in_(attachments)
+            | ProcessingJob.ingestion_id.in_(ingestions),
+        ),
+        delete(Attachment).where(Attachment.organization_id == org, Attachment.id.in_(attachments)),
+        delete(EmailIngestion).where(
+            EmailIngestion.organization_id == org, EmailIngestion.id.in_(ingestions)
+        ),
+        delete(ReportingEndpoint).where(
+            ReportingEndpoint.organization_id == org, ReportingEndpoint.id.in_(endpoints)
+        ),
+        delete(DnsCheck).where(DnsCheck.organization_id == org, DnsCheck.domain_id == domain_id),
+    ):
+        db.execute(stmt.execution_options(synchronize_session=False))
+    record_audit(
+        db,
+        action="domain.deleted",
+        organization_id=organization_id,
+        actor_user_id=actor_user_id,
+        target_type="domain",
+        target_id=domain.id,
+        details={"domain_name": domain.domain_name},
+    )
+    db.delete(domain)
+    db.flush()
 
 
 def run_dns_check(

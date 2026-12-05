@@ -34,6 +34,7 @@ router = APIRouter(prefix="/domains", tags=["domains"])
 Limiter = Annotated[RateLimiter, Depends(get_rate_limiter)]
 Viewer = Annotated[OrgContext, Depends(require(Permission.DOMAINS_VIEW))]
 Manager = Annotated[OrgContext, Depends(require(Permission.DOMAINS_MANAGE))]
+Owner = Annotated[OrgContext, Depends(require(Permission.DOMAINS_DELETE))]
 Checker = Annotated[OrgContext, Depends(require(Permission.DNS_CHECK_RUN))]
 
 
@@ -136,6 +137,32 @@ def disable_domain(domain_id: uuid.UUID, ctx: Manager, db: DbSession) -> Respons
     )
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/{domain_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def delete_domain(domain_id: uuid.UUID, ctx: Owner, db: DbSession) -> Response:
+    domain_service.delete_domain(
+        db, organization_id=ctx.organization.id, domain_id=domain_id, actor_user_id=ctx.user.id
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{domain_id}/enable", response_model=ReportingSetupOut)
+def enable_domain(
+    domain_id: uuid.UUID, ctx: Manager, db: DbSession, resolver: Resolver, limiter: Limiter
+) -> ReportingSetupOut:
+    domain_service.get_domain(db, ctx.organization.id, domain_id)  # 404 before rate limiting
+    limiter.hit("dns-check", str(domain_id), limit=10, window_seconds=900)
+    domain_service.enable_domain(
+        db, organization_id=ctx.organization.id, domain_id=domain_id, actor_user_id=ctx.user.id
+    )
+    db.commit()  # enabled even if the DNS lookup below fails
+    domain_service.run_dns_check(
+        db, organization_id=ctx.organization.id, domain_id=domain_id, resolver=resolver
+    )
+    db.commit()
+    return _setup(db, ctx, domain_id)
 
 
 @router.post("/{domain_id}/dns-check", response_model=ReportingSetupOut)

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { Field, FormMessage } from "@/components/form";
 import { PageHeader } from "@/components/states";
@@ -11,7 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { api, ApiError } from "@/lib/api";
 import { can, ROLE_LABELS } from "@/lib/permissions";
 
-export default function OrganizationSettingsPage() {
+function OrganizationSettingsPage() {
   const { currentOrg, refresh } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,5 +60,13 @@ export default function OrganizationSettingsPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <OrganizationSettingsPage />
+    </RequireOrg>
   );
 }

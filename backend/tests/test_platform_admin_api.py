@@ -56,6 +56,9 @@ def test_only_platform_admins_can_use_any_platform_route(owner_a: TestClient) ->
         ("GET", "/platform/organizations"),
         ("POST", "/platform/organizations"),
         ("GET", "/platform/users"),
+        ("POST", "/platform/users"),
+        ("POST", "/platform/organizations/00000000-0000-0000-0000-000000000000/members"),
+        ("DELETE", "/platform/organizations/00000000-0000-0000-0000-000000000000/members/x"),
     ]:
         assert owner_a.request(method, f"{API}{path}", json={}).status_code == 403
 
@@ -118,9 +121,7 @@ def test_create_organization_for_an_existing_verified_user(
     assert "brand-new-co" in slugs
 
 
-def test_create_organization_requires_an_existing_verified_user(
-    admin: TestClient, api: ApiHarness
-) -> None:
+def test_create_organization_requires_an_existing_user(admin: TestClient, api: ApiHarness) -> None:
     assert (
         admin.post(
             f"{API}/platform/organizations",
@@ -132,11 +133,7 @@ def test_create_organization_requires_an_existing_verified_user(
     client = api.client()
     resp = client.post(
         f"{API}/auth/register",
-        json={
-            "email": "unverified@acme.example",
-            "password": "a long enough password",
-            "organization_name": "Unverified Org",
-        },
+        json={"email": "unverified@acme.example", "password": "a long enough password"},
     )
     assert resp.status_code == 202, resp.text
     assert (
@@ -144,7 +141,7 @@ def test_create_organization_requires_an_existing_verified_user(
             f"{API}/platform/organizations",
             json={"name": "Ghost Co", "owner_email": "unverified@acme.example"},
         ).status_code
-        == 400
+        == 201  # allowed; they still cannot use it until they verify
     )
 
 
@@ -308,3 +305,95 @@ def test_deleting_a_user_does_not_erase_their_past_audit_entries(
     joined = next(e for e in log if e["action"] == "member.joined")
     # The historical entry survives deletion; only the dangling actor link is cleared.
     assert joined["actor_email"] is None
+
+
+# --------------------------------------------------------------------------- users and membership
+
+
+def _org_id(admin: TestClient, search: str) -> str:
+    return admin.get(f"{API}/platform/organizations", params={"search": search}).json()["items"][0][
+        "id"
+    ]
+
+
+def test_create_user_sends_a_set_password_link_that_verifies(
+    admin: TestClient, api: ApiHarness
+) -> None:
+    resp = admin.post(f"{API}/platform/users", json={"email": "New@Acme.example", "full_name": "N"})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["email"] == "new@acme.example" and resp.json()["email_verified"] is False
+    client = api.client()
+    # No password works until they choose one.
+    assert (
+        client.post(
+            f"{API}/auth/login", json={"email": "new@acme.example", "password": PASSWORD}
+        ).status_code
+        == 401
+    )
+
+    token = api.mailer.token_for("new@acme.example")
+    assert (
+        client.post(
+            f"{API}/auth/reset-password", json={"token": token, "password": PASSWORD}
+        ).status_code
+        == 200
+    )
+    api.login(client, "new@acme.example")
+    assert client.get(f"{API}/auth/me").json()["user"]["email_verified"] is True
+
+    duplicate = admin.post(f"{API}/platform/users", json={"email": "new@acme.example"})
+    assert duplicate.status_code == 409
+
+
+def test_add_and_remove_members(admin: TestClient, owner_a: TestClient, api: ApiHarness) -> None:
+    org_id = _org_id(admin, "acme")
+    admin.post(f"{API}/platform/users", json={"email": "bob@acme.example"})
+    path = f"{API}/platform/organizations/{org_id}/members"
+
+    added = admin.post(path, json={"email": "Bob@acme.example", "role": "analyst"})
+    assert added.status_code == 201, added.text
+    assert added.json()["role"] == "analyst"
+    assert admin.post(path, json={"email": "bob@acme.example", "role": "viewer"}).status_code == 409
+    assert (
+        admin.post(path, json={"email": "ghost@acme.example", "role": "viewer"}).status_code == 404
+    )
+    members = {
+        m["email"]: m for m in admin.get(f"{API}/platform/organizations/{org_id}").json()["members"]
+    }
+    assert members["bob@acme.example"]["role"] == "analyst"
+
+    assert admin.delete(f"{path}/{added.json()['id']}").status_code == 204
+    members = {
+        m["email"]: m for m in admin.get(f"{API}/platform/organizations/{org_id}").json()["members"]
+    }
+    assert "bob@acme.example" not in members
+
+    # The last owner cannot be removed.
+    owner_member = members["owner@acme.example"]["id"]
+    assert admin.delete(f"{path}/{owner_member}").status_code == 409
+    # A member id from another organization is not found here.
+    other_org = _org_id(admin, "root")
+    assert (
+        admin.delete(f"{API}/platform/organizations/{other_org}/members/{owner_member}").status_code
+        == 404
+    )
+
+
+def test_removed_member_loses_access_immediately(
+    admin: TestClient, owner_a: TestClient, api: ApiHarness
+) -> None:
+    carol = _invite_and_join(api, owner_a, "carol@acme.example", "viewer")
+    carol.post(f"{API}/organizations/current", json={"slug": "acme"})
+    assert carol.get(f"{API}/domains").status_code == 200
+
+    org_id = _org_id(admin, "acme")
+    member_id = next(
+        m["id"]
+        for m in admin.get(f"{API}/platform/organizations/{org_id}").json()["members"]
+        if m["email"] == "carol@acme.example"
+    )
+    assert (
+        admin.delete(f"{API}/platform/organizations/{org_id}/members/{member_id}").status_code
+        == 204
+    )
+    assert carol.get(f"{API}/domains").status_code in (403, 409)

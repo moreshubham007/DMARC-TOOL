@@ -128,6 +128,18 @@ def password_reset_email(to: str, token: str) -> OutgoingEmail:
     )
 
 
+def account_created_email(to: str, token: str, days: int) -> OutgoingEmail:
+    return OutgoingEmail(
+        to,
+        "Your DMARC Analyzer account",
+        "An administrator created a DMARC Analyzer account for this email address. "
+        "Choose your password to start using it:\n\n"
+        f"{_link('/reset-password', token)}\n\n"
+        f"This link expires in {days} days and can be used once. Afterwards, use "
+        "'Forgot password?' on the sign-in page to get a new one.",
+    )
+
+
 def invitation_email(to: str, organization_name: str, role: str, token: str) -> OutgoingEmail:
     days = get_settings().invitation_ttl_days
     return OutgoingEmail(

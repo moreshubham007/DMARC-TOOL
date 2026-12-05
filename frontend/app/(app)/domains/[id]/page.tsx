@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmButton } from "@/components/confirm-button";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
@@ -26,7 +27,7 @@ import { formatDateTime } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import type { DnsCheck, Domain } from "@/lib/types";
 
-export default function DomainDetailPage() {
+function DomainDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { currentOrg } = useAuth();
@@ -100,6 +101,60 @@ export default function DomainDetailPage() {
         </CardContent>
       </Card>
 
+      {disabled && can.manageDomains(role) && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Actions</CardTitle>
+            <CardDescription>This domain is disabled, so new reports for it are refused.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            <ConfirmButton
+              label="Enable domain"
+              title={`Enable ${d.domain_name}?`}
+              description={
+                <p>
+                  We check DNS right away. Reports resume once your DMARC record points to our
+                  reporting address.
+                </p>
+              }
+              confirmLabel="Enable domain"
+              onConfirm={async () => {
+                try {
+                  await api(`/domains/${id}/enable`, { method: "POST" });
+                  toast.success("Domain enabled.");
+                  router.push(`/domains/${id}/setup`);
+                } catch (err) {
+                  fail(err, "Could not enable the domain.");
+                }
+              }}
+            />
+            {can.deleteDomains(role) && (
+              <ConfirmButton
+                label="Delete permanently"
+                destructive
+                title={`Permanently delete ${d.domain_name}?`}
+                description={
+                  <p>
+                    Every report, sending source and DNS check for this domain is deleted. This cannot
+                    be undone.
+                  </p>
+                }
+                confirmLabel="Delete permanently"
+                onConfirm={async () => {
+                  try {
+                    await api(`/domains/${id}/permanent`, { method: "DELETE" });
+                    toast.success("Domain deleted.");
+                    router.push("/domains");
+                  } catch (err) {
+                    fail(err, "Could not delete the domain.");
+                  }
+                }}
+              />
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {!disabled && (can.runDnsCheck(role) || can.manageDomains(role)) && (
         <Card>
           <CardHeader>
@@ -115,19 +170,22 @@ export default function DomainDetailPage() {
             {can.manageDomains(role) && (
               <>
                 <ConfirmButton
-                  label="Rotate reporting address"
-                  title="Rotate the reporting address?"
+                  label="Re-verify reporting"
+                  title="Re-verify this domain?"
                   description={
                     <>
-                      <p>The current address stops working immediately. Reports sent to it are refused.</p>
-                      <p>You must update your DMARC record with the new address.</p>
+                      <p>
+                        Reports for this domain are refused until the next DNS check confirms your
+                        DMARC record still points to our reporting address.
+                      </p>
+                      <p>The address itself does not change, so there is nothing to update.</p>
                     </>
                   }
-                  confirmLabel="Rotate address"
+                  confirmLabel="Re-verify"
                   onConfirm={async () => {
                     try {
                       await api(`/domains/${id}/reporting-endpoint/rotate`, { method: "POST" });
-                      toast.success("New reporting address created. Update your DMARC record.");
+                      toast.success("Domain must be re-verified. Run a DNS check to resume reports.");
                       router.push(`/domains/${id}/setup`);
                     } catch (err) {
                       fail(err, "Rotation failed.");
@@ -203,5 +261,13 @@ export default function DomainDetailPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <DomainDetailPage />
+    </RequireOrg>
   );
 }

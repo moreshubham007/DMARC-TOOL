@@ -53,6 +53,20 @@ export function formatBytes(bytes: number): string {
  * as a namespace separator (resource.action); other codes use underscores only. */
 export function humanize(code: string | null | undefined): string {
   if (!code) return "–";
-  const text = code.replace(/[._]/g, " ");
+  const text = code.replace(/[._:]/g, " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Format an integer amount of minor units (paise) as currency. Input is never a float. */
+export function formatMoney(minor: number, currency = "INR"): string {
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    minimumFractionDigits: minor % 100 === 0 ? 0 : 2,
+  }).format(minor / 100);
+}
+
+/** A plan limit: null means unlimited. */
+export function formatLimit(value: number | null, unit = ""): string {
+  return value === null ? "Unlimited" : `${formatCount(value)}${unit ? ` ${unit}` : ""}`;
 }

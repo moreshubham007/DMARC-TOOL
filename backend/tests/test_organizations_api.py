@@ -210,3 +210,47 @@ def test_removed_member_loses_access_immediately(api: ApiHarness, owner_a: TestC
     alice_id = _members(owner_a)["alice@acme.example"]["id"]
     assert owner_a.delete(f"{API}/organizations/current/members/{alice_id}").status_code == 204
     assert alice.get(f"{API}/organizations/current/members").status_code == 403
+
+
+# --- creating an organization (post-verification onboarding)
+
+
+def test_verified_user_with_none_creates_their_first_organization(api: ApiHarness) -> None:
+    client = api.signup("solo@acme.example", organization=None)
+    assert client.get(f"{API}/organizations").json() == []
+    assert client.get(f"{API}/organizations/current").status_code == 403  # none selected yet
+
+    resp = client.post(f"{API}/organizations", json={"name": "Solo Industries"})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["role"] == "owner" and resp.json()["slug"] == "solo-industries"
+    assert client.get(f"{API}/organizations/current").json()["name"] == "Solo Industries"
+    # Being the owner, they can immediately use it.
+    assert client.post(f"{API}/domains", json={"domain": "solo.example"}).status_code == 201
+
+
+def test_creating_a_second_organization_does_not_disturb_the_first(owner_a: TestClient) -> None:
+    assert owner_a.post(f"{API}/organizations", json={"name": "Acme"}).status_code == 201
+    slugs = sorted(o["slug"] for o in owner_a.get(f"{API}/organizations").json())
+    assert slugs[0] == "acme" and slugs[1].startswith("acme-")  # same name, distinct slug
+    assert owner_a.get(f"{API}/organizations/current").json()["slug"] == slugs[1]
+
+
+def test_unverified_users_cannot_create_an_organization(api: ApiHarness) -> None:
+    client = api.signup("new@acme.example", organization=None, verify=False)
+    assert client.post(f"{API}/organizations", json={"name": "Too Early"}).status_code == 403
+    assert api.client().post(f"{API}/organizations", json={"name": "Anon"}).status_code == 401
+
+
+def test_organization_name_is_validated(api: ApiHarness) -> None:
+    client = api.signup("solo@acme.example", organization=None)
+    for name in ("", "x", " ", "y" * 201):
+        assert client.post(f"{API}/organizations", json={"name": name}).status_code in (400, 422)
+    assert client.get(f"{API}/organizations").json() == []
+
+
+def test_organization_creation_is_rate_limited(api: ApiHarness) -> None:
+    client = api.signup("spam@acme.example", organization=None)
+    codes = [
+        client.post(f"{API}/organizations", json={"name": f"Org {i}"}).status_code for i in range(6)
+    ]
+    assert codes.count(201) == 5 and codes[-1] == 429

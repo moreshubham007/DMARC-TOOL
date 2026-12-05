@@ -43,6 +43,16 @@ class CreateOrganizationForUserRequest(BaseModel):
     owner_email: str = Field(max_length=320)
 
 
+class AddMemberRequest(BaseModel):
+    email: str = Field(max_length=320)
+    role: MemberRole
+
+
+class CreateUserRequest(BaseModel):
+    email: str = Field(max_length=320)
+    full_name: str | None = Field(default=None, max_length=200)
+
+
 class PlatformUserOut(BaseModel):
     id: uuid.UUID
     email: str

@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { CodeValue, CopyButton } from "@/components/common";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
@@ -60,7 +61,7 @@ function RecordCard({
   );
 }
 
-export default function DomainSetupPage() {
+function DomainSetupPage() {
   const { id } = useParams<{ id: string }>();
   const { currentOrg } = useAuth();
   const setup = useApi<ReportingSetup>(`/domains/${id}/reporting-setup`);
@@ -87,7 +88,7 @@ export default function DomainSetupPage() {
     <>
       <PageHeader
         title={`Set up reporting for ${s.domain_name}`}
-        description="Point your DMARC aggregate reports (rua) to your unique address. You make the DNS change at your DNS provider."
+        description="Point your DMARC aggregate reports (rua) to our reporting address. You make the DNS change at your DNS provider."
         actions={
           <>
             {can.runDnsCheck(currentOrg?.role) && (
@@ -135,7 +136,7 @@ export default function DomainSetupPage() {
       <Card>
         <CardHeader>
           <CardTitle>Your reporting address</CardTitle>
-          <CardDescription>Unique to this domain. Keep it in your DMARC record’s rua= tag.</CardDescription>
+          <CardDescription>The same address for every domain. Keep it in your DMARC record’s rua= tag.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-2">
           <div className="min-w-0 flex-1">
@@ -161,5 +162,13 @@ export default function DomainSetupPage() {
         record={s.authorization_record}
       />
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <DomainSetupPage />
+    </RequireOrg>
   );
 }

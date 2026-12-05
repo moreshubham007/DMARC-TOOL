@@ -23,23 +23,29 @@ explicit retention workflow):
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from app.core.security import hash_password, new_token
 from app.database.models import (
     Domain,
     Organization,
     OrganizationInvitation,
     OrganizationMember,
+    Payment,
     User,
+    UserSession,
 )
-from app.database.models.enums import MemberRole, OrganizationStatus
+from app.database.models.enums import MemberRole, OrganizationStatus, UserTokenPurpose
+from app.services import billing_service
+from app.services import email as emails
 from app.services.audit import record_audit
+from app.services.auth_service import issue_user_token
 from app.services.email_address import normalize_email
 from app.services.errors import ConflictError, NotFoundError, ValidationError
-from app.services.org_service import unique_org_slug, validate_org_name
+from app.services.org_service import ensure_another_owner, unique_org_slug, validate_org_name
 
 PLATFORM_MAX_PAGE_SIZE = 100
 
@@ -188,15 +194,13 @@ def get_organization(db: Session, organization_id: uuid.UUID) -> PlatformOrganiz
 def create_organization_for_user(
     db: Session, *, name: str, owner_email: str, actor: User
 ) -> tuple[Organization, str]:
-    """Platform-initiated onboarding: create an organization owned by an existing,
-    verified user (never a new account - account creation stays self-service).
-    Returns (organization, normalized_owner_email)."""
+    """Platform-initiated onboarding: create an organization owned by an existing user.
+    The owner may still be unverified (e.g. just created by `create_user`); they cannot
+    use the app until they verify. Returns (organization, normalized_owner_email)."""
     email = normalize_email(owner_email)
     owner = db.scalar(select(User).where(User.email == email))
     if owner is None:
         raise NotFoundError("No user with that email address exists yet.")
-    if owner.email_verified_at is None:
-        raise ValidationError("That user has not verified their email address yet.")
 
     organization = Organization(name=validate_org_name(name), slug=unique_org_slug(db, name))
     db.add(organization)
@@ -223,6 +227,74 @@ def create_organization_for_user(
     )
     db.flush()
     return organization, email
+
+
+def add_member(
+    db: Session, organization_id: uuid.UUID, *, email: str, role: MemberRole, actor: User
+) -> PlatformOrgMember:
+    """Add an existing user to an organization directly (no invitation)."""
+    org = _get_organization(db, organization_id)
+    normalized = normalize_email(email)
+    user = db.scalar(select(User).where(User.email == normalized))
+    if user is None:
+        raise NotFoundError("No user with that email address exists yet.")
+    existing = db.scalar(
+        select(OrganizationMember.id).where(
+            OrganizationMember.organization_id == org.id, OrganizationMember.user_id == user.id
+        )
+    )
+    if existing is not None:
+        raise ConflictError(f"{normalized} is already a member of {org.name}.")
+    billing_service.enforce_member_limit(db, org.id)
+    member = OrganizationMember(organization_id=org.id, user_id=user.id, role=role)
+    db.add(member)
+    db.flush()
+    record_audit(
+        db,
+        action="platform.member_added",
+        organization_id=org.id,
+        actor_user_id=actor.id,
+        target_type="user",
+        target_id=user.id,
+        details={"email": normalized, "role": role.value},
+    )
+    db.flush()
+    return PlatformOrgMember(id=member.id, email=user.email, full_name=user.full_name, role=role)
+
+
+def remove_member(
+    db: Session, organization_id: uuid.UUID, member_id: uuid.UUID, actor: User
+) -> None:
+    """Remove a user from an organization. The last owner cannot be removed."""
+    member = db.scalar(
+        select(OrganizationMember).where(
+            OrganizationMember.id == member_id,
+            OrganizationMember.organization_id == organization_id,
+        )
+    )
+    if member is None:
+        raise NotFoundError("Member not found.")
+    if member.role == MemberRole.OWNER:
+        ensure_another_owner(db, organization_id, member.id)
+    db.delete(member)
+    # Sessions pointing at this organization lose it immediately.
+    db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == member.user_id,
+            UserSession.current_organization_id == organization_id,
+        )
+        .values(current_organization_id=None)
+    )
+    record_audit(
+        db,
+        action="platform.member_removed",
+        organization_id=organization_id,
+        actor_user_id=actor.id,
+        target_type="user",
+        target_id=member.user_id,
+    )
+    db.flush()
 
 
 def suspend_organization(db: Session, organization_id: uuid.UUID, actor: User) -> Organization:
@@ -269,6 +341,11 @@ def delete_organization(db: Session, organization_id: uuid.UUID, actor: User) ->
         raise ConflictError(
             "This organization has added domains and may have historical reports "
             "attached to them. It can only be suspended, not deleted."
+        )
+    if db.scalar(select(Payment.id).where(Payment.organization_id == org.id).limit(1)):
+        raise ConflictError(
+            "This organization has payment history, which must be kept. "
+            "It can only be suspended, not deleted."
         )
 
     record_audit(
@@ -387,6 +464,40 @@ def get_user(db: Session, user_id: uuid.UUID) -> PlatformUserDetail:
         created_at=user.created_at,
         organizations=[PlatformUserOrg(slug=s, name=n, role=r) for s, n, r in rows],
     )
+
+
+ACCOUNT_SETUP_LINK_DAYS = 7
+
+
+def create_user(
+    db: Session, *, email: str, full_name: str | None, actor: User
+) -> tuple[User, emails.OutgoingEmail]:
+    """Create an account for someone else. The admin never sets or sees a password: the
+    account starts with an unusable random one, and the person chooses theirs through
+    a set-password link sent to the address (which also verifies it)."""
+    normalized = normalize_email(email)
+    if db.scalar(select(User.id).where(User.email == normalized)) is not None:
+        raise ConflictError(f"A user with {normalized} already exists.")
+    user = User(
+        email=normalized,
+        password_hash=hash_password(new_token()),
+        full_name=(full_name or "").strip()[:200] or None,
+    )
+    db.add(user)
+    db.flush()
+    token = issue_user_token(
+        db, user, UserTokenPurpose.PASSWORD_RESET, timedelta(days=ACCOUNT_SETUP_LINK_DAYS)
+    )
+    record_audit(
+        db,
+        action="platform.user_created",
+        organization_id=None,
+        actor_user_id=actor.id,
+        target_type="user",
+        target_id=user.id,
+        details={"email": normalized},
+    )
+    return user, emails.account_created_email(normalized, token, ACCOUNT_SETUP_LINK_DAYS)
 
 
 def _guard_not_self(actor: User, user_id: uuid.UUID, action: str) -> None:

@@ -157,17 +157,27 @@ class ApiHarness:
     def client(self) -> TestClient:
         return TestClient(self.app)
 
-    def signup(self, email: str, organization: str = "Acme", *, verify: bool = True) -> TestClient:
-        """Register, (optionally) verify and log in. Returns a client with CSRF header set."""
+    def signup(
+        self, email: str, organization: str | None = "Acme", *, verify: bool = True
+    ) -> TestClient:
+        """Register, (optionally) verify, log in and create an organization.
+
+        Registration no longer creates one (the user names it after verifying), so this
+        helper does both steps. Pass organization=None to stop after logging in.
+        """
         client = self.client()
-        body = {"email": email, "password": PASSWORD, "organization_name": organization}
+        body = {"email": email, "password": PASSWORD}
         assert client.post("/api/v1/auth/register", json=body).status_code == 202
         if verify:
             token = self.mailer.token_for(email)
             assert (
                 client.post("/api/v1/auth/verify-email", json={"token": token}).status_code == 200
             )
-        return self.login(client, email)
+        self.login(client, email)
+        if verify and organization is not None:
+            resp = client.post("/api/v1/organizations", json={"name": organization})
+            assert resp.status_code == 201, resp.text
+        return client
 
     def login(self, client: TestClient, email: str, password: str = PASSWORD) -> TestClient:
         resp = client.post("/api/v1/auth/login", json={"email": email, "password": password})

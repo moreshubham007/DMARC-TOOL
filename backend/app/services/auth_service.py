@@ -29,7 +29,6 @@ from app.services import email as emails
 from app.services.audit import record_audit
 from app.services.email_address import normalize_email
 from app.services.errors import AuthenticationError, ValidationError
-from app.services.org_service import create_organization
 
 SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
 _INVALID_LINK = "This link is invalid or has expired."
@@ -58,7 +57,7 @@ def validate_password(password: str, email: str) -> None:
 # --------------------------------------------------------------------------- user tokens
 
 
-def _issue_user_token(db: Session, user: User, purpose: UserTokenPurpose, ttl: timedelta) -> str:
+def issue_user_token(db: Session, user: User, purpose: UserTokenPurpose, ttl: timedelta) -> str:
     """Create a single-use token; earlier unused tokens of the same purpose stop working."""
     now = _now()
     db.execute(
@@ -106,10 +105,12 @@ def register(
     email: str,
     password: str,
     full_name: str | None,
-    organization_name: str,
     settings: Settings | None = None,
 ) -> emails.OutgoingEmail:
-    """Create user + organization (as owner). Returns the email to send.
+    """Create the user account. Returns the email to send.
+
+    No organization is created here: the user verifies their address first, then names
+    their organization from the dashboard (POST /organizations).
 
     If the address is already registered nothing is created and a notice email is
     returned instead, so the HTTP response cannot reveal that the account exists.
@@ -133,16 +134,15 @@ def register(
     except IntegrityError:  # concurrent registration with the same email
         return emails.already_registered_email(email)
 
-    organization = create_organization(db, name=organization_name, owner=user)
     record_audit(
         db,
         action="user.registered",
-        organization_id=organization.id,
+        organization_id=None,
         actor_user_id=user.id,
         target_type="user",
         target_id=user.id,
     )
-    token = _issue_user_token(
+    token = issue_user_token(
         db,
         user,
         UserTokenPurpose.EMAIL_VERIFICATION,
@@ -173,7 +173,7 @@ def resend_verification(
     if user.email_verified_at is not None:
         return None
     settings = settings or get_settings()
-    token = _issue_user_token(
+    token = issue_user_token(
         db,
         user,
         UserTokenPurpose.EMAIL_VERIFICATION,
@@ -298,7 +298,7 @@ def forgot_password(
     user = db.scalar(select(User).where(User.email == normalized))
     if user is None or not user.is_active:
         return None
-    token = _issue_user_token(
+    token = issue_user_token(
         db,
         user,
         UserTokenPurpose.PASSWORD_RESET,

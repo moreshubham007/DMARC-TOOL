@@ -9,6 +9,8 @@ export const can = {
   runDnsCheck: (role?: Role) => !!role && RANK[role] >= RANK.analyst,
   manageMembers: (role?: Role) => !!role && RANK[role] >= RANK.admin,
   updateOrganization: (role?: Role) => role === "owner",
+  deleteDomains: (role?: Role) => role === "owner",
+  manageBilling: (role?: Role) => role === "owner",
   manageRole: (actor?: Role, target?: Role) =>
     actor === "owner" || (actor === "admin" && target !== "owner"),
 };

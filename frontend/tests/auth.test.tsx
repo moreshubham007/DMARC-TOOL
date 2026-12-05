@@ -64,15 +64,14 @@ describe("registration", () => {
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Email"), "new@acme.example");
     await user.type(screen.getByLabelText("Password"), "a long enough password");
-    await user.type(screen.getByLabelText("Organization name"), "Acme");
     await user.click(screen.getByRole("button", { name: "Create account" }));
 
     expect(await screen.findByText("Check your email")).toBeInTheDocument();
-    expect(server.calls.find((c) => c.path === "/auth/register")?.body).toMatchObject({
-      email: "new@acme.example",
-      organization_name: "Acme",
-      full_name: null,
-    });
+    const body = server.calls.find((c) => c.path === "/auth/register")?.body;
+    expect(body).toMatchObject({ email: "new@acme.example", full_name: null });
+    // The organization is named after verifying, not here.
+    expect(body).not.toHaveProperty("organization_name");
+    expect(screen.queryByLabelText("Organization name")).not.toBeInTheDocument();
   });
 
   it("shows validation errors from the API", async () => {
@@ -86,7 +85,6 @@ describe("registration", () => {
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Email"), "new@acme.example");
     await user.type(screen.getByLabelText("Password"), "short");
-    await user.type(screen.getByLabelText("Organization name"), "Acme");
     await user.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("at least 12 characters");
   });

@@ -8,6 +8,7 @@ from app.services.errors import (
     PermissionDeniedError,
     RateLimitedError,
     ServiceError,
+    UnavailableError,
     ValidationError,
 )
 
@@ -18,6 +19,7 @@ _STATUS: list[tuple[type[ServiceError], int]] = [
     (NotFoundError, 404),
     (ConflictError, 409),
     (RateLimitedError, 429),
+    (UnavailableError, 503),
 ]
 
 

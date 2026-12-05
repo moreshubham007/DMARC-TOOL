@@ -17,6 +17,11 @@ GLOBAL_TABLES = {
     "mailbox_accounts",
     "user_sessions",
     "user_tokens",
+    # The operator's billing catalogue: one set of plans and discount codes for the
+    # whole platform, managed only by a platform admin. `subscriptions` is NOT here:
+    # it is tenant-owned and carries organization_id like every other tenant table.
+    "plans",
+    "discounts",
 }
 # Tenant is unknown/optional for some rows (unmatched mail, account-level audit events).
 NULLABLE_TENANT_TABLES = {"email_ingestion", "audit_logs"}

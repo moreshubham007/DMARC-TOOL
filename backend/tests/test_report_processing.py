@@ -19,10 +19,11 @@ from app.database.models import (
     AuthResult,
     DmarcRecord,
     DmarcReport,
+    EmailIngestion,
     Organization,
     ProcessingJob,
 )
-from app.database.models.enums import AttachmentStatus, JobStatus
+from app.database.models.enums import AttachmentStatus, IngestionStatus, JobStatus
 from app.ingestion.collector import Collector
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
@@ -35,6 +36,7 @@ from tests.helpers import (
     build_email,
     gzip_bytes,
     make_settings,
+    verify_domain,
     zip_bytes,
 )
 
@@ -71,6 +73,14 @@ class Pipeline:
             db.flush()
             created = domain_service.add_domain(
                 db, organization_id=org.id, raw_domain=domain, settings=self.settings
+            )
+            verify_domain(
+                db,
+                organization_id=org.id,
+                domain_id=created.domain.id,
+                domain_name=created.domain.domain_name,
+                reporting_address=created.reporting_address,
+                settings=self.settings,
             )
             db.commit()
             return created
@@ -236,22 +246,24 @@ def test_concurrent_workers_cannot_duplicate_a_report(pipeline: Pipeline) -> Non
     assert pipeline.count(DmarcReport) == 1 and pipeline.count(DmarcRecord) == 1
 
 
-def test_same_report_for_two_tenants_stays_separate(pipeline: Pipeline) -> None:
-    a = pipeline.onboard("tenant-a")
-    b = pipeline.onboard("tenant-b")  # same domain name, different organization
-    for job in [
-        *pipeline.deliver(a, "r.xml", "text/xml", fixture("google")),
-        *pipeline.deliver(b, "r.xml", "text/xml", fixture("google")),
-    ]:
-        assert pipeline.process(job).reports_created == 1
+def test_two_tenants_claiming_one_domain_get_nothing(pipeline: Pipeline) -> None:
+    """Ambiguous ownership is refused rather than guessed.
 
+    A domain is unique per organization, so two can both verify the same name (for
+    example while one is migrating to the other). The shared address carries no
+    tenant, so there is nothing left to break the tie: the report is dropped instead
+    of being attributed to whichever row the database happened to return first.
+    """
+    a = pipeline.onboard("tenant-a")
+    pipeline.onboard("tenant-b")  # same domain name, different organization
+
+    assert pipeline.deliver(a, "r.xml", "text/xml", fixture("google")) == []
     with pipeline.sessions() as db:
-        owners = db.execute(select(DmarcReport.organization_id, DmarcReport.domain_id)).all()
-        record_orgs = set(db.scalars(select(DmarcRecord.organization_id)))
-    assert sorted(owners) == sorted(
-        [(a.domain.organization_id, a.domain.id), (b.domain.organization_id, b.domain.id)]
-    )
-    assert record_orgs == {a.domain.organization_id, b.domain.organization_id}
+        ingestion = db.scalars(select(EmailIngestion)).one()
+    assert ingestion.status == IngestionStatus.UNMATCHED
+    assert ingestion.error_code == "unverified_domain"
+    assert ingestion.organization_id is None
+    assert pipeline.count(DmarcReport) == 0
 
 
 def test_invalid_report_fails_with_diagnostics(pipeline: Pipeline) -> None:
@@ -274,13 +286,22 @@ def test_invalid_report_fails_with_diagnostics(pipeline: Pipeline) -> None:
 
 
 def test_report_for_a_foreign_domain_is_rejected(pipeline: Pipeline) -> None:
+    """A report naming a domain nobody has verified is dropped before it is stored.
+
+    With one shared reporting address the tenant comes from the report, so this is
+    the check that stops a forged report landing in someone else's data.
+    """
     acme = pipeline.onboard("acme")
     other = fixture("google").replace(
         b"<domain>acme.example</domain>", b"<domain>victim.example</domain>", 1
     )
-    (job_id,) = pipeline.deliver(acme, "r.xml", "text/xml", other)
-    assert pipeline.process(job_id).error_code == "domain_mismatch"
-    assert pipeline.count(DmarcReport) == 0
+    assert pipeline.deliver(acme, "r.xml", "text/xml", other) == []
+    with pipeline.sessions() as db:
+        ingestion = db.scalars(select(EmailIngestion)).one()
+    assert ingestion.status == IngestionStatus.UNMATCHED
+    assert ingestion.error_code == "unverified_domain"
+    assert ingestion.organization_id is None  # never attributed to acme
+    assert pipeline.count(Attachment) == 0 and pipeline.count(DmarcReport) == 0
 
 
 def test_tampered_or_missing_storage_is_detected(pipeline: Pipeline, tmp_path: Path) -> None:

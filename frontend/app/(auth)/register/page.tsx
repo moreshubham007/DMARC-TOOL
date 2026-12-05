@@ -25,7 +25,6 @@ export default function RegisterPage() {
           email: form.get("email"),
           password: form.get("password"),
           full_name: form.get("full_name") || null,
-          organization_name: form.get("organization_name"),
         },
       });
       setDone(result.detail);
@@ -56,7 +55,9 @@ export default function RegisterPage() {
     <form onSubmit={submit} className="space-y-4" noValidate>
       <div>
         <h1 className="text-xl font-semibold">Create your account</h1>
-        <p className="text-sm text-muted-foreground">You will be the owner of a new organization.</p>
+        <p className="text-sm text-muted-foreground">
+          Verify your email address, then name your organization.
+        </p>
       </div>
       <FormMessage error={error} />
       <Field label="Full name" name="full_name" autoComplete="name" />
@@ -70,7 +71,6 @@ export default function RegisterPage() {
         hint="At least 12 characters."
         required
       />
-      <Field label="Organization name" name="organization_name" autoComplete="organization" required />
       <Button type="submit" className="w-full" disabled={busy}>
         {busy ? "Creating account…" : "Create account"}
       </Button>

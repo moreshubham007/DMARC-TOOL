@@ -3,6 +3,7 @@
 import {
   Building2,
   ChevronsUpDown,
+  CreditCard,
   FileText,
   Globe,
   Inbox,
@@ -21,6 +22,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
+import { Field, FormMessage } from "@/components/form";
 import { ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,6 +49,7 @@ const SETTINGS_NAV = [
   { href: "/settings/profile", label: "Profile", icon: User },
   { href: "/settings/organization", label: "Organization", icon: Building2 },
   { href: "/settings/members", label: "Members", icon: Users },
+  { href: "/settings/billing", label: "Billing", icon: CreditCard },
 ];
 
 // Hidden here for owners only (cosmetic); the backend is what actually enforces it,
@@ -202,35 +205,77 @@ function VerifyEmailNotice() {
   );
 }
 
+function CreateOrganizationForm() {
+  const { refresh } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = new FormData(event.currentTarget).get("name");
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/organizations", { method: "POST", body: { name } });
+      await refresh(); // it is now current; the dashboard renders in its place
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not create the organization.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3" noValidate>
+      <FormMessage error={error} />
+      <Field
+        label="Organization name"
+        name="name"
+        autoComplete="organization"
+        minLength={2}
+        hint="Usually your company name. You can rename it later."
+        required
+      />
+      <Button type="submit" className="w-full" disabled={busy}>
+        {busy ? "Creating…" : "Create organization"}
+      </Button>
+    </form>
+  );
+}
+
 function NoOrganization() {
   const { me } = useAuth();
+  if (me && me.organizations.length > 0) {
+    return (
+      <div className="mx-auto mt-24 max-w-md space-y-3 rounded-xl border bg-card p-8">
+        <h1 className="text-xl font-semibold">Choose an organization</h1>
+        <p className="text-sm text-muted-foreground">Select which organization to work in.</p>
+        <OrgSwitcher />
+      </div>
+    );
+  }
   return (
-    <div className="mx-auto mt-24 max-w-md space-y-3 rounded-xl border bg-card p-8">
-      <h1 className="text-xl font-semibold">Choose an organization</h1>
-      {me && me.organizations.length > 0 ? (
-        <>
-          <p className="text-sm text-muted-foreground">Select which organization to work in.</p>
-          <OrgSwitcher />
-        </>
-      ) : (
-        <>
-          <p className="text-sm text-muted-foreground">
-            You are not a member of any organization. Ask an owner or admin to invite you.
-          </p>
-          {me?.user.is_platform_admin && (
-            <Button asChild variant="outline">
-              <Link href="/platform/organizations">
-                <ShieldAlert /> Go to platform admin
-              </Link>
-            </Button>
-          )}
-        </>
+    <div className="mx-auto mt-24 max-w-md space-y-4 rounded-xl border bg-card p-8">
+      <div>
+        <h1 className="text-xl font-semibold">Name your organization</h1>
+        <p className="text-sm text-muted-foreground">
+          Your domains, reports and team members live inside it. If a colleague invites you to
+          theirs instead, accept that invitation and you can skip this.
+        </p>
+      </div>
+      <CreateOrganizationForm />
+      {me?.user.is_platform_admin && (
+        <Button asChild variant="outline" className="w-full">
+          <Link href="/platform/organizations">
+            <ShieldAlert /> Go to platform admin
+          </Link>
+        </Button>
       )}
     </div>
   );
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+/** Renders a page only for a signed-in, verified user with a current organization. */
+export function RequireOrg({ children }: { children: React.ReactNode }) {
   const { status, me, currentOrg, refresh } = useAuth();
   const pathname = usePathname();
   const search = useSearchParams().toString();
@@ -258,6 +303,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
   if (!me.user.email_verified) return <VerifyEmailNotice />;
   if (!currentOrg) return <NoOrganization />;
+  return children;
+}
+
+// Always renders {children} so Next.js can validate every page for instant navigation;
+// each page's RequireOrg decides what is shown before sign-in.
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const { me, currentOrg } = useAuth();
+  const pathname = usePathname();
+  if (!me?.user.email_verified || !currentOrg) return children;
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 

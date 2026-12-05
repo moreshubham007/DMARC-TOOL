@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 
+import { RequireOrg } from "@/components/app-shell";
 import { Pagination } from "@/components/common";
 import { FilterBar, useFilters } from "@/components/filter-bar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
@@ -20,7 +21,7 @@ import type { Page, ReportListItem } from "@/lib/types";
 
 const PAGE_SIZE = 25;
 
-export default function ReportsPage() {
+function ReportsPage() {
   const { filters, page, setPage } = useFilters();
   const reports = useApi<Page<ReportListItem>>("/reports", {
     ...periodQuery(filters),
@@ -85,5 +86,13 @@ export default function ReportsPage() {
         </div>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <ReportsPage />
+    </RequireOrg>
   );
 }
