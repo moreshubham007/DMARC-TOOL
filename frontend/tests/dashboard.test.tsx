@@ -39,6 +39,17 @@ describe("dashboard", () => {
     expect(screen.getByRole("link", { name: "192.0.2.1" })).toHaveAttribute("href", "/sources/192.0.2.1");
   });
 
+  it("summarises health and lists what needs attention", async () => {
+    serve(overview());
+    renderWithAuth(<DashboardPage />);
+    expect(await screen.findByText("At risk")).toBeInTheDocument(); // 66.7% pass
+    expect(screen.getByRole("link", { name: /9 messages failed DMARC/ })).toHaveAttribute("href", "/sources");
+    expect(screen.getByText("1 verified domain with no reports received so far.")).toBeInTheDocument();
+    expect(screen.getByText(/1 domain not enforcing DMARC/)).toBeInTheDocument();
+    expect(screen.getByText("1 of 2 domains enforce DMARC (from the last DNS check).")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /^acme\.example Verified/ })).getByText("p=reject")).toBeInTheDocument();
+  });
+
   it("explains an empty period instead of drawing an empty chart", async () => {
     serve(overview({ summary: emptySummary, reports: 0, recent_reports: [], top_sources: [] }));
     renderWithAuth(<DashboardPage />);

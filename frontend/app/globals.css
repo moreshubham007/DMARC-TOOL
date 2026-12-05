@@ -85,6 +85,10 @@
   --series-fail: #eb6834;
   --viz-grid: #e1e0d9;
   --viz-axis: #898781;
+  /* Status palette (icons only, always paired with a text label) */
+  --status-good: #0ca30c;
+  --status-warning: #c98500;
+  --status-critical: #d03b3b;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.205 0 0);

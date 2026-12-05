@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -89,14 +89,19 @@ export function StatTile({
   label,
   value,
   detail,
+  icon: Icon,
 }: {
   label: string;
   value: string;
   detail?: React.ReactNode;
+  icon?: LucideIcon;
 }) {
   return (
     <div className="rounded-xl border bg-card p-4">
-      <p className="text-sm text-muted-foreground">{label}</p>
+      <p className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+        {label}
+        {Icon && <Icon className="size-4" aria-hidden />}
+      </p>
       <p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p>
       {detail && <p className="mt-1 text-xs text-muted-foreground">{detail}</p>}
     </div>
