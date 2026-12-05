@@ -8,14 +8,23 @@ Parse jobs go to the separate `parsing` queue, consumed by the Phase 5 parser wo
 """
 
 from datetime import timedelta
+from typing import Any
 
 from celery import Celery
+from celery.signals import setup_logging
 
 from app.core.config import get_settings
+from app.core.logging import configure_logging
 
 DEFAULT_QUEUE = "default"
 PARSE_QUEUE = "parsing"
 PARSE_TASK_NAME = "app.workers.tasks.parse_attachment"
+
+
+@setup_logging.connect  # type: ignore[untyped-decorator]
+def _configure_logging(**_: Any) -> None:
+    """Use the app's logging (JSON in production) instead of Celery's own set-up."""
+    configure_logging(get_settings())
 
 
 def create_celery() -> Celery:

@@ -40,6 +40,9 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 - Use the same password in `POSTGRES_PASSWORD` and inside `DATABASE_URL`.
+- Compose expands `$` in every value, so a password such as `ab$cd` would arrive as `ab`.
+  Put any value containing `$` in single quotes: `SMTP_PASSWORD='ab$cd'`. (Generated
+  secrets never contain `$`.)
 - `.env.production` is gitignored. It is the only place production secrets live; keep a
   copy in your password manager. Never commit it, paste it into tickets, or bake it into
   an image (both `.dockerignore` files exclude `.env*`).
@@ -94,3 +97,36 @@ $COMPOSE exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB"
 ```
 
 Certificates renew on their own; Nginx reloads every 6 hours to pick them up.
+
+## 7. Monitoring
+
+Prometheus scrapes the API's `/api/v1/metrics` every 30 seconds (internal network only;
+Nginx answers 404 to that path from outside) and keeps 30 days. Grafana shows the
+**DMARC Analyzer** dashboard and emails alerts to `ALERT_EMAIL` through your SMTP server.
+
+Grafana listens on the server's loopback only. Open it through an SSH tunnel:
+
+```bash
+ssh -L 3001:127.0.0.1:3001 you@your-server
+# then browse to http://localhost:3001 and sign in as admin / GRAFANA_ADMIN_PASSWORD
+```
+
+Alerts (Grafana → Alerting; defined in `deploy/grafana/provisioning/alerting/rules.yml`):
+
+| Alert | Fires when |
+| ----- | ---------- |
+| API is down | Prometheus can't scrape the API for 2 minutes |
+| Database or Redis unreachable | the API can't reach one of them for 2 minutes |
+| Report mailbox not polled | no successful poll for 15 minutes |
+| Processing jobs are stuck | a job has been queued for 15 minutes |
+| Processing jobs failed | any job failed in the last hour |
+| API returning server errors | 5xx answers for 10 minutes |
+
+Logs: every service writes JSON lines to its container log (`$COMPOSE logs -f api`). The
+API and Nginx lines carry the same `request_id`, which is also returned to the browser as
+`X-Request-ID`, so one failing request can be followed end to end. Secret-looking fields
+are written as `[redacted]`, and query strings are never logged.
+
+Health checks: `api` (database and Redis reachable), `frontend`, both Celery workers
+(`inspect ping`), and `collector` (its loop has run in the last 20 minutes). `$COMPOSE ps`
+shows each one's state.

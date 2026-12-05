@@ -95,6 +95,56 @@ services:
   collector:
     <<: *backend
     command: ["python", "-m", "app.ingestion.collector"]
+    environment:
+      APP_ENV: production
+      COLLECTOR_HEARTBEAT_FILE: /tmp/collector-heartbeat
+    # The loop touches the file every poll, even while backing off (at most 15 minutes).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/collector-heartbeat') > 1200)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # --- Monitoring: Prometheus scrapes the API; Grafana shows dashboards and emails alerts.
+  # Grafana listens on the server's loopback only: open it through an SSH tunnel
+  # (DEPLOYMENT.md, Monitoring). Neither is reachable from the internet.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env.production}
+      GF_SERVER_ROOT_URL: http://localhost:3001
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: ${SMTP_HOST}:${SMTP_PORT:-587}
+      GF_SMTP_USER: ${SMTP_USERNAME:-}
+      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS}
+      ALERT_EMAIL: ${ALERT_EMAIL:?set ALERT_EMAIL in .env.production}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
 
   postgres:
     image: postgres:16-alpine
@@ -129,3 +179,5 @@ volumes:
   app_data:
   letsencrypt:
   certbot_www:
+  prometheus_data:
+  grafana_data:

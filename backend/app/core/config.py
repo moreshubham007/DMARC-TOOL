@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, RedisDsn, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,9 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    # auto = JSON lines in production, readable text elsewhere.
+    log_format: Literal["auto", "json", "text"] = "auto"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     app_secret_key: SecretStr
     database_url: SecretStr
     redis_url: RedisDsn
@@ -56,6 +60,8 @@ class Settings(BaseSettings):
     max_zip_members: int = Field(default=5, ge=1)
     max_ingestion_attempts: int = Field(default=5, ge=1)
     storage_dir: Path = _REPO_ROOT / "data" / "storage"
+    # Touched by the collector on every loop; its container health check reads the age.
+    collector_heartbeat_file: Path | None = None
     raw_report_retention_days: int = Field(default=90, ge=0)
 
     cors_origins: list[str] = ["http://localhost:3000"]

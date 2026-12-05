@@ -1795,3 +1795,59 @@ How to deploy, update and roll back: [DEPLOYMENT.md](DEPLOYMENT.md).
 - [ ] Next parts: health checks and structured logs with Prometheus/Grafana, backups and
   restore test, retention and failed-job retry, tenant isolation tests, rate limits,
   security review, load testing.
+
+## Phase 8, part 2: structured logs, health checks, Prometheus and Grafana (2026-12-06)
+
+How to use it on the server: [DEPLOYMENT.md](DEPLOYMENT.md), section 7 "Monitoring".
+
+### What was built
+
+- `app/core/logging.py`: one JSON object per line in production (`LOG_FORMAT=auto|json|text`,
+  `LOG_LEVEL`). Fields whose names look secret (password, token, secret, cookie, api key,
+  DSN, credential, authorization) are written as `[redacted]`, also inside nested dicts.
+  Uvicorn's loggers go through the same handler; its access log is off because the API
+  writes its own request line. Celery hooks in through the `setup_logging` signal; the
+  collector calls it in `main()`.
+- `app/api/observability.py`: request middleware. It keeps Nginx's `X-Request-ID` (when it
+  looks like an ID) or makes one, returns it to the browser, records Prometheus counters and
+  latency by route *template* (so IDs in paths don't create a series per object), and writes
+  one `app.request` line with the path only, never the query string. Health and metrics
+  paths are not logged.
+- `app/services/metrics_service.py` + `GET /api/v1/metrics` (blocked by Nginx): HTTP
+  metrics, plus pipeline state read from PostgreSQL and Redis at scrape time: mailbox last
+  poll / last successful poll, ingestions, attachments and jobs by status, age of the oldest
+  queued job, report count, DNS check failures (24 h), Celery queue lengths, and
+  `dmarc_dependency_up`. Reading shared state at scrape time means every API process
+  reports the same numbers and nothing resets on restart. Errors are logged by type only.
+- Collector health check: the loop touches a heartbeat file every poll (also while backing
+  off); Docker marks it unhealthy if the file is older than 20 minutes.
+- Nginx writes JSON access lines (`$uri`, no query string) with `$request_id`, and passes
+  that ID to the API, so the same ID appears in both logs and the response header.
+- `prometheus` (30 days) and `grafana` (loopback port 3001 only; SSH tunnel). Grafana is
+  provisioned from `deploy/grafana/`: Prometheus data source, the "DMARC Analyzer"
+  dashboard (12 panels), an email contact point to `ALERT_EMAIL` via the app's SMTP
+  settings, and 6 alert rules (API down, database/Redis unreachable, mailbox not polled,
+  jobs stuck, jobs failed, 5xx rate).
+- `.gitattributes`: LF endings for shell scripts, templates, YAML and Dockerfiles, so a
+  Windows checkout still runs in Linux containers.
+
+### Verification
+
+- `tests/test_observability.py` (5 tests): redaction, request-ID header (kept / generated /
+  rejected), one request line without the query, metrics with seeded data, database down.
+- Full stack locally (project `dmarc-prodtest`): logs from API, workers, collector and Nginx
+  are JSON. One request carried the same `request_id` in the Nginx line, the API line and
+  the response header. A `?token=` value appeared in no log. Prometheus target `api` up,
+  `dmarc_dependency_up` 1 for both. Grafana loaded the dashboard, the 6 rules and the
+  contact point. Stopping the API moved "API is down" to pending, then
+  firing about 2.5 minutes later.
+- Grafana routed the alert to the "Operations email" contact point (sending failed only
+  because the test stack had a fake SMTP host). Not tried: a real alert email.
+
+### Known issues and follow-ups
+
+- [ ] Grafana provisioning interpolates `$VAR`, so alert templates write `$$labels`.
+- [ ] Docker Desktop on Windows sometimes resets connections to published ports; checks
+  were run from inside the containers. Not an issue on Linux.
+- [ ] The nginx image's own `default.conf` also names `localhost` and logs a harmless
+  "conflicting server name" warning when testing with `APP_DOMAIN=localhost`.

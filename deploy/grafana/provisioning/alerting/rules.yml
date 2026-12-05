@@ -1,0 +1,158 @@
+# Grafana-managed alert rules. Notifications go to the contact point in contact-points.yml.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: DMARC Analyzer
+    folder: DMARC Analyzer
+    interval: 1m
+    rules:
+      - uid: dmarc-api-down
+        title: API is down
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'up{job="api"}'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+        for: 2m
+        noDataState: Alerting
+        execErrState: Alerting
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus could not scrape the API for 2 minutes."
+      - uid: dmarc-dependency-down
+        title: Database or Redis unreachable
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'dmarc_dependency_up'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+        for: 2m
+        noDataState: OK
+        execErrState: Alerting
+        labels: { severity: critical }
+        annotations:
+          summary: "The API cannot reach {{ $$labels.dependency }}."
+      - uid: dmarc-mailbox-stale
+        title: Report mailbox not polled
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'time() - max by (mailbox) (dmarc_mailbox_last_successful_poll_timestamp_seconds)'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [900] }
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels: { severity: critical }
+        annotations:
+          summary: "No successful poll of mailbox {{ $$labels.mailbox }} for over 15 minutes. Check the collector logs and IMAP settings."
+      - uid: dmarc-job-backlog
+        title: Processing jobs are stuck
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'dmarc_processing_job_oldest_queued_age_seconds'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [900] }
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels: { severity: warning }
+        annotations:
+          summary: "A processing job has been queued for over 15 minutes. Are the workers running?"
+      - uid: dmarc-job-failures
+        title: Processing jobs failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'sum(delta(dmarc_processing_jobs{status="failed"}[1h]))'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        for: 0s
+        noDataState: OK
+        execErrState: Alerting
+        labels: { severity: warning }
+        annotations:
+          summary: "Processing jobs failed in the last hour. See the Ingestion page and the worker logs."
+      - uid: dmarc-server-errors
+        title: API returning server errors
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'sum(rate(dmarc_http_requests_total{status=~"5.."}[5m]))'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.05] }
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels: { severity: warning }
+        annotations:
+          summary: "The API has been answering with 5xx errors for 10 minutes."

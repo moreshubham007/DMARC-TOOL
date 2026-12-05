@@ -39,6 +39,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging
 from app.database.models import (
     Attachment,
     EmailIngestion,
@@ -179,7 +180,17 @@ class Collector:
                 logger.error("Mailbox poll failed: %s", type(exc).__name__)
                 self._safe_record_failure()
                 delay = min(max(delay, interval) * 2, MAX_BACKOFF_SECONDS)
+            self._heartbeat()
             stop.wait(delay)
+
+    def _heartbeat(self) -> None:
+        """Show the loop is alive (even while backing off); read by the health check."""
+        path = self._settings.collector_heartbeat_file
+        if path is not None:
+            try:
+                path.touch()
+            except OSError:
+                logger.warning("Could not write the collector heartbeat file")
 
     # ------------------------------------------------------------------ per message
 
@@ -474,8 +485,8 @@ class Collector:
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = get_settings()
+    configure_logging(settings)
     try:
         password = resolve_credential("setting:IMAP_PASSWORD", settings)
     except CredentialError:

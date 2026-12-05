@@ -1040,8 +1040,8 @@ Tasks:
 -   [x] Nginx reverse proxy and TLS.
 -   [x] Production secrets configuration.
 -   [ ] Database backup and restore test.
--   [ ] Structured logs and health checks.
--   [ ] Error monitoring and alerting.
+-   [x] Structured logs and health checks.
+-   [x] Error monitoring and alerting.
 -   [ ] Rate limiting.
 -   [ ] Security review.
 -   [ ] Tenant isolation test suite.
