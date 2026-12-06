@@ -166,7 +166,12 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 **Support chat (optional):** set `SUPPORT_EMAIL_ADDRESS` (where the team gets messages)
 and the `SUPPORT_IMAP_*` login for the mailbox replies go to (`SUPPORT_REPLY_ADDRESS`,
-default the same). Replies are read by Celery beat (see *Background services*).
+default the same). Email replies reach the chat only while the Celery worker **and** beat
+are running (see *Background services*): beat checks the mailbox every minute and the
+worker reads it. Only **unread** emails are picked up, so don't open a reply in that
+mailbox before it has reached the chat (mark it unread again if you did). Reply from an
+address other than `SMTP_FROM_ADDRESS`; mail from that address is treated as the app's
+own notification and ignored.
 
 **Online payments (optional):** set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and
 `RAZORPAY_WEBHOOK_SECRET`. Leave them empty to turn payments off: free plans and plans an
@@ -229,9 +234,11 @@ so session cookies stay first-party and no CORS setup is needed. The target is
 `frontend/.env.local` or the environment, not from the root `.env`. In production, Nginx
 sends `/api/*` straight to FastAPI instead.
 
-### 5. Background services (optional for UI work)
+### 5. Background services
 
-Run each in its own terminal from `backend/` with the venv active:
+Optional for most UI work, but **required** for support chat replies, scheduled DNS
+rechecks, overdue-support reminders, re-sending stuck report jobs and deleting expired raw
+files. Run each in its own terminal from `backend/` with the venv active:
 
 ```bash
 # Celery worker: DNS checks and re-sending undispatched jobs
@@ -240,12 +247,17 @@ celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo i
 # Celery worker: report parsing (separate queue so parsing can be scaled on its own)
 celery -A app.workers.celery_app worker -Q parsing -l info -P solo
 
-# Celery beat: scheduled DNS rechecks and job re-dispatch
+# Celery beat: the schedule (DNS rechecks, job re-dispatch, support replies and
+# reminders, raw file retention)
 celery -A app.workers.celery_app beat -l info
 
 # Mailbox collector: needs IMAP_HOST, IMAP_USERNAME and IMAP_PASSWORD in .env
 python -m app.ingestion.collector
 ```
+
+Run only one API dev server: on Windows a second `uvicorn --port 8000` can bind the same
+port, and requests then reach either one at random (a stale one answers `404` for newer
+routes). `netstat -ano | findstr :8000` shows who is listening.
 
 Parse jobs go to the `parsing` queue. On Linux, drop `-P solo` so the parser time limit
 (120 s) is enforced. `-P solo` is only needed on Windows, where time limits don't apply.
