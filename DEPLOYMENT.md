@@ -96,6 +96,46 @@ $COMPOSE logs migrate | tail -5
 | `password authentication failed` | The database kept the password from its first start. Run the `ALTER USER` command from section 2. |
 | `could not translate host name` / `connection refused` | `DATABASE_URL` must use the host `postgres`, not `localhost`. |
 
+### The first certificate
+
+Nginx **will not start without a certificate** for `APP_DOMAIN`. Its log then repeats
+`cannot load certificate "/etc/letsencrypt/live/<domain>/fullchain.pem"` and
+`docker ps` shows it `Restarting`. The fix is `sh deploy/init-letsencrypt.sh`, which starts
+Nginx on a temporary self-signed certificate, then asks Let's Encrypt for the real one.
+
+Before running it, check from the server:
+
+```bash
+dig +short app.example.com        # your domain: must give the server's public IP
+curl -sI http://app.example.com/.well-known/acme-challenge/test | head -1
+```
+
+Once Nginx is running, the `curl` must answer `404 Not Found` (that is Nginx; the file does not
+exist). Let's Encrypt only uses port 80 for this check; 443 stays down until Nginx is up.
+
+Get a test certificate first. Failed real requests are rate limited (5 per hour); test ones
+are not:
+
+```bash
+sh deploy/init-letsencrypt.sh --staging     # must end with "Done: https://<domain>"
+# then replace the test certificate with a real one:
+$COMPOSE run --rm --entrypoint sh certbot -c \
+  'rm -rf /etc/letsencrypt/live/app.example.com* /etc/letsencrypt/archive/app.example.com* /etc/letsencrypt/renewal/app.example.com*'
+sh deploy/init-letsencrypt.sh
+```
+
+If the request fails, the script puts the temporary certificate back so Nginx keeps running.
+Fix the cause and run it again.
+
+| Error | Cause and fix |
+|---|---|
+| `Invalid response from http://<domain>/.well-known/acme-challenge/...: 503` (or a timeout) | Nothing on the server answered port 80, so the provider's network answered instead. Some providers give the server only a private IP and forward the public one to it, so `ip addr` won't show the public IP. Check that Nginx is `running`, and that port 80 is open in the provider's cloud firewall as well as `ufw`. |
+| `live directory exists for <domain>` | A certificate folder is already there, often a temporary one. Remove it with the `rm -rf` command above, then run the script again. |
+| Script output shows `...uesting the Let's Encrypt certificate` (start of the line overwritten) | `.env.production` has Windows (CRLF) line endings, usually from editing it on Windows. Run `sed -i 's/\r$//' .env.production`. (The script now strips them itself.) |
+| `too many failed authorizations` | You hit the rate limit. Wait an hour, and use `--staging` until the test run works. |
+
+After that, the `certbot` service renews the certificate, and Nginx reloads it every 6 hours.
+
 Then create the platform admin account: register in the browser, verify the email, and
 run:
 
