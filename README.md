@@ -5,8 +5,8 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-7 done; Phase 8 (production hardening) is next. Features added
-outside the phase sequence are listed below.
+**Current phase:** Phases 0-8 done; the next step is the first deployment to a real server.
+Features added outside the phase sequence are listed below.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.md](DEPLOYMENT.md).
 
@@ -40,8 +40,11 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   chat. Replies are promised within 4 hours.
 - **Danger zone** (owner only): audit log and ownership transfer.
 - **Layout:** a glossy black header bar across the top (also on the platform admin
-  pages). Its button hides or shows the side navigation, and the browser remembers the
-  choice.
+  pages). The side navigation groups its links (Monitor, Manage, Settings), has an
+  organization switcher at the top, and collapses to an icon rail with the header button
+  or **Ctrl+B**; the browser remembers the choice.
+- **Light, dark or system theme:** switch with the theme button in the header; "system"
+  follows the operating system and the choice is remembered.
 
 **For the platform admin** (`/platform/...`, across all tenants):
 
@@ -55,13 +58,40 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
 - **Support:** every request and case with its status and reply-due time; overdue ones
   are flagged and the team gets one reminder email. Read conversations and close them.
 
+**Production and operations** (Phase 8; how-to in [DEPLOYMENT.md](DEPLOYMENT.md)):
+
+- **Deployment:** one Linux server with Docker Compose. Nginx serves HTTPS with a Let's
+  Encrypt certificate that renews itself; database migrations run before the API starts;
+  every service restarts on its own after a crash or reboot. The app refuses to start with
+  placeholder or weak production secrets.
+- **Monitoring:** JSON logs from every service, with secrets redacted and a request ID that
+  links the Nginx and API lines. Prometheus and Grafana show a dashboard of API traffic,
+  mailbox polling, the processing queue and DNS checks, and email alerts when the API,
+  database or Redis is down, the mailbox stops being polled, or jobs get stuck or fail.
+- **Backups:** a daily database dump plus the raw report files, each test-restored into a
+  scratch database before it counts, kept 14 days, and a one-command restore.
+- **Data retention:** raw report files are deleted after `RAW_REPORT_RETENTION_DAYS`
+  (default 90); parsed reports and analytics stay.
+- **Job recovery:** jobs whose worker died are re-queued automatically; failed jobs can be
+  listed and retried safely from the server (see *Operator commands*).
+- **Security:** per-IP rate limits in Nginx on top of the app's own limits, a
+  Content-Security-Policy and other security headers, and a tenant isolation test suite
+  that checks every API route against another organization's data.
+- **Performance:** load-tested with 65,000 report records. Several fixes, including
+  storing per-record pass flags and running several API processes (`API_WORKERS`),
+  made the dashboard about 3x faster under load. A database restart gives a short
+  "try again" (`503`) instead of errors.
+
 ## Layout
 
 ```text
 backend/    FastAPI API, IMAP collector and Celery workers - Python 3.11+
 frontend/   Next.js 16 dashboard - React, TypeScript, Tailwind, shadcn/ui, Recharts
-docker-compose.yml   Local PostgreSQL 16 and Redis 7
-.env.example         Configuration template (copy to .env)
+deploy/     Production config: Nginx, Let's Encrypt, Prometheus, Grafana, backup scripts
+docker-compose.yml        Local PostgreSQL 16 and Redis 7 (development)
+docker-compose.prod.yml   The production stack (see DEPLOYMENT.md)
+.env.example              Development configuration template (copy to .env)
+.env.production.example   Production configuration template
 ```
 
 ## Roles and access
@@ -95,6 +125,18 @@ server, never over HTTP:
 ```bash
 python -m app.cli grant-platform-admin you@example.com
 ```
+
+## Operator commands
+
+Run from `backend/` with the venv active (in production:
+`docker compose ... exec api python -m app.cli ...`):
+
+| Command | What it does |
+| ------- | ------------ |
+| `grant-platform-admin EMAIL` / `revoke-platform-admin EMAIL` | Give or take platform admin access |
+| `list-platform-admins` | List platform admins |
+| `failed-jobs [--error-code CODE]` | Failed report-processing jobs, grouped by error, with the latest ones |
+| `retry-jobs (--error-code CODE \| JOB_ID ...)` | Re-queue failed jobs; safe to repeat |
 
 ## Prerequisites
 
@@ -184,7 +226,8 @@ and DNS instructions.
 The browser only ever talks to the Next.js server. Next.js forwards `/api/*` to FastAPI,
 so session cookies stay first-party and no CORS setup is needed. The target is
 `API_INTERNAL_URL` (default `http://127.0.0.1:8000`). Next.js reads it from
-`frontend/.env.local` or the environment, not from the root `.env`.
+`frontend/.env.local` or the environment, not from the root `.env`. In production, Nginx
+sends `/api/*` straight to FastAPI instead.
 
 ### 5. Background services (optional for UI work)
 
@@ -238,6 +281,9 @@ ruff check .           # lint
 ruff format --check .  # formatting
 mypy app               # type check
 ```
+
+The suite includes a tenant isolation check (`tests/test_tenant_isolation.py`) that calls
+every API route as another organization; a new route that it can't cover makes it fail.
 
 Database tests create a temporary `dmarc_test` database on the same server and drop it
 afterwards. Your development database is never touched. If PostgreSQL isn't running,
