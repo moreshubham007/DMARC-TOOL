@@ -150,20 +150,38 @@ Use this NodeBalancer setup. TLS stays on this server, so Let's Encrypt keeps wo
 | 80 | HTTP | – | server port 80 (sends `X-Forwarded-For`) |
 | 443 | **TCP** | **v1** | server port 443 |
 
-Then set in `.env.production` (the range that holds the NodeBalancer's private address):
+Switch it on in this order. Steps 3 and 4 must follow each other quickly. Until both are
+done, HTTPS fails, because Nginx and the NodeBalancer disagree about the Proxy Protocol.
 
-```bash
-TRUSTED_PROXY=10.0.0.0/24
-NGINX_PROXY_PROTOCOL=proxy_protocol
-```
+1. Make sure the server has the current code (`git pull`). Older versions of
+   `deploy/nginx/app.conf.template` and `docker-compose.prod.yml` ignore the settings below.
+2. Add to `.env.production` the private range that holds the NodeBalancer's address. It is
+   shown on the Linode VPC page.
 
-and run `$COMPOSE up -d nginx`. Change both sides in quick succession. Until both are
-changed, HTTPS returns errors: Nginx and the NodeBalancer disagree about the Proxy Protocol.
-Check that the `client_ip` values are now real public addresses:
+   ```bash
+   TRUSTED_PROXY=10.0.0.0/24
+   NGINX_PROXY_PROTOCOL=proxy_protocol
+   ```
 
-```bash
-$COMPOSE logs --tail 5 nginx
-```
+3. Run `$COMPOSE up -d nginx`. It must say **Recreated**. If it says "Running", Nginx did not
+   pick up the change (see step 1).
+4. NodeBalancer, port 443: set **Proxy Protocol** to **v1**. Keep the protocol as TCP. Its
+   health check must be a TCP connection, not HTTP.
+5. Check that `client_ip` now shows real public addresses:
+
+   ```bash
+   $COMPOSE logs --tail 5 nginx
+   ```
+
+| Symptom | Cause and fix |
+|---|---|
+| `client_ip` is still `10.0.0.4` and `up -d nginx` said "Running" | The server has old files. `git pull`, then run `$COMPOSE up -d nginx` again. |
+| HTTPS fails with an SSL error, and Nginx logs no `broken header` | Proxy Protocol is on at the NodeBalancer but not in Nginx (steps 1–3 not done). Set it back to **None** until Nginx is ready. |
+| HTTPS fails, and Nginx logs `broken header` | Nginx expects Proxy Protocol but the NodeBalancer doesn't send it. Do step 4, or remove `NGINX_PROXY_PROTOCOL` and re-run step 3. |
+| Port 80 lines still show `10.0.0.4` | `TRUSTED_PROXY` doesn't cover the NodeBalancer's address. Use the subnet from the VPC page. |
+
+To switch it off: set Proxy Protocol back to **None** at the NodeBalancer, empty both
+settings in `.env.production`, and run `$COMPOSE up -d nginx`.
 
 Never set `TRUSTED_PROXY` wider than your private network: a trusted address can claim
 to be any client.
