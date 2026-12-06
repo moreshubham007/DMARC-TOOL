@@ -35,13 +35,34 @@ cp .env.production.example .env.production
 chmod 600 .env.production
 ```
 
-Fill in every value. Generate each secret separately:
+Fill in every value **before the first `up`**. The secrets can be generated in place; this
+writes them into the file without printing them:
 
 ```bash
-python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+DB_PASS=$(openssl rand -hex 24)
+sed -i \
+  -e "s|^APP_SECRET_KEY=.*|APP_SECRET_KEY=$(openssl rand -hex 32)|" \
+  -e "s|^REPORTING_TOKEN_SECRET=.*|REPORTING_TOKEN_SECRET=$(openssl rand -hex 32)|" \
+  -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$DB_PASS|" \
+  -e "s|^DATABASE_URL=.*|DATABASE_URL=postgresql+psycopg://dmarc:$DB_PASS@postgres:5432/dmarc|" \
+  -e "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)|" \
+  .env.production
+```
+
+Then edit the rest by hand (`nano .env.production`): `APP_DOMAIN`, `FRONTEND_BASE_URL`
+(`https://` + your domain), `CORS_ORIGINS`, `REPORTING_DOMAIN`, `LETSENCRYPT_EMAIL`,
+`ALERT_EMAIL`, the `SMTP_*` settings, and the Razorpay and mailbox settings.
+Check that nothing is left unfilled; this should print nothing:
+
+```bash
+grep -nE "replace-me|^SMTP_HOST=$|example\.com" .env.production
 ```
 
 - Use the same password in `POSTGRES_PASSWORD` and inside `DATABASE_URL`.
+- **Postgres takes its password only once**, when the first `up` creates its volume.
+  Changing `POSTGRES_PASSWORD` afterwards does not change the database's password. To change
+  it later, set the new value in both places in the file, then run (with `DB_PASS` set to it):
+  `$COMPOSE exec postgres psql -U dmarc -d dmarc -c "ALTER USER dmarc PASSWORD '$DB_PASS';"`
 - Compose expands `$` in every value, so a password such as `ab$cd` would arrive as `ab`.
   Put any value containing `$` in single quotes: `SMTP_PASSWORD='ab$cd'`. (Generated
   secrets never contain `$`.)
@@ -61,6 +82,19 @@ sh deploy/init-letsencrypt.sh        # first certificate (try --staging first if
 $COMPOSE up -d
 $COMPOSE ps                          # everything "running" / "healthy"; migrate "exited (0)"
 ```
+
+If `up` stops with `service "migrate" didn't complete successfully: exit 1` (and api, nginx
+and backup "not started"), the reason is in its log:
+
+```bash
+$COMPOSE logs migrate | tail -5
+```
+
+| Log says | Fix |
+|---|---|
+| `Unsafe production settings: ...` | `.env.production` still has placeholders, short or identical secrets, `http://`, or no `SMTP_HOST`. Fix each named setting (section 2) and run `$COMPOSE up -d` again. |
+| `password authentication failed` | The database kept the password from its first start. Run the `ALTER USER` command from section 2. |
+| `could not translate host name` / `connection refused` | `DATABASE_URL` must use the host `postgres`, not `localhost`. |
 
 Then create the platform admin account: register in the browser, verify the email, and
 run:
