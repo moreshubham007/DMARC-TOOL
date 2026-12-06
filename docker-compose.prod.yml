@@ -26,6 +26,8 @@ services:
       - "443:443"
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env.production}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-127.0.0.1}
+      NGINX_PROXY_PROTOCOL: ${NGINX_PROXY_PROTOCOL:-}
     volumes:
       - ./deploy/nginx/app.conf.template:/etc/nginx/templates/app.conf.template:ro
       - letsencrypt:/etc/letsencrypt

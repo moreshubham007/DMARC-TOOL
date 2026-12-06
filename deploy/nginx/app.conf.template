@@ -14,11 +14,19 @@ limit_req_zone $binary_remote_addr zone=auth:10m rate=2r/s;
 limit_req_status 429;
 limit_req_log_level warn;
 
+# Behind a load balancer (e.g. a Linode NodeBalancer) every request comes from its address,
+# so the limits above and the API's per-IP limits would treat all clients as one. Requests
+# from TRUSTED_PROXY get their client address from the load balancer instead: the
+# X-Forwarded-For header on port 80 (HTTP mode), the Proxy Protocol on 443 (TCP mode, with
+# NGINX_PROXY_PROTOCOL=proxy_protocol). Default 127.0.0.1: no load balancer, nothing trusted.
+set_real_ip_from ${TRUSTED_PROXY};
+
 # Plain HTTP: only Let's Encrypt challenges and a redirect to HTTPS.
 server {
     listen 80;
     listen [::]:80;
     server_name ${APP_DOMAIN};
+    real_ip_header X-Forwarded-For;
 
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
@@ -29,10 +37,11 @@ server {
 }
 
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+    listen 443 ssl ${NGINX_PROXY_PROTOCOL};
+    listen [::]:443 ssl ${NGINX_PROXY_PROTOCOL};
     http2 on;
     server_name ${APP_DOMAIN};
+    real_ip_header proxy_protocol;
 
     ssl_certificate     /etc/letsencrypt/live/${APP_DOMAIN}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${APP_DOMAIN}/privkey.pem;

@@ -136,6 +136,38 @@ Fix the cause and run it again.
 
 After that, the `certbot` service renews the certificate, and Nginx reloads it every 6 hours.
 
+### Behind a load balancer (Linode NodeBalancer)
+
+If every line in `$COMPOSE logs nginx` shows the same private `client_ip` (e.g. `10.0.0.4`), a
+load balancer is in front. Fix it before launch. Otherwise every visitor shares one IP, and
+the rate limits apply to all of them together. Sign-up allows 10 per hour per IP, so that
+would be 10 sign-ups per hour in total.
+
+Use this NodeBalancer setup. TLS stays on this server, so Let's Encrypt keeps working:
+
+| Port | Protocol | Proxy Protocol | Backend |
+|---|---|---|---|
+| 80 | HTTP | – | server port 80 (sends `X-Forwarded-For`) |
+| 443 | **TCP** | **v1** | server port 443 |
+
+Then set in `.env.production` (the range that holds the NodeBalancer's private address):
+
+```bash
+TRUSTED_PROXY=10.0.0.0/24
+NGINX_PROXY_PROTOCOL=proxy_protocol
+```
+
+and run `$COMPOSE up -d nginx`. Change both sides in quick succession. Until both are
+changed, HTTPS returns errors: Nginx and the NodeBalancer disagree about the Proxy Protocol.
+Check that the `client_ip` values are now real public addresses:
+
+```bash
+$COMPOSE logs --tail 5 nginx
+```
+
+Never set `TRUSTED_PROXY` wider than your private network: a trusted address can claim
+to be any client.
+
 Then create the platform admin account: register in the browser, verify the email, and
 run:
 
