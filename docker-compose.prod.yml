@@ -65,6 +65,17 @@ services:
 
   api:
     <<: *backend
+    environment:
+      APP_ENV: production
+      # Uvicorn worker processes; about one per CPU core. One process is limited to one core
+      # by Python's GIL (Phase 8 load test).
+      WEB_CONCURRENCY: ${API_WORKERS:-2}
+      # Uvicorn restarts a worker that misses a 5 s ping; under load a busy (not hung) worker
+      # did, dropping its in-flight requests (Phase 8 load test).
+      UVICORN_TIMEOUT_WORKER_HEALTHCHECK: "30"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics
+    tmpfs:
+      - /tmp/metrics
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -184,8 +195,9 @@ services:
       timeout: 5s
       start_period: 15m
     depends_on:
-      postgres:
-        condition: service_healthy
+      # Its first backup runs at start: wait for the schema, or the restore check fails.
+      migrate:
+        condition: service_completed_successfully
 
   redis:
     image: redis:7-alpine

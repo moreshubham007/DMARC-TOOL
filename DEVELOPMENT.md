@@ -1936,3 +1936,91 @@ retention".
   would be a duplicate anyway; noted in the code.
 - [ ] No organization or domain deletion workflow; parsed data is kept indefinitely.
 - [ ] Failed jobs can only be retried from the server shell, not from the platform admin UI.
+
+## Phase 8, part 5: tenant isolation suite, rate limits, security review, load and failure tests (2026-12-06)
+
+### Tenant isolation suite (`tests/test_tenant_isolation.py`, 6 tests)
+
+Routes are read from the app's OpenAPI schema, so new routes are covered automatically:
+
+- every route with an object ID (14), called by another organization's owner with the
+  victim's IDs: 403/404 and no victim data in the response, and nothing changed afterwards.
+  `GET /sources/{ip}` is allowed (IPs belong to no one) but shows only the caller's data;
+  the victim sees 10 messages for the same IP and period. A route with a new kind of ID fails
+  `test_every_id_route_is_covered` until the suite knows how to make one;
+- every list/summary read: the attacker's responses never mention the victim, while the
+  victim's own responses (control) do;
+- switching into the victim's organization and transferring ownership to its member fail;
+- every `/platform/*` route answers 403 to a normal user; every non-public route answers
+  401/403 to an anonymous request (the public list is explicit).
+
+### Rate limiting
+
+The API already limited sensitive actions per account/IP in Redis (fails open if Redis is
+down). Added Nginx `limit_req` per client IP, independent of Redis: 20 API requests/s
+(burst 100) and 2/s on `/api/v1/auth/` (burst 20), answering 429. Checked against a dummy
+upstream: 130 sequential sign-in requests → 36 through, 94 × 429; 300 parallel API requests
+→ 178 through, 122 × 429. The frontend already shows "Too many attempts" for any 429.
+
+### Security review
+
+| Area | Finding |
+| ---- | ------- |
+| Client IP for rate limits | OK: Nginx overwrites `X-Forwarded-For` with `$remote_addr`, so it can't be spoofed through uvicorn's `--forwarded-allow-ips *` (only Nginx reaches the API). |
+| Sessions, CSRF | OK: HttpOnly + Secure + SameSite=Lax session cookie; CSRF token bound to the session, compared in constant time. |
+| Passwords | OK: Argon2id. |
+| Webhooks / reply tokens | OK: HMAC compared with `compare_digest`. |
+| XML and archives | OK: defusedxml (no DTD/entities), size, ratio and member limits. |
+| Redirects | OK: `next=` accepts same-site paths only (no `//` or `/\`). |
+| Errors | OK: service errors return their message, others a generic one; database outages now 503 without traceback or DSN. |
+| Dependencies | OK: `npm audit --omit=dev` 0 vulnerabilities; `pip-audit` on the 85 installed packages, none known. |
+| Secrets in git | OK: history scanned for key patterns and `KEY=value` lines; only `.env.example` and `.env.production.example` are tracked. |
+| **Content-Security-Policy** | **Was missing; added** in Nginx: only this site's scripts plus Razorpay Checkout, no framing, no plugins, `base-uri`/`form-action` self. `'unsafe-inline'` scripts remain (Next.js inline bootstrap; nonces would need per-request rendering). Checked in a browser: sign-in and dashboard load with no console errors. |
+
+### Load and failure testing
+
+Full production stack in Docker Desktop (12 cores, 3.5 GB VM), seeded with 3 domains ×
+180 days × 6 reporters = 3,240 reports, 64,800 records, 129,600 auth results. A stdlib load
+generator inside the API container: 10 users without pauses for 60 s, cycling through the
+dashboard's six API calls. Fixes made along the way:
+
+| Step | Requests/s | Overview p50 / p95 | Errors |
+| ---- | ---------- | ------------------ | ------ |
+| Start | 10.9-11.3 | 1.4 s / 3.6-7.3 s | 0 |
+| + raw-pass flags stored on records | 15.6 | 0.93 s / 5.4 s | 0 |
+| + 4 API worker processes | 18.9 | 0.42 s / 2.2 s | 1 dropped connection (worker killed) |
+| + 30 s worker ping timeout | **34.3** | **0.56 s / 1.5 s** | **0** |
+
+- **Raw-pass flags:** the summary counted raw DKIM/SPF passes with a correlated `EXISTS` on
+  `auth_results` per record: ~90% of its time (210 vs 21 queries/s without it). New columns
+  `dmarc_records.dkim_raw_pass` / `spf_raw_pass` are set at parse time; migration
+  `2220ba4ff3b7` backfills them (65,000 records in under a minute). Tests: backfill via a real
+  downgrade/upgrade, and parser flags match `auth_results` for four providers.
+- **PostgreSQL JIT off** for app connections: JIT compiled the aggregate on every run (130 ms+
+  compile; 1.3-2.5 s vs ~150 ms alone; +25% throughput under load).
+- **API workers:** one uvicorn process was GIL-bound at one core. `API_WORKERS` (default 2)
+  → `WEB_CONCURRENCY`; Prometheus HTTP metrics use multiprocess mode (files in a tmpfs) so
+  every scrape sums all workers (checked: 40 requests counted on 6 scrapes in a row).
+- **Worker ping timeout:** uvicorn killed busy workers that missed its 5 s ping, dropping
+  their requests; now 30 s.
+- A covering index on `auth_results` was tried and dropped: no gain once the flags existed.
+
+Failure tests during load:
+
+- PostgreSQL restarted: requests failed for ~4 s and recovered on their own. They were 500s
+  with 204 tracebacks; now 503 + `Retry-After: 5` with one warning line each (107 × 503,
+  0 tracebacks on the rerun).
+- Redis stopped for 10 s: no failed page requests (readiness reported Redis down).
+- Backup service on a fresh stack ran before migrations and failed for an hour; it now waits
+  for `migrate`.
+- Stuck and failed jobs: covered in part 4.
+
+### Known issues and follow-ups
+
+- [ ] The load test ran on a laptop's Docker Desktop, shared with other containers; repeat
+  on the real server before launch. Nginx was bypassed (its per-IP limit would throttle a
+  single-IP test).
+- [ ] `'unsafe-inline'` scripts in the CSP; Razorpay Checkout under the CSP not tried (needs
+  live keys).
+- [ ] Celery workers default to one process per CPU core, each with its own database pool;
+  on a large server set `--concurrency` to keep PostgreSQL connections in check.

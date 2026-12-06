@@ -7,8 +7,8 @@
 > **Audience:** Developers and AI coding agents working in this
 > repository.
 >
-> **Project status:** Phases 0-7 complete (2026-12-04); Phase 8 (production
-> hardening) is next. See
+> **Project status:** Phases 0-8 complete (2026-12-06). Next: the first
+> deployment to a real server (DEPLOYMENT.md). See
 > `DEVELOPMENT.md` for the implementation log.
 >
 > **Working rule:** Treat this document as the source of truth. Read it
@@ -1034,6 +1034,9 @@ Acceptance criteria:
 
 ### Phase 8 --- Production hardening
 
+**Status:** Complete (2026-12-06). See `DEVELOPMENT.md` → Phase 8, parts 1-5, and
+`DEPLOYMENT.md`.
+
 Tasks:
 
 -   [x] Docker images for frontend, API, collector and workers.
@@ -1042,18 +1045,18 @@ Tasks:
 -   [x] Database backup and restore test.
 -   [x] Structured logs and health checks.
 -   [x] Error monitoring and alerting.
--   [ ] Rate limiting.
--   [ ] Security review.
--   [ ] Tenant isolation test suite.
--   [ ] Load and failure testing.
+-   [x] Rate limiting.
+-   [x] Security review.
+-   [x] Tenant isolation test suite.
+-   [x] Load and failure testing.
 -   [x] Retention and deletion procedures.
 
 Acceptance criteria:
 
--   [ ] Services recover after restart.
+-   [x] Services recover after restart.
 -   [x] Database can be restored from backup.
 -   [x] Failed jobs can be diagnosed and retried safely.
--   [ ] No secrets are in source control or logs.
+-   [x] No secrets are in source control or logs.
 -   [ ] Tenant isolation tests pass.
 -   [ ] Deployment and rollback steps are documented.
 

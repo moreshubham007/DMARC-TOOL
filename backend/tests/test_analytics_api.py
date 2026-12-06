@@ -15,8 +15,10 @@ from ipaddress import ip_address
 from typing import Any
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.models import (
@@ -169,6 +171,9 @@ class Seeder:
                     eval_dkim=dkim,
                     eval_spf=spf,
                     derived_dmarc_pass=P in (dkim, spf),
+                    # As the parser sets them: any raw pass among the auth results.
+                    dkim_raw_pass=any(m == "dkim" and r == "pass" for m, _, r, _ in auth),
+                    spf_raw_pass=any(m == "spf" and r == "pass" for m, _, r, _ in auth),
                 )
                 db.add(record)
                 db.flush()
@@ -206,6 +211,23 @@ def _get(client: TestClient, path: str, **params: Any) -> Any:
 
 
 # --- counting rules
+
+
+def test_raw_pass_flags_are_backfilled_by_the_migration(
+    seeded: Any, alembic_config: Config, session_factory: sessionmaker[Session]
+) -> None:
+    """Records stored before the flags existed get them from their auth_results."""
+    client, *_ = seeded
+    with session_factory() as db:  # as if stored before the migration: flags unset
+        db.execute(update(DmarcRecord).values(dkim_raw_pass=False, spf_raw_pass=False))
+        db.commit()
+    assert _get(client, "/dashboard/overview", **PERIOD)["summary"]["dkim_raw_pass"] == 0
+
+    command.downgrade(alembic_config, "6bf790421a7c")
+    command.upgrade(alembic_config, "head")
+
+    summary = _get(client, "/dashboard/overview", **PERIOD)["summary"]
+    assert (summary["dkim_raw_pass"], summary["spf_raw_pass"]) == (15, 20)
 
 
 def test_overview_counts_messages_alignment_and_dispositions(seeded: Any) -> None:

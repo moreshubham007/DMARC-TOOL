@@ -10,6 +10,7 @@ Served at GET /api/v1/metrics for Prometheus on the internal network; Nginx bloc
 """
 
 import logging
+import os
 import time
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,7 @@ from prometheus_client import (
     PlatformCollector,
     ProcessCollector,
     generate_latest,
+    multiprocess,
 )
 from prometheus_client.core import GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
@@ -191,8 +193,16 @@ class PipelineCollector(Collector):
         yield g
 
 
-REGISTRY.register(PipelineCollector())
+PIPELINE = PipelineCollector()
+REGISTRY.register(PIPELINE)
 
 
 def render() -> bytes:
+    # With several API worker processes (WEB_CONCURRENCY), each keeps its own HTTP counters
+    # in files under PROMETHEUS_MULTIPROC_DIR; a scrape reaching any one worker sums them.
+    if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)  # type: ignore[no-untyped-call]
+        registry.register(PIPELINE)
+        return generate_latest(registry)
     return generate_latest(REGISTRY)

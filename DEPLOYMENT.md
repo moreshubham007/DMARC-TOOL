@@ -223,3 +223,24 @@ them fails again. Jobs whose raw file was already deleted (section 11) are skipp
 
 Files not parsed yet, or with a job queued or running, are never deleted. To keep raw
 files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
+
+## 12. Capacity, rate limits and security headers
+
+- **API workers:** `API_WORKERS` (default 2) sets the number of API processes. Use about one
+  per CPU core: one Python process can only use one core. Each process keeps up to 15
+  database connections, so stay well under PostgreSQL's 100 (for example 4 workers = 60).
+- **Measured** (Phase 8 load test: 3 domains, 6 months, 3,240 reports, 65,000 records; 10
+  users clicking without pause; Docker Desktop on a 12-core laptop): with 4 workers the API
+  served 34 requests/s with no errors; dashboard summary p50 0.56 s / p95 1.5 s, other
+  pages p50 0.08-0.3 s. Ten users with no pauses is the load of many more real users.
+- **Rate limits, two layers:** the API limits sign-in, sign-up, password reset, domain and
+  invitation actions per account or IP (stored in Redis; if Redis is down these allow
+  requests rather than lock everyone out). Nginx also limits every client IP to 20 API
+  requests/s (bursts of 100) and 2 sign-in-type requests/s (bursts of 20), answering
+  `429`. Users behind one office NAT share an IP; raise the Nginx rates if they hit it.
+- **Outages:** if PostgreSQL restarts, requests during the gap get `503` with
+  `Retry-After` and the API reconnects on its own. If Redis is down, pages keep working;
+  new report jobs wait in the database and are sent once Redis is back.
+- **Security headers** (Nginx): HSTS, `X-Frame-Options: DENY`, `nosniff`, a referrer and
+  permissions policy, and a Content-Security-Policy that allows only this site plus
+  Razorpay Checkout. Adding a third-party script or font means adding its origin there.

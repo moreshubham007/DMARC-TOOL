@@ -356,3 +356,23 @@ def test_quarantined_attachment_is_never_parsed(pipeline: Pipeline) -> None:
         db.commit()
     assert pipeline.process(job_id).error_code == "context_invalid"
     assert pipeline.count(DmarcReport) == 0
+
+
+def test_raw_pass_flags_match_auth_results(pipeline: Pipeline) -> None:
+    acme = pipeline.onboard("acme")
+    for name in ("google", "microsoft", "yahoo", "rfc9990"):
+        (job_id,) = pipeline.deliver(acme, f"{name}.xml", "text/xml", fixture(name))
+        assert pipeline.process(job_id).outcome == JobOutcome.SUCCEEDED
+    with pipeline.sessions() as db:
+        records = db.scalars(select(DmarcRecord)).all()
+        assert records
+        for record in records:
+            passes = {
+                r.method.value
+                for r in db.scalars(select(AuthResult).where(AuthResult.record_id == record.id))
+                if r.result.value == "pass"
+            }
+            assert (record.dkim_raw_pass, record.spf_raw_pass) == (
+                "dkim" in passes,
+                "spf" in passes,
+            )

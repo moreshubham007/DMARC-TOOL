@@ -28,7 +28,6 @@ from sqlalchemy import (
     case,
     cast,
     distinct,
-    exists,
     func,
     select,
 )
@@ -46,7 +45,6 @@ from app.database.models import (
 )
 from app.database.models.enums import (
     AuthMethod,
-    AuthResultValue,
     Disposition,
     IngestionStatus,
     PolicyEvalResult,
@@ -140,12 +138,8 @@ def _sum_if(condition: ColumnElement[bool]) -> ColumnElement[Any]:
 
 
 def _raw_pass(method: AuthMethod) -> ColumnElement[bool]:
-    return exists().where(
-        AuthResult.organization_id == DmarcRecord.organization_id,
-        AuthResult.record_id == DmarcRecord.id,
-        AuthResult.method == method,
-        AuthResult.result == AuthResultValue.PASS,
-    )
+    column = DmarcRecord.dkim_raw_pass if method == AuthMethod.DKIM else DmarcRecord.spf_raw_pass
+    return column.is_(True)
 
 
 _MESSAGES = func.coalesce(func.sum(DmarcRecord.message_count), 0)

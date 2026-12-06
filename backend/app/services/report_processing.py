@@ -38,11 +38,17 @@ from app.database.models import (
     ProcessingJob,
     ReportingEndpoint,
 )
-from app.database.models.enums import AttachmentStatus, JobStatus, JobTaskType
+from app.database.models.enums import (
+    AttachmentStatus,
+    AuthMethod,
+    AuthResultValue,
+    JobStatus,
+    JobTaskType,
+)
 from app.ingestion.safety import AttachmentRejected, SafetyLimits, extract_xml_documents
 from app.ingestion.storage import AttachmentStorage
 from app.parser.adapter import ParseErrorCode, ReportParseError, ReportParser
-from app.parser.schemas import NormalizedReport
+from app.parser.schemas import NormalizedRecord, NormalizedReport
 from app.parser.validator import validate_report
 
 logger = logging.getLogger(__name__)
@@ -187,6 +193,10 @@ def _parse(
     return reports
 
 
+def _any_pass(record: NormalizedRecord, method: AuthMethod) -> bool:
+    return any(r.method == method and r.result == AuthResultValue.PASS for r in record.auth_results)
+
+
 def _persist(db: Session, ctx: _Context, report: NormalizedReport) -> bool:
     """Insert one report with its records. Returns False if it was a duplicate."""
     report_id = db.scalar(
@@ -234,6 +244,8 @@ def _persist(db: Session, ctx: _Context, report: NormalizedReport) -> bool:
                 "eval_spf": record.eval_spf,
                 "override_reasons": list(record.override_reasons) or None,
                 "derived_dmarc_pass": record.derived_dmarc_pass,
+                "dkim_raw_pass": _any_pass(record, AuthMethod.DKIM),
+                "spf_raw_pass": _any_pass(record, AuthMethod.SPF),
             }
         )
         for result in record.auth_results:

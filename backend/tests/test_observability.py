@@ -130,3 +130,23 @@ def test_metrics_say_when_the_database_is_down(
     assert 'dmarc_dependency_up{dependency="database"} 0.0' in body
     assert "dmarc_email_ingestions" not in body
     assert "db unreachable" not in body
+
+
+def test_database_outage_answers_503_without_a_traceback(
+    api: ApiHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from app.database.session import get_db
+
+    def unreachable() -> None:
+        raise OperationalError("SELECT 1", {}, ConnectionRefusedError("postgresql://u:pw@db"))
+
+    client = api.signup("owner@acme.example", "Acme")
+    api.app.dependency_overrides[get_db] = unreachable
+    with caplog.at_level(logging.WARNING):
+        resp = client.get("/api/v1/domains")
+    assert resp.status_code == 503
+    assert resp.headers["Retry-After"] == "5"
+    assert "temporarily unavailable" in resp.json()["detail"]
+    assert "pw@db" not in caplog.text and "Traceback" not in caplog.text
