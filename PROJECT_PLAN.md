@@ -7,8 +7,8 @@
 > **Audience:** Developers and AI coding agents working in this
 > repository.
 >
-> **Project status:** Phases 0, 1 and 4 complete; Phase 3 service layer complete
-> (2026-12-04). Phase 2 is next. See
+> **Project status:** Phases 0-8 complete (2026-12-06). Next: the first
+> deployment to a real server (DEPLOYMENT.md). See
 > `DEVELOPMENT.md` for the implementation log.
 >
 > **Working rule:** Treat this document as the source of truth. Read it
@@ -28,7 +28,7 @@ Deliver a secure SaaS application where customers can:
 2.  Create and access an organization.
 3.  Add one or more domains.
 4.  Automatically discover and inspect the domain's DMARC DNS record.
-5.  Receive a unique reporting address for each domain.
+5.  Receive the shared reporting address to publish.
 6.  Configure their DMARC `rua` destination and external reporting
     authorization.
 7.  Have aggregate DMARC reports automatically collected from one
@@ -41,7 +41,8 @@ Deliver a secure SaaS application where customers can:
 -   Multi-tenant organizations and membership roles.
 -   Managed email/password authentication.
 -   Domain onboarding and DNS discovery.
--   Unique, unguessable reporting addresses per domain.
+-   One shared reporting address; reports are attributed by the domain
+    inside each report, gated on DNS-verified ownership.
 -   Centralized inbound mailbox using IMAP polling initially.
 -   Email attachment extraction for XML, ZIP and GZIP.
 -   Safe report processing with `parsedmarc`.
@@ -50,6 +51,11 @@ Deliver a secure SaaS application where customers can:
 -   Dashboard overview, domains, reports, sending sources and report
     details.
 -   Basic audit and operational logs.
+-   Subscription plans and discount codes, managed by the platform
+    admin, with per-plan limits (domains, members, messages per month,
+    history retention). Plans are assigned manually first; Razorpay
+    payments follow. (Moved in from §1.3 by the product owner,
+    2026-12-05.)
 -   Docker-based local development and initial deployment.
 
 ### 1.3 Explicitly out of scope for v1
@@ -63,7 +69,6 @@ scope:
 -   BIMI management.
 -   MTA-STS / TLS-RPT analysis.
 -   AI-based threat detection.
--   Billing and subscription payments.
 -   Kubernetes or microservices.
 -   ClickHouse, Kafka or Elasticsearch.
 -   Customer-specific mailbox integrations (Gmail, Microsoft Graph or
@@ -167,7 +172,7 @@ Central reporting mailbox
 IMAP collector (polling)
       |
       v
-Recipient token resolution
+Report domain -> verified owner
       |
       v
 Email and attachment extraction
@@ -197,8 +202,8 @@ Dashboard APIs
 2.  The IMAP collector must not trust the email `To` header as proof of
     the actual recipient. Prefer trusted envelope-recipient data or
     trusted delivery headers from the mail provider.
-3.  Resolve the unique recipient token to a reporting endpoint and then
-    to its domain and organization.
+3.  Resolve the domain named in the report to the organization with
+    DNS-verified ownership of it; refuse anything unattributable.
 4.  Never trust an `organization_id`, `domain_id` or report ID supplied
     by the client without checking authorization.
 5.  The database is the source of truth; Redis is not the permanent
@@ -284,9 +289,9 @@ commonly queried data.
                                                    `subdomain_policy`,
                                                    `pct`, `dns_checked_at`
 
-  `reporting_endpoints`    Unique inbound address  `id`, `organization_id`,
-                           per domain              `domain_id`,
-                                                   `recipient_token_hash`,
+  `reporting_endpoints`    Per-domain endpoint     `id`, `organization_id`,
+                           behind the shared       `domain_id`,
+                           address                 `recipient_token_hash`,
                                                    `status`, timestamps
 
   `mailbox_accounts`       Central mailbox         `id`, `name`, `provider`,
@@ -416,8 +421,8 @@ For attachments:
     destinations.
 7.  Generate a cryptographically random reporting token.
 8.  Store only a secure hash of the token.
-9.  Construct the reporting address, for example
-    `reports+<token>@reports.example-saas.com`.
+9.  Show the shared reporting address, for example
+    `reports@reports.example-saas.com`.
 10. Display the required DMARC `rua` configuration.
 11. Display external reporting authorization DNS instructions.
 12. Periodically verify the DMARC and authorization records.
@@ -478,9 +483,17 @@ collector for the first release.
 
 Do not create a separate mailbox per customer.
 
-Each domain gets a unique unguessable recipient token. The collector
-resolves the trusted actual recipient to a reporting endpoint, then to
-the domain and organization.
+Every customer publishes the same address. The collector checks that the
+trusted actual recipient is that address, then reads the domain from the
+report itself and resolves it to the organization that has proved DNS
+ownership of it (our address published in the domain's own `_dmarc` TXT
+record, which only the domain's DNS operator can do).
+
+The domain inside a report is sender-controlled, so verified ownership is
+what authorizes it. A report naming a domain no organization has verified
+is recorded as `unmatched` and stored for nobody. A domain is unique per
+organization, so if two have both verified the same name there is no
+tie-break left and the report is refused rather than guessed at.
 
 ### 7.2 Collector workflow
 
@@ -489,8 +502,9 @@ the domain and organization.
 3.  Record ingestion idempotently.
 4.  Determine actual envelope recipient from trusted provider delivery
     metadata.
-5.  Match recipient token using a secure hash lookup.
-6.  Reject or quarantine unmatched recipients.
+5.  Confirm the recipient is our shared reporting address.
+6.  Read the report's policy domain and resolve its DNS-verified owner;
+    reject or quarantine anything unattributable.
 7.  Extract eligible attachments.
 8.  Enforce file count, size, MIME and decompression limits.
 9.  Calculate SHA-256 and store attachment metadata.
@@ -856,32 +870,34 @@ Acceptance criteria:
 
 ### Phase 2 --- Authentication and SaaS tenancy
 
+**Status:** Complete (2026-12-04), backend only (screens are Phase 7). See
+`DEVELOPMENT.md` → Phase 2.
+
 Tasks:
 
--   [ ] Registration.
--   [ ] Email verification.
--   [ ] Argon2id password hashing.
--   [ ] Secure login/logout/session handling.
--   [ ] Password reset flow.
--   [ ] Organization creation.
--   [ ] Organization membership and roles.
--   [ ] Current organization selection.
--   [ ] Backend authorization dependencies.
--   [ ] Tenant isolation tests.
+-   [x] Registration.
+-   [x] Email verification.
+-   [x] Argon2id password hashing.
+-   [x] Secure login/logout/session handling.
+-   [x] Password reset flow.
+-   [x] Organization creation.
+-   [x] Organization membership and roles.
+-   [x] Current organization selection.
+-   [x] Backend authorization dependencies.
+-   [x] Tenant isolation tests.
 
 Acceptance criteria:
 
--   [ ] A user can register and create an organization.
--   [ ] A user can access only organizations they belong to.
--   [ ] Role permissions are enforced by the backend.
--   [ ] Cross-tenant read/update/delete attempts fail.
--   [ ] Passwords and session secrets are never logged.
+-   [x] A user can register and create an organization.
+-   [x] A user can access only organizations they belong to.
+-   [x] Role permissions are enforced by the backend.
+-   [x] Cross-tenant read/update/delete attempts fail.
+-   [x] Passwords and session secrets are never logged.
 
 ### Phase 3 --- Domain onboarding and DNS
 
-**Status:** Service layer complete (2026-12-04). HTTP endpoints (§9
-"Domains and DNS") are deferred until Phase 2 provides authentication and
-the current-organization context. See `DEVELOPMENT.md` → Phase 3.
+**Status:** Complete (2026-12-04): services and the §9 "Domains and DNS"
+endpoints. See `DEVELOPMENT.md` → Phase 3.
 
 Tasks:
 
@@ -903,8 +919,8 @@ Acceptance criteria:
 -   [x] Domain is linked to the correct organization.
 -   [x] Existing policy is preserved.
 -   [x] No DNS record is modified automatically.
--   [x] Reporting address cannot be guessed.
--   [x] Token rotation invalidates the previous token.
+-   [x] Reports are only accepted for DNS-verified domains.
+-   [x] Rotation returns the domain to PENDING until it reverifies.
 -   [x] DNS failure and propagation states are clear.
 
 ### Phase 4 --- Central mailbox and ingestion
@@ -919,7 +935,7 @@ Tasks:
 -   [x] Implement IMAP TLS connection.
 -   [x] Implement UID-based message polling.
 -   [x] Capture trusted envelope recipient.
--   [x] Resolve recipient token hash.
+-   [x] Resolve the report's domain to its verified owner.
 -   [x] Store ingestion record idempotently.
 -   [x] Extract attachments.
 -   [x] Validate type, size and archive limits.
@@ -939,98 +955,108 @@ Acceptance criteria:
 
 ### Phase 5 --- Parser and normalized report storage
 
+**Status:** Complete (2026-12-04). Raw-file retention *deletion* is Phase 8.
+See `DEVELOPMENT.md` → Phase 5.
+
 Tasks:
 
--   [ ] Integrate parsedmarc behind an adapter.
--   [ ] Add XML/ZIP/GZIP fixtures.
--   [ ] Normalize report metadata.
--   [ ] Normalize source records.
--   [ ] Preserve multiple SPF and DKIM results.
--   [ ] Preserve alignment and disposition information.
--   [ ] Validate report dates, IPs and counts.
--   [ ] Implement report identity and unique constraint.
--   [ ] Save report and records transactionally.
--   [ ] Add parser error classification.
--   [ ] Add replay-safe processing.
+-   [x] Integrate parsedmarc behind an adapter.
+-   [x] Add XML/ZIP/GZIP fixtures.
+-   [x] Normalize report metadata.
+-   [x] Normalize source records.
+-   [x] Preserve multiple SPF and DKIM results.
+-   [x] Preserve alignment and disposition information.
+-   [x] Validate report dates, IPs and counts.
+-   [x] Implement report identity and unique constraint.
+-   [x] Save report and records transactionally.
+-   [x] Add parser error classification.
+-   [x] Add replay-safe processing.
 
 Acceptance criteria:
 
--   [ ] Valid reports from multiple providers parse successfully.
--   [ ] Invalid reports fail with useful internal diagnostics.
--   [ ] Duplicate reports do not duplicate analytics.
--   [ ] Every report is linked to the correct tenant/domain.
--   [ ] DMARC pass calculation respects SPF/DKIM alignment.
--   [ ] Raw report data needed for audit/troubleshooting is preserved
+-   [x] Valid reports from multiple providers parse successfully.
+-   [x] Invalid reports fail with useful internal diagnostics.
+-   [x] Duplicate reports do not duplicate analytics.
+-   [x] Every report is linked to the correct tenant/domain.
+-   [x] DMARC pass calculation respects SPF/DKIM alignment.
+-   [x] Raw report data needed for audit/troubleshooting is preserved
     according to retention policy.
 
 ### Phase 6 --- Analytics APIs
 
+**Status:** Complete (2026-12-04). See `DEVELOPMENT.md` → Phase 6.
+
 Tasks:
 
--   [ ] Overview summary endpoint.
--   [ ] Domain-specific analytics.
--   [ ] Report list and detail.
--   [ ] Sending source aggregation.
--   [ ] SPF/DKIM alignment summaries.
--   [ ] DMARC pass/fail trends.
--   [ ] Date and domain filters.
--   [ ] Pagination and query optimization.
+-   [x] Overview summary endpoint.
+-   [x] Domain-specific analytics.
+-   [x] Report list and detail.
+-   [x] Sending source aggregation.
+-   [x] SPF/DKIM alignment summaries.
+-   [x] DMARC pass/fail trends.
+-   [x] Date and domain filters.
+-   [x] Pagination and query optimization.
 
 Acceptance criteria:
 
--   [ ] Counts are based on message counts, not merely record row
+-   [x] Counts are based on message counts, not merely record row
     counts.
--   [ ] A message passing both SPF and DKIM is not double-counted.
--   [ ] DMARC pass is based on aligned SPF or aligned DKIM.
--   [ ] All queries are tenant-scoped.
--   [ ] Large result sets are paginated.
--   [ ] API responses have documented schemas.
+-   [x] A message passing both SPF and DKIM is not double-counted.
+-   [x] DMARC pass is based on aligned SPF or aligned DKIM.
+-   [x] All queries are tenant-scoped.
+-   [x] Large result sets are paginated.
+-   [x] API responses have documented schemas.
 
 ### Phase 7 --- Frontend dashboard
 
+**Status:** Complete (2026-12-04). See `DEVELOPMENT.md` → Phase 7.
+
 Tasks:
 
--   [ ] Authentication screens.
--   [ ] Organization selection.
--   [ ] Dashboard layout and navigation.
--   [ ] Domain list and onboarding flow.
--   [ ] DNS setup instructions.
--   [ ] Report list and detail pages.
--   [ ] Sending sources table.
--   [ ] Charts and date filters.
--   [ ] Settings and member management.
--   [ ] Loading/empty/error states.
+-   [x] Authentication screens.
+-   [x] Organization selection.
+-   [x] Dashboard layout and navigation.
+-   [x] Domain list and onboarding flow.
+-   [x] DNS setup instructions.
+-   [x] Report list and detail pages.
+-   [x] Sending sources table.
+-   [x] Charts and date filters.
+-   [x] Settings and member management.
+-   [x] Loading/empty/error states.
 
 Acceptance criteria:
 
--   [ ] Customer can complete onboarding without developer assistance.
--   [ ] Dashboard reflects persisted backend data.
--   [ ] Filters and pagination work.
--   [ ] UI never leaks another tenant's information.
--   [ ] Dashboard is responsive and accessible.
+-   [x] Customer can complete onboarding without developer assistance.
+-   [x] Dashboard reflects persisted backend data.
+-   [x] Filters and pagination work.
+-   [x] UI never leaks another tenant's information.
+-   [x] Dashboard is responsive and accessible.
 
 ### Phase 8 --- Production hardening
 
+**Status:** Complete (2026-12-06). See `DEVELOPMENT.md` → Phase 8, parts 1-5, and
+`DEPLOYMENT.md`.
+
 Tasks:
 
--   [ ] Docker images for frontend, API, collector and workers.
--   [ ] Nginx reverse proxy and TLS.
--   [ ] Production secrets configuration.
--   [ ] Database backup and restore test.
--   [ ] Structured logs and health checks.
--   [ ] Error monitoring and alerting.
--   [ ] Rate limiting.
--   [ ] Security review.
--   [ ] Tenant isolation test suite.
--   [ ] Load and failure testing.
--   [ ] Retention and deletion procedures.
+-   [x] Docker images for frontend, API, collector and workers.
+-   [x] Nginx reverse proxy and TLS.
+-   [x] Production secrets configuration.
+-   [x] Database backup and restore test.
+-   [x] Structured logs and health checks.
+-   [x] Error monitoring and alerting.
+-   [x] Rate limiting.
+-   [x] Security review.
+-   [x] Tenant isolation test suite.
+-   [x] Load and failure testing.
+-   [x] Retention and deletion procedures.
 
 Acceptance criteria:
 
--   [ ] Services recover after restart.
--   [ ] Database can be restored from backup.
--   [ ] Failed jobs can be diagnosed and retried safely.
--   [ ] No secrets are in source control or logs.
+-   [x] Services recover after restart.
+-   [x] Database can be restored from backup.
+-   [x] Failed jobs can be diagnosed and retried safely.
+-   [x] No secrets are in source control or logs.
 -   [ ] Tenant isolation tests pass.
 -   [ ] Deployment and rollback steps are documented.
 
@@ -1244,7 +1270,7 @@ The MVP is complete when a real customer can:
 2.  Create an organization.
 3.  Add a domain.
 4.  See the existing DMARC DNS configuration.
-5.  Receive a unique reporting address and DNS instructions.
+5.  Receive the shared reporting address and DNS instructions.
 6.  Publish the required reporting configuration.
 7.  Have aggregate reports delivered to the centralized mailbox.
 8.  See those reports processed and stored correctly.

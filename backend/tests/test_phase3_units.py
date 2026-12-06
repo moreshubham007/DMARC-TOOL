@@ -219,9 +219,10 @@ def test_dnspython_errors_are_classified(
 OUR = f"reports+{'a' * 32}@{REPORTING}"
 
 
-def test_suggestion_for_missing_record_monitors_only() -> None:
+def test_suggestion_for_missing_record_uses_reject_template() -> None:
     value, configured = suggest_dmarc_record(None, OUR, REPORTING)
-    assert value == f"v=DMARC1; p=none; rua=mailto:{OUR}"
+    assert value == (f"v=DMARC1; p=reject; pct=100; rua=mailto:{OUR}; ri=86400; aspf=s; adkim=s")
+    assert parse_dmarc_record(value).policy == "reject"  # the suggestion itself is valid
     assert not configured
 
 

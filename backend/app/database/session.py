@@ -16,6 +16,9 @@ def get_engine() -> Engine:
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=10,
+        # PostgreSQL JIT-compiles the analytics aggregates (high estimated cost) and spends
+        # 1-2 s doing so on a query that runs in ~150 ms without it (Phase 8 load test).
+        connect_args={"options": "-c jit=off"},
     )
 
 

@@ -8,14 +8,23 @@ Parse jobs go to the separate `parsing` queue, consumed by the Phase 5 parser wo
 """
 
 from datetime import timedelta
+from typing import Any
 
 from celery import Celery
+from celery.signals import setup_logging
 
 from app.core.config import get_settings
+from app.core.logging import configure_logging
 
 DEFAULT_QUEUE = "default"
 PARSE_QUEUE = "parsing"
 PARSE_TASK_NAME = "app.workers.tasks.parse_attachment"
+
+
+@setup_logging.connect  # type: ignore[untyped-decorator]
+def _configure_logging(**_: Any) -> None:
+    """Use the app's logging (JSON in production) instead of Celery's own set-up."""
+    configure_logging(get_settings())
 
 
 def create_celery() -> Celery:
@@ -39,6 +48,18 @@ def create_celery() -> Celery:
             },
             "requeue-undispatched-jobs": {
                 "task": "app.workers.tasks.requeue_undispatched_jobs",
+                "schedule": timedelta(minutes=5),
+            },
+            "read-support-replies": {
+                "task": "app.workers.tasks.read_support_replies",
+                "schedule": timedelta(minutes=1),
+            },
+            "purge-expired-raw-files": {
+                "task": "app.workers.tasks.purge_expired_raw_files",
+                "schedule": timedelta(days=1),
+            },
+            "remind-overdue-support": {
+                "task": "app.workers.tasks.remind_overdue_support",
                 "schedule": timedelta(minutes=5),
             },
         },

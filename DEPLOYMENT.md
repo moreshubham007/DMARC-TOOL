@@ -1,0 +1,246 @@
+# Deployment
+
+Production runs on **one Linux server** with Docker Compose
+([docker-compose.prod.yml](docker-compose.prod.yml)):
+
+| Service | What it does | Reachable from outside |
+| ------- | ------------ | ---------------------- |
+| `nginx` | HTTPS, security headers; `/api/` → `api`, everything else → `frontend` | ports 80 and 443 |
+| `certbot` | Renews the Let's Encrypt certificate (checks twice a day) | no |
+| `frontend` | Next.js server | no |
+| `migrate` | Runs `alembic upgrade head`, then exits; `api` starts only if it succeeds | no |
+| `api` | FastAPI | no |
+| `worker`, `worker-parsing` | Celery workers (`default` and `parsing` queues) | no |
+| `beat` | Celery beat (scheduled jobs) | no |
+| `collector` | Reads the report mailbox over IMAP | no |
+| `backup` | Daily database dump + raw report files into `./backups`, each test-restored | no |
+| `prometheus`, `grafana` | Monitoring (section 7) | Grafana on the server's loopback only |
+| `postgres`, `redis` | Data | no |
+
+Every service has `restart: unless-stopped`, so they come back after a crash or a reboot.
+Raw report files live in the `app_data` volume, the database in `postgres_data`.
+
+## 1. Prepare the server
+
+- A Linux server with Docker Engine and the Compose plugin (`docker compose version`).
+- DNS: an `A` (and `AAAA`, if the server has IPv6) record for your app domain pointing at
+  the server.
+- Firewall: allow inbound 22, 80 and 443 only.
+- Clone the repository on the server.
+
+## 2. Configure
+
+```bash
+cp .env.production.example .env.production
+chmod 600 .env.production
+```
+
+Fill in every value. Generate each secret separately:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+- Use the same password in `POSTGRES_PASSWORD` and inside `DATABASE_URL`.
+- Compose expands `$` in every value, so a password such as `ab$cd` would arrive as `ab`.
+  Put any value containing `$` in single quotes: `SMTP_PASSWORD='ab$cd'`. (Generated
+  secrets never contain `$`.)
+- `.env.production` is gitignored. It is the only place production secrets live; keep a
+  copy in your password manager. Never commit it, paste it into tickets, or bake it into
+  an image (both `.dockerignore` files exclude `.env*`).
+- The API, workers and collector **refuse to start** with placeholder or short secrets,
+  an `http://` `FRONTEND_BASE_URL`, or no `SMTP_HOST`. The error names the setting,
+  never its value.
+
+## 3. First start
+
+```bash
+export COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
+$COMPOSE build                       # builds dmarc-backend and dmarc-frontend:$APP_VERSION
+sh deploy/init-letsencrypt.sh        # first certificate (try --staging first if unsure)
+$COMPOSE up -d
+$COMPOSE ps                          # everything "running" / "healthy"; migrate "exited (0)"
+```
+
+Then create the platform admin account: register in the browser, verify the email, and
+run:
+
+```bash
+$COMPOSE exec api python -m app.cli grant-platform-admin you@example.com
+```
+
+## 4. Deploy a new version
+
+Tag images with the commit, so the previous version stays on the server for rollback:
+
+```bash
+$COMPOSE exec backup sh /scripts/backup.sh   # a fresh backup to go back to
+git pull
+sed -i "s/^APP_VERSION=.*/APP_VERSION=$(git rev-parse --short HEAD)/" .env.production
+$COMPOSE build
+$COMPOSE up -d                       # runs migrations, then replaces the containers
+$COMPOSE ps
+```
+
+## 5. Roll back
+
+1. Find the previous tag: `docker image ls dmarc-backend`.
+2. If the new version added a migration, undo it **before** switching back, using the new
+   image (it is the one that knows the migration):
+   `$COMPOSE run --rm migrate alembic downgrade <previous revision>`.
+   `alembic history` lists revisions. Skip this if no migration was added.
+3. Set `APP_VERSION=<previous tag>` in `.env.production` and run `$COMPOSE up -d`.
+
+## 6. Day to day
+
+```bash
+$COMPOSE logs -f api                 # or worker, collector, nginx, ...
+$COMPOSE restart worker
+$COMPOSE exec postgres psql -U "$POSTGRES_USER" "$POSTGRES_DB"
+```
+
+Certificates renew on their own; Nginx reloads every 6 hours to pick them up.
+
+## 7. Monitoring
+
+Prometheus scrapes the API's `/api/v1/metrics` every 30 seconds (internal network only;
+Nginx answers 404 to that path from outside) and keeps 30 days. Grafana shows the
+**DMARC Analyzer** dashboard and emails alerts to `ALERT_EMAIL` through your SMTP server.
+
+Grafana listens on the server's loopback only. Open it through an SSH tunnel:
+
+```bash
+ssh -L 3001:127.0.0.1:3001 you@your-server
+# then browse to http://localhost:3001 and sign in as admin / GRAFANA_ADMIN_PASSWORD
+```
+
+Alerts (Grafana → Alerting; defined in `deploy/grafana/provisioning/alerting/rules.yml`):
+
+| Alert | Fires when |
+| ----- | ---------- |
+| API is down | Prometheus can't scrape the API for 2 minutes |
+| Database or Redis unreachable | the API can't reach one of them for 2 minutes |
+| Report mailbox not polled | no successful poll for 15 minutes |
+| Processing jobs are stuck | a job has been queued for 15 minutes |
+| Processing jobs failed | any job failed in the last hour |
+| API returning server errors | 5xx answers for 10 minutes |
+
+Logs: every service writes JSON lines to its container log (`$COMPOSE logs -f api`). The
+API and Nginx lines carry the same `request_id`, which is also returned to the browser as
+`X-Request-ID`, so one failing request can be followed end to end. Secret-looking fields
+are written as `[redacted]`, and query strings are never logged.
+
+Health checks: `api` (database and Redis reachable), `frontend`, both Celery workers
+(`inspect ping`), and `collector` (its loop has run in the last 20 minutes). `$COMPOSE ps`
+shows each one's state.
+
+## 8. Backups
+
+The `backup` service runs once a day at `BACKUP_HOUR` (UTC, default 2), and right away the
+first time it starts. Each run writes to `./backups` on the server:
+
+- `db-<stamp>.dump`: the whole database (`pg_dump` custom format);
+- `files-<stamp>.tar.gz`: the raw report files from the `app_data` volume.
+
+Before a backup counts, its dump is restored into a scratch database and checked (same
+migration revision as the live database, tables readable); the scratch copy is dropped.
+Only then are the files given their final names and `backups/last-success` updated. Backups
+older than `BACKUP_KEEP_DAYS` (default 14) are deleted. `$COMPOSE ps` shows `backup` as
+unhealthy if the last good backup is more than 26 hours old. Its log:
+`$COMPOSE logs backup`.
+
+Back up now (for example before a risky deploy):
+
+```bash
+$COMPOSE exec backup sh /scripts/backup.sh
+```
+
+**Copy backups off the server.** A backup on the same disk does not survive losing the
+server. Copy `./backups` somewhere else every day, for example with a cron job on another
+machine:
+
+```bash
+rsync -a --delete you@your-server:/path/to/DMARC-TOOL/backups/ /srv/dmarc-backups/
+```
+
+The files contain every customer's data: keep the copy encrypted and access-restricted.
+`.env.production` is not in the backup; keep it in your password manager (section 2).
+
+## 9. Restore from a backup
+
+This replaces the database and raw report files with the backup. Everything written since
+that backup is lost.
+
+```bash
+ls backups/                                   # pick a stamp, e.g. 20261206T020000Z
+$COMPOSE stop nginx api worker worker-parsing beat collector
+$COMPOSE exec backup sh /scripts/restore.sh 20261206T020000Z
+$COMPOSE up -d                                # migrate brings an older schema up to date
+```
+
+If the backup is from a newer version than the images now running, set `APP_VERSION` to
+that version first (section 5).
+
+On a new server: set up as in sections 1-3 (same `.env.production`), copy the whole backup
+folder (with `last-success`) into `./backups`, start only `postgres` and `backup`
+(`$COMPOSE up -d postgres backup`), then run the restore command above and `$COMPOSE up -d`.
+
+## 10. Failed jobs
+
+Each report attachment is parsed by a job. Jobs retry transient errors on their own
+(4 retries over about 40 minutes). A job whose worker died mid-way (crash, out of memory,
+a deploy) is re-queued automatically after 30 minutes, and marked failed after 5 attempts
+so one bad file can't loop forever. The "Processing jobs failed" alert fires when any job
+ends up failed.
+
+See what failed and why:
+
+```bash
+$COMPOSE exec api python -m app.cli failed-jobs
+$COMPOSE exec api python -m app.cli failed-jobs --error-code retries_exhausted
+```
+
+Once the cause is fixed (an outage is over, or a parser fix is deployed), retry:
+
+```bash
+$COMPOSE exec api python -m app.cli retry-jobs --error-code retries_exhausted
+$COMPOSE exec api python -m app.cli retry-jobs <job id> <job id>
+```
+
+Retrying is safe to repeat: a report that was already stored is never stored twice. Error
+codes such as `invalid_xml` or `domain_mismatch` mean the file itself is bad; retrying
+them fails again. Jobs whose raw file was already deleted (section 11) are skipped.
+
+## 11. Data retention
+
+| Data | Kept |
+| ---- | ---- |
+| Raw report files (attachments) | `RAW_REPORT_RETENTION_DAYS` (default 90; 0 = forever), then deleted by a daily job |
+| Parsed reports, records and analytics | indefinitely (a plan's history limit only hides older data; there is no organization deletion yet) |
+| Attachment rows (hash, size, status) | with the reports, so a deleted file is still accounted for |
+| Full report emails | never stored; only their attachments |
+| Backups | `BACKUP_KEEP_DAYS` (section 8), so a deleted raw file stays in backups that long |
+
+Files not parsed yet, or with a job queued or running, are never deleted. To keep raw
+files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
+
+## 12. Capacity, rate limits and security headers
+
+- **API workers:** `API_WORKERS` (default 2) sets the number of API processes. Use about one
+  per CPU core: one Python process can only use one core. Each process keeps up to 15
+  database connections, so stay well under PostgreSQL's 100 (for example 4 workers = 60).
+- **Measured** (Phase 8 load test: 3 domains, 6 months, 3,240 reports, 65,000 records; 10
+  users clicking without pause; Docker Desktop on a 12-core laptop): with 4 workers the API
+  served 34 requests/s with no errors; dashboard summary p50 0.56 s / p95 1.5 s, other
+  pages p50 0.08-0.3 s. Ten users with no pauses is the load of many more real users.
+- **Rate limits, two layers:** the API limits sign-in, sign-up, password reset, domain and
+  invitation actions per account or IP (stored in Redis; if Redis is down these allow
+  requests rather than lock everyone out). Nginx also limits every client IP to 20 API
+  requests/s (bursts of 100) and 2 sign-in-type requests/s (bursts of 20), answering
+  `429`. Users behind one office NAT share an IP; raise the Nginx rates if they hit it.
+- **Outages:** if PostgreSQL restarts, requests during the gap get `503` with
+  `Retry-After` and the API reconnects on its own. If Redis is down, pages keep working;
+  new report jobs wait in the database and are sent once Redis is back.
+- **Security headers** (Nginx): HSTS, `X-Frame-Options: DENY`, `nosniff`, a referrer and
+  permissions policy, and a Content-Security-Policy that allows only this site plus
+  Razorpay Checkout. Adding a third-party script or font means adding its origin there.

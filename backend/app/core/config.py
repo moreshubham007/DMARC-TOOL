@@ -1,7 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, RedisDsn, SecretStr
+from pydantic import Field, RedisDsn, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -9,6 +10,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROOT_ENV = _REPO_ROOT / ".env"
 
 _MB = 1024 * 1024
+MIN_PRODUCTION_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -19,6 +21,9 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    # auto = JSON lines in production, readable text elsewhere.
+    log_format: Literal["auto", "json", "text"] = "auto"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     app_secret_key: SecretStr
     database_url: SecretStr
     redis_url: RedisDsn
@@ -55,13 +60,93 @@ class Settings(BaseSettings):
     max_zip_members: int = Field(default=5, ge=1)
     max_ingestion_attempts: int = Field(default=5, ge=1)
     storage_dir: Path = _REPO_ROOT / "data" / "storage"
+    # Touched by the collector on every loop; its container health check reads the age.
+    collector_heartbeat_file: Path | None = None
     raw_report_retention_days: int = Field(default=90, ge=0)
 
     cors_origins: list[str] = ["http://localhost:3000"]
 
+    # --- Authentication and sessions (Phase 2) ---
+    frontend_base_url: str = "http://localhost:3000"  # used to build links in emails
+    session_cookie_name: str = "dmarc_session"
+    csrf_cookie_name: str = "dmarc_csrf"
+    # None = Secure cookies everywhere except APP_ENV=development
+    session_cookie_secure: bool | None = None
+    session_idle_timeout_hours: int = Field(default=72, ge=1)
+    session_max_age_days: int = Field(default=14, ge=1)
+    email_verification_ttl_hours: int = Field(default=48, ge=1)
+    password_reset_ttl_minutes: int = Field(default=60, ge=5)
+    invitation_ttl_days: int = Field(default=7, ge=1)
+
+    # --- Outgoing email (Phase 2) ---
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    smtp_from_address: str = "no-reply@example-saas.com"
+    # Development only, when SMTP_HOST is empty: emails are written here as .eml files.
+    email_outbox_dir: Path = _REPO_ROOT / "data" / "outbox"
+
+    # --- Support chat ---
+    # Each customer message is emailed to SUPPORT_EMAIL_ADDRESS (the team's inbox) with
+    # Reply-To SUPPORT_REPLY_ADDRESS (default: the same). The app reads replies from that
+    # mailbox over IMAP and shows them in the chat. Empty address = nothing is emailed;
+    # empty SUPPORT_IMAP_HOST = replies are not read. The app marks what it reads as
+    # read, so nobody should read the reply mailbox in a mail client.
+    support_email_address: str = ""
+    support_reply_address: str = ""
+    support_imap_host: str = ""
+    support_imap_port: int = Field(default=993, ge=1, le=65535)
+    support_imap_username: str = ""
+    support_imap_password: SecretStr = SecretStr("")
+    support_imap_folder: str = "INBOX"
+    support_reply_hours: int = Field(default=4, ge=1)
+
+    # --- Razorpay (billing) ---
+    # Empty = online payments off: free plans and manual assignment still work, and
+    # buying a paid plan answers 503. Test keys start with rzp_test_.
+    razorpay_key_id: str = ""
+    razorpay_key_secret: SecretStr = SecretStr("")
+    # Set in Razorpay Dashboard -> Webhooks; distinct from the key secret.
+    razorpay_webhook_secret: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def _check_production(self) -> "Settings":
+        """Refuse to start in production with unsafe settings. Messages name the setting,
+        never its value."""
+        if not self.is_production:
+            return self
+        problems = []
+        secrets = {
+            "APP_SECRET_KEY": self.app_secret_key.get_secret_value(),
+            "REPORTING_TOKEN_SECRET": self.reporting_token_secret.get_secret_value(),
+        }
+        for name, value in secrets.items():
+            if "replace-me" in value or len(value) < MIN_PRODUCTION_SECRET_LENGTH:
+                problems.append(f"{name} must be a random value of at least 32 characters")
+        if len(set(secrets.values())) < len(secrets):
+            problems.append("APP_SECRET_KEY and REPORTING_TOKEN_SECRET must be different")
+        if "replace-me" in self.database_url.get_secret_value():
+            problems.append("DATABASE_URL still contains the placeholder password")
+        if not self.frontend_base_url.startswith("https://"):
+            problems.append("FRONTEND_BASE_URL must start with https://")
+        if not self.cookies_secure:
+            problems.append("SESSION_COOKIE_SECURE must not be false")
+        if not self.smtp_host:
+            problems.append("SMTP_HOST is required (verification and reset emails)")
+        if problems:
+            raise ValueError("Unsafe production settings: " + "; ".join(problems))
+        return self
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def cookies_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.app_env != "development"
 
     @property
     def max_email_bytes(self) -> int:

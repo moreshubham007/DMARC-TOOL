@@ -42,6 +42,7 @@ from tests.helpers import (
     build_email,
     gzip_bytes,
     make_settings,
+    verify_domain,
     zip_bytes,
 )
 
@@ -50,7 +51,9 @@ pytestmark = pytest.mark.integration
 Sessions = sessionmaker[Session]
 
 
-def _onboard(sessions: Sessions, settings: Settings, slug: str, domain: str) -> DomainCreated:
+def _onboard(
+    sessions: Sessions, settings: Settings, slug: str, domain: str, *, verify: bool = True
+) -> DomainCreated:
     with sessions() as db:
         org = Organization(name=slug, slug=slug)
         db.add(org)
@@ -58,6 +61,15 @@ def _onboard(sessions: Sessions, settings: Settings, slug: str, domain: str) -> 
         created = domain_service.add_domain(
             db, organization_id=org.id, raw_domain=domain, settings=settings
         )
+        if verify:
+            verify_domain(
+                db,
+                organization_id=org.id,
+                domain_id=created.domain.id,
+                domain_name=created.domain.domain_name,
+                reporting_address=created.reporting_address,
+                settings=settings,
+            )
         db.commit()
         return created
 
@@ -95,14 +107,23 @@ def harness(session_factory: Sessions, tmp_path: Path) -> Harness:
 
 
 def test_routes_reports_from_one_mailbox_to_the_right_tenants(harness: Harness) -> None:
+    """Both customers send to the SAME address; the report's domain picks the tenant."""
     a = harness.onboard("tenant-a", "a.example")
     b = harness.onboard("tenant-b", "b.example")
-    harness.source.add(1, build_email(delivered_to=[a.reporting_address]))
+    shared = a.reporting_address
+    assert shared == b.reporting_address  # one address for every customer
+    harness.source.add(1, build_email(delivered_to=[shared]))
     harness.source.add(
         2,
         build_email(
-            delivered_to=[b.reporting_address],
-            attachments=[("r.zip", "application/zip", zip_bytes({"r.xml": REPORT_XML}))],
+            delivered_to=[shared],
+            attachments=[
+                (
+                    "r.zip",
+                    "application/zip",
+                    zip_bytes({"r.xml": REPORT_XML.replace(b"a.example", b"b.example")}),
+                )
+            ],
         ),
     )
 
@@ -138,10 +159,10 @@ def test_routes_reports_from_one_mailbox_to_the_right_tenants(harness: Harness) 
     assert mailbox.credential_ref == "setting:IMAP_PASSWORD"  # reference only, no secret
 
 
-def test_unknown_recipient_is_quarantined_without_extraction(harness: Harness) -> None:
+def test_mail_to_another_domain_is_unmatched_without_extraction(harness: Harness) -> None:
+    """Only our own reporting domain is accepted; anything else never reaches a parser."""
     harness.onboard("tenant-a", "a.example")
-    unknown = f"reports+{'a' * 32}@{harness.settings.reporting_domain}"
-    harness.source.add(1, build_email(delivered_to=[unknown]))
+    harness.source.add(1, build_email(delivered_to=["reports@someone-else.example"]))
 
     assert harness.collector.poll_once() == {Outcome.UNMATCHED: 1}
     (ingestion,) = harness.ingestions()
@@ -152,12 +173,42 @@ def test_unknown_recipient_is_quarantined_without_extraction(harness: Harness) -
     assert harness.source.processed == {1}
 
 
+def test_report_for_an_unverified_domain_is_unmatched(harness: Harness) -> None:
+    """A domain that has not proved DNS ownership cannot receive reports.
+
+    This is what replaces the per-domain token: the address no longer carries the
+    tenant, so ownership of the domain named in the report is what authorizes it.
+    """
+    harness.onboard("tenant-a", "a.example")
+    pending = _onboard(harness.sessions, harness.settings, "tenant-c", "c.example", verify=False)
+    harness.source.add(
+        1,
+        build_email(
+            delivered_to=[pending.reporting_address],
+            attachments=[
+                ("r.xml", "text/xml", REPORT_XML.replace(b"a.example", b"c.example")),
+            ],
+        ),
+    )
+
+    assert harness.collector.poll_once() == {Outcome.UNMATCHED: 1}
+    (ingestion,) = harness.ingestions()
+    assert (ingestion.status, ingestion.error_code) == (
+        IngestionStatus.UNMATCHED,
+        "unverified_domain",
+    )
+    assert ingestion.organization_id is None
+    assert harness.count(Attachment) == 0
+
+
 def test_to_header_and_forged_delivery_headers_are_not_trusted(harness: Harness) -> None:
     a = harness.onboard("tenant-a", "a.example")
     harness.source.add(1, build_email(to=a.reporting_address))  # no delivery header
-    other = f"reports+{'b' * 32}@{harness.settings.reporting_domain}"
-    # Sender-forged Delivered-To sits *below* the provider's top-most one.
-    harness.source.add(2, build_email(delivered_to=[other, a.reporting_address]))
+    # Sender-forged Delivered-To sits *below* the provider's top-most one, so the
+    # top-most (a foreign domain) is the one used and the mail is refused.
+    harness.source.add(
+        2, build_email(delivered_to=["reports@someone-else.example", a.reporting_address])
+    )
 
     harness.collector.poll_once()
 
@@ -167,7 +218,12 @@ def test_to_header_and_forged_delivery_headers_are_not_trusted(harness: Harness)
     assert harness.count(Attachment) == 0
 
 
-def test_revoked_address_no_longer_resolves(harness: Harness) -> None:
+def test_rotation_requires_reverification_before_reports_resume(harness: Harness) -> None:
+    """Rotation sends the domain back to PENDING, so reports stop until it reverifies.
+
+    The address itself is shared and unchanged by rotation; what gates ingestion now
+    is the domain's verified state.
+    """
     a = harness.onboard("tenant-a", "a.example")
     with harness.sessions() as db:
         rotated = domain_service.rotate_reporting_endpoint(
@@ -177,10 +233,12 @@ def test_revoked_address_no_longer_resolves(harness: Harness) -> None:
             settings=harness.settings,
         )
         db.commit()
+    assert rotated.reporting_address == a.reporting_address  # same shared address
     harness.source.add(1, build_email(delivered_to=[a.reporting_address]))
-    harness.source.add(2, build_email(delivered_to=[rotated.reporting_address]))
 
-    assert harness.collector.poll_once() == {Outcome.UNMATCHED: 1, Outcome.EXTRACTED: 1}
+    assert harness.collector.poll_once() == {Outcome.UNMATCHED: 1}
+    (ingestion,) = harness.ingestions()
+    assert ingestion.error_code == "unverified_domain"
 
 
 def test_repolling_the_same_message_does_not_duplicate(harness: Harness) -> None:
@@ -226,12 +284,14 @@ def test_malicious_attachments_are_quarantined(harness: Harness) -> None:
     )
 
     assert harness.collector.poll_once() == {Outcome.QUARANTINED: 1}
-    with harness.sessions() as db:
-        attachments = {a.rejection_reason: a for a in db.scalars(select(Attachment))}
-    assert attachments["zip_path_traversal"].status == AttachmentStatus.QUARANTINED
-    assert attachments["xml_dtd_not_allowed"].status == AttachmentStatus.QUARANTINED
-    assert attachments["unsupported_file_type"].status == AttachmentStatus.REJECTED
-    assert all(att.storage_key is None for att in attachments.values())  # nothing stored
+    (ingestion,) = harness.ingestions()
+    assert ingestion.status == IngestionStatus.QUARANTINED
+    # None of these attachments can be read, so no report domain and no tenant. The
+    # reason is recorded on the email because attachments require an organization_id;
+    # a hostile email is still visible here rather than filed as "unverified_domain".
+    assert ingestion.error_code == "unsafe_attachment:zip_path_traversal"
+    assert ingestion.organization_id is None
+    assert harness.count(Attachment) == 0  # cannot be stored without a tenant
     assert harness.count(ProcessingJob) == 0
     assert harness.source.processed == {1}
 

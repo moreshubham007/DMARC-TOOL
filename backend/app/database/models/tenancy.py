@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint, true
+from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint, false, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
@@ -37,6 +37,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     full_name: Mapped[str | None] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(default=True, server_default=true())
     email_verified_at: Mapped[datetime | None]
+    # Platform-wide operator access, crossing every tenant (app/api/deps.py PlatformAdmin).
+    # Never settable through the API; only via the operator-only `app.cli` script.
+    is_platform_admin: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class OrganizationMember(UUIDPrimaryKeyMixin, TimestampMixin, Base):

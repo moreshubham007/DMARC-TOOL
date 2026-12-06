@@ -4,15 +4,28 @@ from the database before doing anything (plan §4.3)."""
 import logging
 import uuid
 
+from celery import Task
 from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
 from app.database.session import get_sessionmaker, session_scope
+from app.ingestion.imap_source import ImapMailSource
+from app.ingestion.storage import LocalFileStorage
+from app.parser.parsedmarc_adapter import ParsedmarcParser
+from app.services import support_service
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
+from app.services.email import get_email_sender, send_safely
 from app.services.errors import NotFoundError
-from app.workers.celery_app import celery_app
-from app.workers.jobs import CeleryDispatcher, dispatch_jobs, jobs_needing_dispatch
+from app.services.report_processing import JobOutcome, process_parse_job
+from app.services.retention import purge_raw_files
+from app.workers.celery_app import PARSE_TASK_NAME, celery_app
+from app.workers.jobs import (
+    CeleryDispatcher,
+    dispatch_jobs,
+    jobs_needing_dispatch,
+    release_stuck_jobs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,9 +75,79 @@ def schedule_dns_rechecks() -> int:
 @celery_app.task(name="app.workers.tasks.requeue_undispatched_jobs")  # type: ignore[untyped-decorator]
 def requeue_undispatched_jobs() -> int:
     with session_scope() as db:
+        release_stuck_jobs(db, max_attempts=MAX_PARSE_ATTEMPTS)
+    with session_scope() as db:
         job_ids = jobs_needing_dispatch(db)
     if not job_ids:
         return 0
     sent = dispatch_jobs(get_sessionmaker(), CeleryDispatcher(), job_ids)
     logger.info("Re-dispatched processing jobs", extra={"count": sent})
     return sent
+
+
+PARSE_RETRY_BACKOFF_SECONDS = (30, 120, 600, 1800)
+MAX_PARSE_ATTEMPTS = len(PARSE_RETRY_BACKOFF_SECONDS) + 1
+
+
+@celery_app.task(  # type: ignore[untyped-decorator]
+    name=PARSE_TASK_NAME,
+    bind=True,
+    max_retries=len(PARSE_RETRY_BACKOFF_SECONDS),
+    soft_time_limit=120,  # parser timeout (plan §7.3); prefork pool only, not -P solo
+    time_limit=180,
+)
+def parse_attachment(self: Task, job_id: str) -> str:
+    """Parse one stored attachment into reports. Safe to receive more than once."""
+    settings = get_settings()
+    result = process_parse_job(
+        get_sessionmaker(),
+        uuid.UUID(job_id),
+        storage=LocalFileStorage(settings.storage_dir),
+        parser=ParsedmarcParser(),
+        settings=settings,
+        max_attempts=MAX_PARSE_ATTEMPTS,
+    )
+    if result.outcome == JobOutcome.RETRY:
+        delay = PARSE_RETRY_BACKOFF_SECONDS[
+            min(self.request.retries, len(PARSE_RETRY_BACKOFF_SECONDS) - 1)
+        ]
+        raise self.retry(countdown=delay)
+    return result.outcome.value
+
+
+@celery_app.task(name="app.workers.tasks.read_support_replies")  # type: ignore[untyped-decorator]
+def read_support_replies() -> int:
+    """Support team email replies -> messages in the customer's chat."""
+    s = get_settings()
+    if not s.support_imap_host:
+        return 0
+    source = ImapMailSource(
+        host=s.support_imap_host,
+        port=s.support_imap_port,
+        username=s.support_imap_username,
+        password=s.support_imap_password.get_secret_value(),
+        folder=s.support_imap_folder,
+    )
+    added = support_service.read_replies(source, get_sessionmaker())
+    if added:
+        logger.info("Support replies added", extra={"count": added})
+    return added
+
+
+@celery_app.task(name="app.workers.tasks.remind_overdue_support")  # type: ignore[untyped-decorator]
+def remind_overdue_support() -> int:
+    if not get_settings().support_email_address:
+        return 0
+    sender = get_email_sender()
+    with session_scope() as db:
+        return support_service.send_overdue_reminders(db, lambda e: send_safely(sender, e))
+
+
+@celery_app.task(name="app.workers.tasks.purge_expired_raw_files")  # type: ignore[untyped-decorator]
+def purge_expired_raw_files() -> int:
+    settings = get_settings()
+    return purge_raw_files(
+        get_sessionmaker(),
+        LocalFileStorage(settings.storage_dir),
+        retention_days=settings.raw_report_retention_days,
+    )

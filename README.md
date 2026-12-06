@@ -5,23 +5,143 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0, 1 and 4 done; Phase 3 done at the service level (its API
-endpoints wait for Phase 2). Phase 2 (authentication and tenancy) is next.
+**Current phase:** Phases 0-8 done; the next step is the first deployment to a real server.
+Features added outside the phase sequence are listed below.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
+Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Features
+
+**For customers** (each organization, by role):
+
+- **Domains:** add a domain to get its reporting address and DNS instructions (with a
+  suggested DMARC record for domains that have none), check DNS, disable and re-enable a
+  domain, and delete one permanently (owner only).
+- **Dashboard:** an authentication health rating (healthy, needs attention or at risk)
+  with the pass rate and its trend, and a "Things to look at" list linking to what
+  needs fixing (failing mail, domains waiting for DNS setup or reports, domains not
+  enforcing DMARC). Also message volume over time, DKIM/SPF alignment, what receivers did
+  with the mail (delivered, quarantined, rejected), how many domains enforce a policy,
+  each domain's DNS, policy and pass rate, the top sending IPs and the newest reports.
+  Pages you have already opened show their last data at once while fresh data loads.
+- **Reports and analytics:** aggregate reports, sending sources and the ingestion log.
+- **Team:** invite members and give them a role (see *Roles and access*).
+- **Billing** (Settings → Billing): see the current plan and usage, pick a plan, apply a
+  discount code, and pay through Razorpay in **rupees or dollars**, whichever the customer
+  chooses. Switching plans credits the unused time of the current period (same currency
+  only).
+- **Updates:** news from the platform admin appears as a full-width coloured bar at the top
+  of every page (red incident, amber maintenance, green new feature, blue info) until the
+  user acknowledges it. The Updates page shows them as a board with "New" and
+  "Acknowledged" columns.
+- **Support chat:** a chat bubble in the bottom-right corner. The customer picks a topic,
+  which opens a request (`REQ-n`) or a case (`CASE-n`). Messages are emailed to the
+  support inbox; the team answers by replying to the email, and the reply appears in the
+  chat. Replies are promised within 4 hours.
+- **Danger zone** (owner only): audit log and ownership transfer.
+- **Layout:** a glossy black header bar across the top (also on the platform admin
+  pages). The side navigation groups its links (Monitor, Manage, Settings), has an
+  organization switcher at the top, and collapses to an icon rail with the header button
+  or **Ctrl+B**; the browser remembers the choice.
+- **Light, dark or system theme:** switch with the theme button in the header; "system"
+  follows the operating system and the choice is remembered.
+
+**For the platform admin** (`/platform/...`, across all tenants):
+
+- **Organizations and users:** create, suspend, reactivate and delete them, and manage
+  membership.
+- **Billing:** create and edit plans with a price in ₹, $ or both and their limits
+  (domains, members, messages per month, history), create and edit discount codes, and
+  assign or cancel a plan for any organization.
+- **Updates:** post, edit and delete updates for all users, and see how many have
+  acknowledged each one and who hasn't.
+- **Support:** every request and case with its status and reply-due time; overdue ones
+  are flagged and the team gets one reminder email. Read conversations and close them.
+
+**Production and operations** (Phase 8; how-to in [DEPLOYMENT.md](DEPLOYMENT.md)):
+
+- **Deployment:** one Linux server with Docker Compose. Nginx serves HTTPS with a Let's
+  Encrypt certificate that renews itself; database migrations run before the API starts;
+  every service restarts on its own after a crash or reboot. The app refuses to start with
+  placeholder or weak production secrets.
+- **Monitoring:** JSON logs from every service, with secrets redacted and a request ID that
+  links the Nginx and API lines. Prometheus and Grafana show a dashboard of API traffic,
+  mailbox polling, the processing queue and DNS checks, and email alerts when the API,
+  database or Redis is down, the mailbox stops being polled, or jobs get stuck or fail.
+- **Backups:** a daily database dump plus the raw report files, each test-restored into a
+  scratch database before it counts, kept 14 days, and a one-command restore.
+- **Data retention:** raw report files are deleted after `RAW_REPORT_RETENTION_DAYS`
+  (default 90); parsed reports and analytics stay.
+- **Job recovery:** jobs whose worker died are re-queued automatically; failed jobs can be
+  listed and retried safely from the server (see *Operator commands*).
+- **Security:** per-IP rate limits in Nginx on top of the app's own limits, a
+  Content-Security-Policy and other security headers, and a tenant isolation test suite
+  that checks every API route against another organization's data.
+- **Performance:** load-tested with 65,000 report records. Several fixes, including
+  storing per-record pass flags and running several API processes (`API_WORKERS`),
+  made the dashboard about 3x faster under load. A database restart gives a short
+  "try again" (`503`) instead of errors.
 
 ## Layout
 
 ```text
-backend/    FastAPI API, (later) IMAP collector and Celery workers - Python 3.11+
-frontend/   Next.js 16 + React + TypeScript + Tailwind
-docker-compose.yml   Local PostgreSQL 16 and Redis 7
-.env.example         Configuration template (copy to .env)
+backend/    FastAPI API, IMAP collector and Celery workers - Python 3.11+
+frontend/   Next.js 16 dashboard - React, TypeScript, Tailwind, shadcn/ui, Recharts
+deploy/     Production config: Nginx, Let's Encrypt, Prometheus, Grafana, backup scripts
+docker-compose.yml        Local PostgreSQL 16 and Redis 7 (development)
+docker-compose.prod.yml   The production stack (see DEPLOYMENT.md)
+.env.example              Development configuration template (copy to .env)
+.env.production.example   Production configuration template
 ```
+
+## Roles and access
+
+Four roles live in `organization_members.role`. They are **per organization**, so the same
+person can be an owner in one and a viewer in another.
+
+| Role | Can do |
+| ---- | ------ |
+| `viewer`  | Read-only: dashboard, domains, reports, sending sources. |
+| `analyst` | Everything a viewer can, plus running a DNS check. |
+| `admin`   | Everything an analyst can, plus managing domains and members - but never owners. |
+| `owner`   | Everything: rename the organization, transfer ownership, view the audit log, delete a domain permanently. |
+
+Two rules cut across all of them:
+
+- Admins cannot grant, change or remove the owner role.
+- An organization always keeps at least one owner; removing or demoting the last one
+  returns `409`.
+
+Roles are defined in [backend/app/services/permissions.py](backend/app/services/permissions.py)
+and enforced on every request by the backend. The frontend copy in
+[frontend/lib/permissions.ts](frontend/lib/permissions.ts) only hides controls - it is not
+what protects anything.
+
+**Platform admin is separate.** `users.is_platform_admin` is a boolean on the user, not a
+role, and belongs to no organization. It grants `/platform/...`, which manages every
+organization and user across all tenants. It can only be granted from a shell on the
+server, never over HTTP:
+
+```bash
+python -m app.cli grant-platform-admin you@example.com
+```
+
+## Operator commands
+
+Run from `backend/` with the venv active (in production:
+`docker compose ... exec api python -m app.cli ...`):
+
+| Command | What it does |
+| ------- | ------------ |
+| `grant-platform-admin EMAIL` / `revoke-platform-admin EMAIL` | Give or take platform admin access |
+| `list-platform-admins` | List platform admins |
+| `failed-jobs [--error-code CODE]` | Failed report-processing jobs, grouped by error, with the latest ones |
+| `retry-jobs (--error-code CODE \| JOB_ID ...)` | Re-queue failed jobs; safe to repeat |
 
 ## Prerequisites
 
 - Python 3.11+
-- Node.js 22+ and npm
+- Node.js 22.12+ and npm (22.11 works, but some tooling warns; see DEVELOPMENT.md Phase 7)
 - Docker Desktop (with Docker Compose v2)
 
 ## First-time setup
@@ -43,6 +163,21 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 `.env` is gitignored - never commit it.
+
+**Support chat (optional):** set `SUPPORT_EMAIL_ADDRESS` (where the team gets messages)
+and the `SUPPORT_IMAP_*` login for the mailbox replies go to (`SUPPORT_REPLY_ADDRESS`,
+default the same). Email replies reach the chat only while the Celery worker **and** beat
+are running (see *Background services*): beat checks the mailbox every minute and the
+worker reads it. Only **unread** emails are picked up, so don't open a reply in that
+mailbox before it has reached the chat (mark it unread again if you did). Reply from an
+address other than `SMTP_FROM_ADDRESS`; mail from that address is treated as the app's
+own notification and ignored.
+
+**Online payments (optional):** set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and
+`RAZORPAY_WEBHOOK_SECRET`. Leave them empty to turn payments off: free plans and plans an
+admin assigns still work. Use test keys in development. Payments in dollars need
+**International payments** enabled on the Razorpay account. Webhook setup is in
+[DEVELOPMENT.md](DEVELOPMENT.md) (*Razorpay payments*, Configuration).
 
 Keep `127.0.0.1` (not `localhost`) as the host in `DATABASE_URL` and `REDIS_URL`. On
 Windows, `localhost` tries IPv6 first, and the connection hangs because the containers
@@ -70,6 +205,14 @@ uvicorn app.main:app --reload --port 8000
 - Readiness (checks PostgreSQL + Redis): <http://localhost:8000/api/v1/health/ready>
 - API docs (development only): <http://localhost:8000/docs>
 
+**Trying the auth API locally:** `POST /api/v1/auth/register`, then open the newest file
+in `data/outbox/` (development writes emails there when `SMTP_HOST` is empty). It's a
+standard `.eml` file, so open it in a mail client or decode it. The body is
+quoted-printable, so a raw `token=3D...` means the token starts after `3D`. Then call
+`POST /api/v1/auth/verify-email` with the token and `POST /api/v1/auth/login`.
+State-changing requests need the `X-CSRF-Token` header (value from the login response
+or the `dmarc_csrf` cookie).
+
 ### 4. Frontend
 
 In a second terminal:
@@ -80,28 +223,44 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:3000>. The page shows whether the API is reachable.
+Open <http://localhost:3000>, create an account and verify it with the link from
+`data/outbox/` (see above). Signing in after that prompts you to name your organization
+(registration no longer asks for one). Then add a domain to get its reporting address
+and DNS instructions.
 
-The frontend reads `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000/api/v1`).
-To override it, put it in `frontend/.env.local`.
+The browser only ever talks to the Next.js server. Next.js forwards `/api/*` to FastAPI,
+so session cookies stay first-party and no CORS setup is needed. The target is
+`API_INTERNAL_URL` (default `http://127.0.0.1:8000`). Next.js reads it from
+`frontend/.env.local` or the environment, not from the root `.env`. In production, Nginx
+sends `/api/*` straight to FastAPI instead.
 
-### 5. Background services (optional for UI work)
+### 5. Background services
 
-Run each in its own terminal from `backend/` with the venv active:
+Optional for most UI work, but **required** for support chat replies, scheduled DNS
+rechecks, overdue-support reminders, re-sending stuck report jobs and deleting expired raw
+files. Run each in its own terminal from `backend/` with the venv active:
 
 ```bash
 # Celery worker: DNS checks and re-sending undispatched jobs
 celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo is required on Windows
 
-# Celery beat: scheduled DNS rechecks and job re-dispatch
+# Celery worker: report parsing (separate queue so parsing can be scaled on its own)
+celery -A app.workers.celery_app worker -Q parsing -l info -P solo
+
+# Celery beat: the schedule (DNS rechecks, job re-dispatch, support replies and
+# reminders, raw file retention)
 celery -A app.workers.celery_app beat -l info
 
 # Mailbox collector: needs IMAP_HOST, IMAP_USERNAME and IMAP_PASSWORD in .env
 python -m app.ingestion.collector
 ```
 
-Parse jobs go to a separate `parsing` queue. Nothing consumes it until the Phase 5
-parser worker exists, and jobs wait safely in PostgreSQL and Redis until then.
+Run only one API dev server: on Windows a second `uvicorn --port 8000` can bind the same
+port, and requests then reach either one at random (a stale one answers `404` for newer
+routes). `netstat -ano | findstr :8000` shows who is listening.
+
+Parse jobs go to the `parsing` queue. On Linux, drop `-P solo` so the parser time limit
+(120 s) is enforced. `-P solo` is only needed on Windows, where time limits don't apply.
 
 **Mailbox requirements** (production): a mailbox used *only* for reports (the collector
 marks messages as read), IMAP over TLS on port 993, delivery of every
@@ -135,13 +294,32 @@ ruff format --check .  # formatting
 mypy app               # type check
 ```
 
+The suite includes a tenant isolation check (`tests/test_tenant_isolation.py`) that calls
+every API route as another organization; a new route that it can't cover makes it fail.
+
 Database tests create a temporary `dmarc_test` database on the same server and drop it
 afterwards. Your development database is never touched. If PostgreSQL isn't running,
-those tests are skipped.
+those tests are skipped. Set `REQUIRE_DATABASE=1` (e.g. in CI) to make that a failure,
+so a run can't look green just because the database was down:
+
+```bash
+REQUIRE_DATABASE=1 pytest
+```
+
+Live Razorpay payment test (from `backend/`, venv active). Unlike `pytest`, this one
+uses your running dev stack and **dev database**: it creates a throwaway user,
+organization and ₹1 plan, pays through Razorpay's real Checkout in test mode, checks the
+result, and deletes everything it created. It needs the API and frontend running,
+Razorpay **test** keys in `.env` (it refuses live keys), and the `agent-browser` CLI:
+
+```bash
+python -m scripts.razorpay_live_test   # 2-3 minutes; PASSED / FAILED + screenshot
+```
 
 Frontend (from `frontend/`):
 
 ```bash
+npm test             # component tests (Vitest + Testing Library, API mocked)
 npm run lint
 npm run typecheck
 npm run build

@@ -1,0 +1,486 @@
+// Mirrors backend/app/schemas/*.py. Keep in sync when the API changes.
+
+export type Role = "owner" | "admin" | "analyst" | "viewer";
+export type DmarcPolicy = "none" | "quarantine" | "reject";
+export type DomainStatus = "pending" | "active" | "disabled";
+export type DnsCheckStatus = "valid" | "missing" | "malformed" | "multiple" | "timeout" | "error";
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+// --- auth / organizations
+export interface OrganizationSummary {
+  slug: string;
+  name: string;
+  role: Role;
+  status: "active" | "suspended";
+}
+
+export interface Me {
+  user: {
+    email: string;
+    full_name: string | null;
+    email_verified: boolean;
+    is_platform_admin: boolean;
+  };
+  organizations: OrganizationSummary[];
+  current_organization: string | null;
+  csrf_token: string;
+  /** Updates from the platform admin this user has not acknowledged yet. */
+  unacknowledged_updates: number;
+}
+
+// --- platform admin (cross-tenant; is_platform_admin only)
+export interface PlatformOrganization {
+  id: string;
+  slug: string;
+  name: string;
+  status: "active" | "suspended";
+  created_at: string;
+  member_count: number;
+  domain_count: number;
+  owner_email: string | null;
+}
+
+export interface PlatformOrgMember {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+}
+
+export interface PlatformOrganizationDetail {
+  id: string;
+  slug: string;
+  name: string;
+  status: "active" | "suspended";
+  created_at: string;
+  domain_count: number;
+  members: PlatformOrgMember[];
+  domain_names: string[];
+}
+
+export interface PlatformUser {
+  id: string;
+  email: string;
+  full_name: string | null;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  email_verified: boolean;
+  created_at: string;
+  organization_count: number;
+}
+
+export interface PlatformUserOrg {
+  slug: string;
+  name: string;
+  role: Role;
+}
+
+export interface PlatformUserDetail {
+  id: string;
+  email: string;
+  full_name: string | null;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  email_verified: boolean;
+  created_at: string;
+  organizations: PlatformUserOrg[];
+}
+
+export interface Member {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+  joined_at: string;
+  is_you: boolean;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  actor_email: string | null;
+  target_type: string | null;
+  target_id: string | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface Message {
+  detail: string;
+}
+
+// --- domains
+export interface Domain {
+  id: string;
+  domain_name: string;
+  status: DomainStatus;
+  dmarc_policy: DmarcPolicy | null;
+  subdomain_policy: DmarcPolicy | null;
+  pct: number | null;
+  dns_checked_at: string | null;
+  created_at: string;
+}
+
+export interface DnsRecordInstruction {
+  record_type: string;
+  name: string;
+  value: string | null;
+  publisher: "customer" | "platform";
+  note: string;
+}
+
+export interface ReportingSetup {
+  domain_name: string;
+  reporting_address: string;
+  dmarc_status: DnsCheckStatus | null;
+  authorization_status: DnsCheckStatus | null;
+  dmarc_record: DnsRecordInstruction;
+  authorization_record: DnsRecordInstruction;
+  dns_record_detected: boolean;
+  verified: boolean;
+  reports_received: boolean;
+  last_checked_at: string | null;
+}
+
+export interface DnsCheck {
+  check_type: "dmarc" | "report_authorization";
+  queried_name: string;
+  status: DnsCheckStatus;
+  value: string | null;
+  detail: string | null;
+  checked_at: string;
+}
+
+// --- analytics
+export interface Period {
+  start: string;
+  end: string;
+}
+
+export interface MessageSummary {
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+  dmarc_pass_rate: number | null;
+  dkim_aligned_pass: number;
+  spf_aligned_pass: number;
+  both_aligned_pass: number;
+  dkim_raw_pass: number;
+  spf_raw_pass: number;
+  disposition_none: number;
+  disposition_quarantine: number;
+  disposition_reject: number;
+}
+
+export interface DomainReportingStatus {
+  id: string;
+  domain_name: string;
+  status: DomainStatus;
+  dmarc_policy: DmarcPolicy | null;
+  dns_checked_at: string | null;
+  reports_received: boolean;
+  last_report_at: string | null;
+  messages: number;
+  dmarc_pass: number;
+}
+
+export interface ReportListItem {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  reporter_org: string;
+  external_report_id: string;
+  date_begin: string;
+  date_end: string;
+  policy_p: DmarcPolicy;
+  records: number;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+}
+
+export interface SourceSummary {
+  source_ip: string;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+  dmarc_pass_rate: number | null;
+  dkim_aligned_pass: number;
+  spf_aligned_pass: number;
+  reports: number;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface Overview {
+  period: Period;
+  domain_id: string | null;
+  summary: MessageSummary;
+  reports: number;
+  domains: DomainReportingStatus[];
+  recent_reports: ReportListItem[];
+  top_sources: SourceSummary[];
+}
+
+export interface TrendPoint {
+  date: string;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+  dkim_aligned_pass: number;
+  spf_aligned_pass: number;
+}
+
+export interface Trends {
+  period: Period;
+  interval: "day" | "week";
+  points: TrendPoint[];
+}
+
+export interface AuthResult {
+  method: "spf" | "dkim";
+  domain: string;
+  result: string;
+  selector: string | null;
+  scope: string | null;
+  human_result: string | null;
+  aligned: boolean | null;
+}
+
+export interface DmarcRecord {
+  id: string;
+  source_ip: string;
+  message_count: number;
+  header_from: string;
+  envelope_from: string | null;
+  envelope_to: string | null;
+  disposition: "none" | "quarantine" | "reject";
+  eval_dkim: "pass" | "fail" | null;
+  eval_spf: "pass" | "fail" | null;
+  dmarc_pass: boolean;
+  override_reasons: { type: string; comment: string }[];
+  auth_results: AuthResult[];
+}
+
+export interface ReportDetail {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  reporter_org: string;
+  reporter_email: string | null;
+  external_report_id: string;
+  date_begin: string;
+  date_end: string;
+  received_at: string;
+  policy: {
+    domain: string;
+    p: DmarcPolicy;
+    sp: DmarcPolicy | null;
+    pct: number | null;
+    adkim: "r" | "s" | null;
+    aspf: "r" | "s" | null;
+    fo: string | null;
+  };
+  summary: MessageSummary;
+  records: Page<DmarcRecord>;
+}
+
+export interface SourceRecord extends DmarcRecord {
+  report_id: string;
+  reporter_org: string;
+  domain_name: string;
+  date_begin: string;
+  date_end: string;
+}
+
+export interface Breakdown {
+  key: string;
+  messages: number;
+  dmarc_pass: number;
+  dmarc_fail: number;
+}
+
+export interface SourceDetail {
+  source_ip: string;
+  period: Period;
+  summary: MessageSummary;
+  header_from: Breakdown[];
+  reporters: Breakdown[];
+  records: Page<SourceRecord>;
+}
+
+export interface IngestionAttachment {
+  filename: string | null;
+  size_bytes: number;
+  detected_type: string | null;
+  status: string;
+  rejection_reason: string | null;
+  job_status: string | null;
+  job_error_code: string | null;
+  reports: number;
+}
+
+export interface IngestionLog {
+  id: string;
+  received_at: string;
+  message_date: string | null;
+  sender: string | null;
+  domain_name: string | null;
+  status: string;
+  error_code: string | null;
+  attachments: IngestionAttachment[];
+}
+
+export type BillingInterval = "monthly" | "yearly";
+export type PlanStatus = "draft" | "active" | "archived";
+export type DiscountType = "percentage" | "fixed";
+export type Currency = "INR" | "USD";
+export type SubscriptionStatus = "active" | "past_due" | "canceled";
+
+export interface Plan {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  /** Minor units (paise, cents) for each currency the plan is sold in. 0 = free. Never a float. */
+  prices: Partial<Record<Currency, number>>;
+  interval: BillingInterval;
+  status: PlanStatus;
+  /** null means unlimited, for every limit below. */
+  max_domains: number | null;
+  max_members: number | null;
+  max_messages_per_month: number | null;
+  history_retention_days: number | null;
+  sort_order: number;
+  subscriber_count: number;
+}
+
+export interface Discount {
+  id: string;
+  code: string;
+  description: string | null;
+  type: DiscountType;
+  /** Basis points: 1000 = 10%. */
+  percent_off_bp: number | null;
+  amount_off_minor: number | null;
+  currency: Currency | null; // fixed discounts only
+  plan_id: string | null;
+  max_redemptions: number | null;
+  times_redeemed: number;
+  expires_at: string | null;
+  is_active: boolean;
+}
+
+export interface PlanUsage {
+  domains_used: number;
+  domains_limit: number | null;
+  members_used: number;
+  members_limit: number | null;
+  max_messages_per_month: number | null;
+  history_retention_days: number | null;
+}
+
+export interface SubscriptionInfo {
+  plan: Plan | null;
+  status: SubscriptionStatus | null;
+  current_period_end: string | null;
+  /** The currency the current period was paid in; null when nothing was paid. */
+  currency: Currency | null;
+  usage: PlanUsage;
+}
+
+/** What switching to a plan costs right now. Minor units of `currency`. */
+export interface Quote {
+  plan_id: string;
+  plan_name: string;
+  currency: Currency;
+  price_minor: number;
+  credit_minor: number;
+  due_minor: number; // 0 = switch without paying
+  discount_code: string | null;
+}
+
+export interface CheckoutResult {
+  status: "switched" | "payment_required";
+  quote: Quote;
+  order: { key_id: string; order_id: string; amount_minor: number; currency: Currency } | null;
+}
+
+// --- updates (posted by the platform admin; "announcements" in the API)
+export type AnnouncementKind = "info" | "feature" | "maintenance" | "incident";
+
+/** An update as the signed-in user sees it. */
+export interface Announcement {
+  id: string;
+  title: string;
+  body: string;
+  kind: AnnouncementKind;
+  created_at: string;
+  acknowledged_at: string | null;
+}
+
+export interface PlatformAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  kind: AnnouncementKind;
+  created_at: string;
+  acknowledged_count: number;
+  /** Active, verified users who had an account when it was posted. */
+  audience_count: number;
+}
+
+export interface AudienceMember {
+  email: string;
+  full_name: string | null;
+  acknowledged_at: string | null;
+}
+
+// --- support chat
+export type SupportTopic =
+  | "question"
+  | "feature_request"
+  | "account_change"
+  | "something_broken"
+  | "billing_problem"
+  | "reports_missing";
+export type SupportStatus = "waiting" | "answered" | "closed";
+
+export interface SupportMessage {
+  author: "customer" | "support";
+  body: string;
+  created_at: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  /** REQ-1042 or CASE-1043 */
+  reference: string;
+  kind: "request" | "case";
+  topic: SupportTopic;
+  status: SupportStatus;
+  created_at: string;
+  updated_at: string;
+  /** Set while waiting on support. */
+  reply_due_at: string | null;
+  overdue: boolean;
+}
+
+export interface SupportTicketDetail extends SupportTicket {
+  messages: SupportMessage[];
+}
+
+export interface PlatformSupportTicket extends SupportTicket {
+  requester_email: string;
+  organization_name: string | null;
+}
+
+export interface PlatformSupportTicketDetail extends PlatformSupportTicket {
+  messages: SupportMessage[];
+}

@@ -10,6 +10,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -65,6 +66,8 @@ class DmarcReport(UUIDPrimaryKeyMixin, CreatedAtMixin, TenantMixin, Base):
             "domain_id",
             "date_begin",
         ),
+        # All-domains dashboards filter by organization and date only.
+        Index("ix_dmarc_reports_organization_id_date_begin", "organization_id", "date_begin"),
         Index("ix_dmarc_reports_attachment_id", "attachment_id"),
         CheckConstraint("date_end >= date_begin", name="date_range"),
         CheckConstraint("policy_pct IS NULL OR policy_pct BETWEEN 0 AND 100", name="pct_range"),
@@ -126,6 +129,11 @@ class DmarcRecord(UUIDPrimaryKeyMixin, TenantMixin, Base):
     # --- Application-derived (plan §8.3) ---
     # True when aligned SPF or aligned DKIM passed. Never computed from raw pass counts.
     derived_dmarc_pass: Mapped[bool]
+    # Any raw (unaligned) DKIM / SPF pass among the record's auth_results, copied at parse
+    # time: the analytics read these instead of probing auth_results for every record, which
+    # made the dashboard ~10x slower (Phase 8 load test). Records never change after insert.
+    dkim_raw_pass: Mapped[bool] = mapped_column(default=False, server_default=false())
+    spf_raw_pass: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class AuthResult(UUIDPrimaryKeyMixin, TenantMixin, Base):

@@ -1,0 +1,5 @@
+# Files used inside Linux containers keep LF line endings on every checkout.
+*.sh text eol=lf
+*.template text eol=lf
+*.yml text eol=lf
+Dockerfile text eol=lf

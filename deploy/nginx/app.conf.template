@@ -1,0 +1,98 @@
+# Rendered by the nginx image at start-up: ${APP_DOMAIN} comes from the environment.
+
+# One JSON object per request. Paths only: query strings can carry tokens.
+log_format json_lines escape=json
+    '{"ts":"$time_iso8601","request_id":"$request_id","client_ip":"$remote_addr",'
+    '"method":"$request_method","path":"$uri","status":$status,'
+    '"bytes":$body_bytes_sent,"duration_s":$request_time,"user_agent":"$http_user_agent"}';
+
+# Per-client limits at the edge, a backstop for floods and scrapers. The API has its own
+# stricter limits on sign-in, sign-up and other sensitive actions; those fail open if Redis
+# is down, these don't depend on it. A dashboard load is ~15 API calls, well inside burst.
+limit_req_zone $binary_remote_addr zone=api:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=auth:10m rate=2r/s;
+limit_req_status 429;
+limit_req_log_level warn;
+
+# Plain HTTP: only Let's Encrypt challenges and a redirect to HTTPS.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${APP_DOMAIN};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name ${APP_DOMAIN};
+
+    ssl_certificate     /etc/letsencrypt/live/${APP_DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${APP_DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    server_tokens off;
+    client_max_body_size 2m;
+
+    # Look containers up through Docker's DNS on each request (cached 10 s), so a
+    # restarted api/frontend with a new IP is found again instead of answering 502.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $api_upstream http://api:8000;
+    set $frontend_upstream http://frontend:3000;
+
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    # Next.js bootstraps with inline scripts, hence 'unsafe-inline' for scripts; the policy
+    # still blocks scripts from other sites, framing, plugins, <base> hijacking and posting
+    # forms elsewhere. Razorpay Checkout needs its script, iframe and API.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+
+    access_log /var/log/nginx/access.log json_lines;
+
+    proxy_http_version 1.1;
+    # Same ID in the Nginx line, the API's log line and the X-Request-ID response header.
+    proxy_set_header X-Request-ID $request_id;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 60s;
+
+    # The API, straight to FastAPI. Next.js never sees these requests.
+    location /api/ {
+        limit_req zone=api burst=100 nodelay;
+        proxy_pass $api_upstream;
+    }
+    location /api/v1/auth/ {
+        limit_req zone=auth burst=20 nodelay;
+        proxy_pass $api_upstream;
+    }
+    # Internal endpoints are never published.
+    location = /api/v1/metrics {
+        return 404;
+    }
+
+    location / {
+        proxy_pass $frontend_upstream;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}

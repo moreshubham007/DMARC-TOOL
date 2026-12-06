@@ -4,10 +4,11 @@ Per message:
  1. Claim (mailbox, folder, UIDVALIDITY, UID) in PostgreSQL - idempotent, and row-locked
     so two collectors never process the same message concurrently.
  2. Size check, fetch, parse headers.
- 3. Resolve the TRUSTED recipient (provider delivery header, not To:) -> token hash ->
-    active reporting endpoint -> organization. Unknown recipients are recorded as
-    `unmatched` and their attachments are never extracted.
- 4. Extract, validate (safety.py) and store attachments; create parse jobs.
+ 3. Check the TRUSTED recipient (provider delivery header, not To:) is our shared
+    reporting address, then read the report's own domain and resolve it to the
+    organization with DNS-verified ownership (domain_owner.py). Mail we cannot
+    attribute is recorded as `unmatched` and nothing is stored for it.
+ 4. Validate (safety.py) and store attachments; create parse jobs.
  5. COMMIT. Only then: dispatch jobs to the queue and mark the IMAP message processed.
 
 A crash anywhere before step 5 leaves the message unprocessed on the server; the next
@@ -38,30 +39,34 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging
 from app.database.models import (
     Attachment,
-    Domain,
     EmailIngestion,
     MailboxAccount,
     ProcessingJob,
-    ReportingEndpoint,
 )
 from app.database.models.enums import (
     AttachmentStatus,
-    DomainStatus,
-    EndpointStatus,
     IngestionStatus,
     JobTaskType,
     MailboxStatus,
 )
 from app.database.session import get_sessionmaker
+from app.ingestion.domain_owner import DomainOwner, resolve_owner
 from app.ingestion.imap_source import ImapError, ImapMailSource
 from app.ingestion.mailbox import CredentialError, ensure_central_mailbox, resolve_credential
-from app.ingestion.mime import extract_attachments, parse_message
+from app.ingestion.mime import Extraction, RawAttachment, extract_attachments, parse_message
 from app.ingestion.recipient import trusted_recipient
-from app.ingestion.safety import AttachmentRejected, SafetyLimits, validate_attachment
+from app.ingestion.safety import (
+    AttachmentRejected,
+    SafetyLimits,
+    extract_xml_documents,
+    validate_attachment,
+)
 from app.ingestion.source import MailSource, MessageRef
 from app.ingestion.storage import AttachmentStorage, LocalFileStorage
+from app.parser.policy_domain import policy_domain_of
 from app.services import reporting_tokens
 from app.workers.jobs import CeleryDispatcher, JobDispatcher, dispatch_jobs
 
@@ -175,7 +180,17 @@ class Collector:
                 logger.error("Mailbox poll failed: %s", type(exc).__name__)
                 self._safe_record_failure()
                 delay = min(max(delay, interval) * 2, MAX_BACKOFF_SECONDS)
+            self._heartbeat()
             stop.wait(delay)
+
+    def _heartbeat(self) -> None:
+        """Show the loop is alive (even while backing off); read by the health check."""
+        path = self._settings.collector_heartbeat_file
+        if path is not None:
+            try:
+                path.touch()
+            except OSError:
+                logger.warning("Could not write the collector heartbeat file")
 
     # ------------------------------------------------------------------ per message
 
@@ -256,17 +271,38 @@ class Collector:
             ingestion.received_at = _header_date(message)
 
             recipient = trusted_recipient(message, settings.imap_recipient_header)
-            endpoint = self._resolve_endpoint(db, recipient) if recipient else None
-            if endpoint is None:
-                code = "no_trusted_recipient" if recipient is None else "unknown_recipient"
-                return self._finish(db, ingestion, IngestionStatus.UNMATCHED, code)
+            if recipient is None:
+                return self._finish(
+                    db, ingestion, IngestionStatus.UNMATCHED, "no_trusted_recipient"
+                )
+            if not reporting_tokens.is_shared_address(
+                recipient, settings.reporting_local_part, settings.reporting_domain
+            ):
+                return self._finish(db, ingestion, IngestionStatus.UNMATCHED, "unknown_recipient")
 
-            ingestion.organization_id = endpoint.organization_id
-            ingestion.reporting_endpoint_id = endpoint.id
+            # Every customer shares one address, so the tenant comes from the report
+            # itself: read its domain before storing anything, because attachments
+            # reference (organization_id, ingestion_id) through a composite FK and
+            # organization_id is NOT NULL.
+            extraction = extract_attachments(message, settings.max_attachments_per_email)
+            owner, reason = self._resolve_owner(db, extraction.attachments)
+            if owner is None:
+                # Attachments cannot be stored without a tenant (organization_id is
+                # NOT NULL), so the reason is recorded on the email row instead.
+                status = (
+                    IngestionStatus.QUARANTINED
+                    if reason.startswith("unsafe_attachment:")
+                    else IngestionStatus.UNMATCHED
+                )
+                return self._finish(db, ingestion, status, reason[:64])
+
+            ingestion.organization_id = owner.organization_id
+            ingestion.reporting_endpoint_id = owner.endpoint_id
+            db.flush()
             if self._is_duplicate_delivery(db, ingestion):
                 return self._finish(db, ingestion, IngestionStatus.DUPLICATE, "duplicate_message")
 
-            job_ids, status, error_code = self._store_attachments(db, ingestion, message)
+            job_ids, status, error_code = self._store_attachments(db, ingestion, extraction)
             ingestion.status = status
             ingestion.error_code = error_code
             db.commit()
@@ -274,7 +310,7 @@ class Collector:
                 "Email ingested",
                 extra={
                     "ingestion_id": str(ingestion.id),
-                    "endpoint_id": str(endpoint.id),
+                    "domain": owner.domain_name,
                     "status": status.value,
                     "jobs": len(job_ids),
                 },
@@ -282,10 +318,9 @@ class Collector:
             return _STATUS_OUTCOME[status], job_ids, True
 
     def _store_attachments(
-        self, db: Session, ingestion: EmailIngestion, message: EmailMessage
+        self, db: Session, ingestion: EmailIngestion, extraction: Extraction
     ) -> tuple[list[uuid.UUID], IngestionStatus, str | None]:
         assert ingestion.organization_id is not None  # noqa: S101 - set by caller
-        extraction = extract_attachments(message, self._settings.max_attachments_per_email)
         job_ids: list[uuid.UUID] = []
         seen: set[str] = set()
         quarantined = 0
@@ -373,25 +408,36 @@ class Collector:
 
     # ------------------------------------------------------------------ lookups
 
-    def _resolve_endpoint(self, db: Session, address: str) -> ReportingEndpoint | None:
-        token = reporting_tokens.extract_token(
-            address, self._settings.reporting_local_part, self._settings.reporting_domain
-        )
-        if token is None:
-            return None
-        return db.scalar(
-            select(ReportingEndpoint)
-            .join(
-                Domain,
-                (Domain.organization_id == ReportingEndpoint.organization_id)
-                & (Domain.id == ReportingEndpoint.domain_id),
-            )
-            .where(
-                ReportingEndpoint.recipient_token_hash == reporting_tokens.hash_token(token),
-                ReportingEndpoint.status == EndpointStatus.ACTIVE,
-                Domain.status != DomainStatus.DISABLED,
-            )
-        )
+    def _resolve_owner(
+        self, db: Session, attachments: list[RawAttachment]
+    ) -> tuple[DomainOwner | None, str]:
+        """Owning organization of the first attachment that names a verified domain.
+
+        Parsing happens here, before anything is stored, because the tenant is not
+        known until the report is read; decompression stays inside the same safety
+        limits the parse worker uses later. Returns the owner and, when there is
+        none, the reason to record: an unsafe or unreadable attachment is reported
+        separately from a domain nobody has verified, so a hostile email is not
+        filed under the same code as an unconfigured customer.
+        """
+        unsafe: str | None = None
+        for item in attachments:
+            try:
+                _, documents = extract_xml_documents(item.payload, self._limits)
+            except AttachmentRejected as rejected:
+                if rejected.quarantine and unsafe is None:
+                    unsafe = rejected.reason
+                continue
+            for document in documents:
+                domain = policy_domain_of(document)
+                if domain is None:
+                    continue
+                owner = resolve_owner(db, domain)
+                if owner is not None:
+                    return owner, ""
+        if unsafe is not None:
+            return None, f"unsafe_attachment:{unsafe}"
+        return None, "unverified_domain"
 
     def _is_duplicate_delivery(self, db: Session, ingestion: EmailIngestion) -> bool:
         if not ingestion.message_id:
@@ -439,8 +485,8 @@ class Collector:
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = get_settings()
+    configure_logging(settings)
     try:
         password = resolve_credential("setting:IMAP_PASSWORD", settings)
     except CredentialError:

@@ -1,7 +1,10 @@
 """All ORM models. Importing this package registers every table on Base.metadata."""
 
+from app.database.models.announcement import Announcement, AnnouncementAcknowledgement
 from app.database.models.audit import AuditLog
+from app.database.models.auth import OrganizationInvitation, UserSession, UserToken
 from app.database.models.base import Base
+from app.database.models.billing import Discount, Payment, Plan, Subscription
 from app.database.models.domain import DnsCheck, Domain, ReportingEndpoint
 from app.database.models.ingestion import (
     Attachment,
@@ -10,13 +13,17 @@ from app.database.models.ingestion import (
     ProcessingJob,
 )
 from app.database.models.report import AuthResult, DmarcRecord, DmarcReport
+from app.database.models.support import SupportMessage, SupportTicket
 from app.database.models.tenancy import Organization, OrganizationMember, User
 
 __all__ = [
+    "Announcement",
+    "AnnouncementAcknowledgement",
     "Attachment",
     "AuditLog",
     "AuthResult",
     "Base",
+    "Discount",
     "DmarcRecord",
     "DmarcReport",
     "DnsCheck",
@@ -24,8 +31,16 @@ __all__ = [
     "EmailIngestion",
     "MailboxAccount",
     "Organization",
+    "OrganizationInvitation",
     "OrganizationMember",
+    "Payment",
+    "Plan",
     "ProcessingJob",
     "ReportingEndpoint",
+    "Subscription",
+    "SupportMessage",
+    "SupportTicket",
     "User",
+    "UserSession",
+    "UserToken",
 ]

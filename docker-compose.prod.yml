@@ -1,0 +1,221 @@
+# Production: everything on one Linux server. See DEPLOYMENT.md.
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+# Settings and secrets come from .env.production on the server (never committed).
+# Only Nginx publishes ports; every other service is on the internal network.
+
+x-backend: &backend
+  image: dmarc-backend:${APP_VERSION:-latest}
+  env_file: .env.production
+  environment:
+    APP_ENV: production
+  restart: unless-stopped
+  volumes:
+    - app_data:/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env.production}
+    volumes:
+      - ./deploy/nginx/app.conf.template:/etc/nginx/templates/app.conf.template:ro
+      - letsencrypt:/etc/letsencrypt
+      - certbot_www:/var/www/certbot:ro
+    # Reload every 6 hours so renewed certificates are picked up.
+    command: ["/bin/sh", "-c", "while :; do sleep 6h; nginx -s reload; done & exec /docker-entrypoint.sh nginx -g 'daemon off;'"]
+    depends_on:
+      - api
+      - frontend
+
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    # Renews certificates that are within 30 days of expiry; checks twice a day.
+    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done"]
+
+  frontend:
+    image: dmarc-frontend:${APP_VERSION:-latest}
+    build: ./frontend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # One-shot: applies database migrations, then exits. The API waits for it.
+  # Also the one service that builds dmarc-backend; the others run the same image.
+  migrate:
+    <<: *backend
+    build: ./backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *backend
+    environment:
+      APP_ENV: production
+      # Uvicorn worker processes; about one per CPU core. One process is limited to one core
+      # by Python's GIL (Phase 8 load test).
+      WEB_CONCURRENCY: ${API_WORKERS:-2}
+      # Uvicorn restarts a worker that misses a 5 s ping; under load a busy (not hung) worker
+      # did, dropping its in-flight requests (Phase 8 load test).
+      UVICORN_TIMEOUT_WORKER_HEALTHCHECK: "30"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics
+    tmpfs:
+      - /tmp/metrics
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "default", "-l", "info"]
+    healthcheck: &celery-health
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d celery@$$HOSTNAME --timeout 10"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+
+  worker-parsing:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "parsing", "-l", "info"]
+    healthcheck: *celery-health
+
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "-l", "info", "--schedule", "/tmp/celerybeat-schedule"]
+
+  collector:
+    <<: *backend
+    command: ["python", "-m", "app.ingestion.collector"]
+    environment:
+      APP_ENV: production
+      COLLECTOR_HEARTBEAT_FILE: /tmp/collector-heartbeat
+    # The loop touches the file every poll, even while backing off (at most 15 minutes).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/collector-heartbeat') > 1200)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # --- Monitoring: Prometheus scrapes the API; Grafana shows dashboards and emails alerts.
+  # Grafana listens on the server's loopback only: open it through an SSH tunnel
+  # (DEPLOYMENT.md, Monitoring). Neither is reachable from the internet.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env.production}
+      GF_SERVER_ROOT_URL: http://localhost:3001
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: ${SMTP_HOST}:${SMTP_PORT:-587}
+      GF_SMTP_USER: ${SMTP_USERNAME:-}
+      GF_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      GF_SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS}
+      ALERT_EMAIL: ${ALERT_EMAIL:?set ALERT_EMAIL in .env.production}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env.production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env.production}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Daily database dump + raw report files into ./backups on the host, each dump test-restored
+  # into a scratch database. Copy ./backups off the server (DEPLOYMENT.md, "Backups").
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command: ["sh", "/scripts/schedule.sh"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      BACKUP_HOUR: ${BACKUP_HOUR:-2}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./deploy/backup:/scripts:ro
+      - ./backups:/backups
+      - app_data:/data
+    healthcheck:
+      # Unhealthy when the last good backup is more than 26 hours old.
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(cat /backups/last-success) )) -lt 93600"]
+      interval: 5m
+      timeout: 5s
+      start_period: 15m
+    depends_on:
+      # Its first backup runs at start: wait for the schema, or the restore check fails.
+      migrate:
+        condition: service_completed_successfully
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:
+  app_data:
+  letsencrypt:
+  certbot_www:
+  prometheus_data:
+  grafana_data:

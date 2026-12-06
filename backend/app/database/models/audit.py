@@ -12,7 +12,11 @@ class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     """Append-only record of security-relevant actions.
 
     organization_id is NULL for account-level events (e.g. login) that are not
-    tied to one tenant. actor_user_id is NULL for system actions.
+    tied to one tenant, OR because the organization a row once referred to was
+    later deleted by a platform admin (app/services/platform_admin_service.py).
+    actor_user_id is NULL for system actions, or because that user was later
+    deleted. Both FKs are ON DELETE SET NULL rather than RESTRICT: a deletion
+    there must never be blocked by (and must never destroy) this audit trail.
     """
 
     __tablename__ = "audit_logs"
@@ -22,10 +26,10 @@ class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
 
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("organizations.id", ondelete="RESTRICT")
+        ForeignKey("organizations.id", ondelete="SET NULL")
     )
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT")
+        ForeignKey("users.id", ondelete="SET NULL")
     )
     action: Mapped[str] = mapped_column(String(100))  # e.g. "domain.created"
     target_type: Mapped[str | None] = mapped_column(String(50))
