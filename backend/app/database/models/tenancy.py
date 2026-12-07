@@ -26,6 +26,7 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     trial_ends_at: Mapped[datetime] = mapped_column(
         server_default=text("now() + interval '14 days'")
     )
+    trial_reminder_sent_at: Mapped[datetime | None]
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):

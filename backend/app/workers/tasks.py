@@ -12,7 +12,7 @@ from app.database.session import get_sessionmaker, session_scope
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
-from app.services import support_service
+from app.services import billing_service, support_service
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
@@ -141,6 +141,13 @@ def remind_overdue_support() -> int:
     sender = get_email_sender()
     with session_scope() as db:
         return support_service.send_overdue_reminders(db, lambda e: send_safely(sender, e))
+
+
+@celery_app.task(name="app.workers.tasks.send_trial_reminders")  # type: ignore[untyped-decorator]
+def send_trial_reminders() -> int:
+    sender = get_email_sender()
+    with session_scope() as db:
+        return billing_service.send_trial_reminders(db, lambda e: send_safely(sender, e))
 
 
 @celery_app.task(name="app.workers.tasks.purge_expired_raw_files")  # type: ignore[untyped-decorator]

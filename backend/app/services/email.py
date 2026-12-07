@@ -10,6 +10,7 @@ import smtplib
 import ssl
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Protocol
@@ -140,6 +141,18 @@ def account_created_email(to: str, token: str, days: int) -> OutgoingEmail:
         f"{_link('/reset-password', token)}\n\n"
         f"This link expires in {days} days and can be used once. Afterwards, use "
         "'Forgot password?' on the sign-in page to get a new one.",
+    )
+
+
+def trial_ending_email(to: str, organization_name: str, ends_at: datetime) -> OutgoingEmail:
+    billing = f"{get_settings().frontend_base_url.rstrip('/')}/settings/billing"
+    return OutgoingEmail(
+        to,
+        f"Your DMARC Analyzer trial ends on {ends_at:%d %b %Y}",
+        f"The free trial for {organization_name} ends on {ends_at:%d %b %Y}.\n\n"
+        "After that, the free tier allows 1 domain and 1 member. Nothing is deleted: "
+        "your domains and reports stay, but you cannot add more domains or members.\n\n"
+        f"To keep everything unlimited, choose a plan here:\n\n{billing}\n",
     )
 
 

@@ -12,6 +12,7 @@ there is no float anywhere in this module.
 """
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,10 +36,12 @@ from app.database.models.enums import (
     BillingInterval,
     DiscountType,
     MemberRole,
+    OrganizationStatus,
     PlanStatus,
     SubscriptionStatus,
 )
 from app.services.audit import record_audit
+from app.services.email import OutgoingEmail, trial_ending_email
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 
 # An organization with no subscription row is unlimited until Organization.trial_ends_at
@@ -47,6 +50,7 @@ from app.services.errors import ConflictError, NotFoundError, ValidationError
 # Organizations owned by a platform admin are never limited.
 # Every enforcement path reads these through limits_for().
 EXPIRY_GRACE_DAYS = 3
+TRIAL_REMINDER_DAYS = 3  # owners are emailed this many days before the trial ends
 DEFAULT_MAX_DOMAINS: int | None = 1
 DEFAULT_MAX_MEMBERS: int | None = 1
 DEFAULT_MAX_MESSAGES_PER_MONTH: int | None = None
@@ -537,6 +541,43 @@ def _owned_by_platform_admin(db: Session, organization_id: uuid.UUID) -> bool:
         )
         is not None
     )
+
+
+def send_trial_reminders(
+    db: Session, send: Callable[[OutgoingEmail], None], now: datetime | None = None
+) -> int:
+    """Email the owners of each active organization whose trial ends within
+    TRIAL_REMINDER_DAYS, once per organization. Returns the number of emails sent."""
+    now = now or datetime.now(UTC)
+    orgs = db.scalars(
+        select(Organization).where(
+            Organization.status == OrganizationStatus.ACTIVE,
+            Organization.trial_reminder_sent_at.is_(None),
+            Organization.trial_ends_at > now,
+            Organization.trial_ends_at <= now + timedelta(days=TRIAL_REMINDER_DAYS),
+            ~select(Subscription.id)
+            .where(Subscription.organization_id == Organization.id)
+            .exists(),
+        )
+    ).all()
+    sent = 0
+    for org in orgs:
+        if not _owned_by_platform_admin(db, org.id):  # never limited, nothing to warn about
+            owners = db.scalars(
+                select(User.email)
+                .join(OrganizationMember, OrganizationMember.user_id == User.id)
+                .where(
+                    OrganizationMember.organization_id == org.id,
+                    OrganizationMember.role == MemberRole.OWNER,
+                    User.is_active,
+                )
+            ).all()
+            for email in owners:
+                send(trial_ending_email(email, org.name, org.trial_ends_at))
+                sent += 1
+        org.trial_reminder_sent_at = now
+    db.flush()
+    return sent
 
 
 def limits_for(db: Session, organization_id: uuid.UUID) -> PlanLimits:

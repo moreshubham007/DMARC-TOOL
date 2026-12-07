@@ -58,6 +58,10 @@ def create_celery() -> Celery:
                 "task": "app.workers.tasks.purge_expired_raw_files",
                 "schedule": timedelta(days=1),
             },
+            "send-trial-reminders": {
+                "task": "app.workers.tasks.send_trial_reminders",
+                "schedule": timedelta(hours=1),
+            },
             "remind-overdue-support": {
                 "task": "app.workers.tasks.remind_overdue_support",
                 "schedule": timedelta(minutes=5),

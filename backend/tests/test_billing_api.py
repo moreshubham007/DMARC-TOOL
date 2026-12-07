@@ -13,8 +13,11 @@ from app.database.models import Organization, User
 from app.services.billing_service import (
     EXPIRY_GRACE_DAYS,
     FREE_TIER,
+    TRIAL_REMINDER_DAYS,
     apply_discount,
+    send_trial_reminders,
 )
+from app.services.email import OutgoingEmail
 from tests.conftest import ApiHarness
 
 pytestmark = pytest.mark.integration
@@ -389,6 +392,26 @@ def test_platform_admin_organization_is_never_limited(admin: TestClient, api: Ap
     assert admin.get(f"{API}/billing/subscription").json()["usage"]["domains_limit"] is None
     for i in range(3):
         assert admin.post(f"{API}/domains", json={"domain": f"root{i}.example"}).status_code == 201
+
+
+def test_trial_reminder_is_sent_once_to_owners_near_the_end(
+    owner: TestClient, admin: TestClient, api: ApiHarness
+) -> None:
+    sent: list[OutgoingEmail] = []
+    soon = datetime.now(UTC) + timedelta(days=TRIAL_REMINDER_DAYS - 1)
+    with api.sessions() as db:
+        # Too early: 14 days left.
+        assert send_trial_reminders(db, sent.append) == 0
+        for org in db.scalars(select(Organization)).all():  # Acme and the admin's Root
+            org.trial_ends_at = soon
+        db.commit()
+        assert send_trial_reminders(db, sent.append) == 1  # Root is admin-owned: skipped
+        assert send_trial_reminders(db, sent.append) == 0  # once only
+        db.commit()
+    [email] = sent
+    assert email.to == "owner@acme.example"
+    assert "trial ends" in email.subject and "Acme" in email.body
+    assert "/settings/billing" in email.body
 
 
 def test_expired_paid_period_falls_back_after_grace(
