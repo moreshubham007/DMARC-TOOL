@@ -134,6 +134,7 @@ class SubscriptionOut(BaseModel):
     plan: PlanOut | None  # null on the implicit free tier
     status: SubscriptionStatus | None
     current_period_end: datetime | None
+    trial_ends_at: datetime | None  # set only during the free trial
     currency: str | None  # what the current period was paid in; null if nothing was paid
     usage: PlanUsage
 

@@ -304,6 +304,7 @@ def _subscription_out(db: DbSession, organization_id: uuid.UUID) -> Subscription
         plan=_plan_out(plan) if plan else None,
         status=subscription.status if subscription else None,
         current_period_end=subscription.current_period_end if subscription else None,
+        trial_ends_at=billing.trial_ends_at(db, organization_id),
         currency=subscription.period_currency if subscription else None,
         usage=PlanUsage(
             domains_used=int(domains or 0),

@@ -101,7 +101,13 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
           </dl>
         ) : (
           <p className="text-sm text-muted-foreground">
-            No plan assigned, so nothing is limited.
+            {!info
+              ? null
+              : info.trial_ends_at
+                ? `No plan assigned. On the free trial (nothing limited) until ${formatDate(info.trial_ends_at)}.`
+                : info.usage.domains_limit === null
+                  ? "No plan assigned, so nothing is limited."
+                  : "No plan assigned, so the free tier applies: 1 domain and 1 member."}
           </p>
         )}
         <div className="flex flex-wrap items-end gap-2">

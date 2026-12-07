@@ -13,7 +13,7 @@ there is no float anywhere in this module.
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -34,21 +34,21 @@ from app.database.models.billing import PRICE_COLUMNS
 from app.database.models.enums import (
     BillingInterval,
     DiscountType,
+    MemberRole,
     PlanStatus,
     SubscriptionStatus,
 )
 from app.services.audit import record_audit
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 
-# An organization with no subscription row is UNLIMITED, by product decision: limits
-# apply only once an operator puts it on a plan. This keeps every organization created
-# before billing existed working untouched, and makes assigning a plan the single,
-# visible moment where a customer becomes limited.
-#
-# To introduce a real free tier later, give these numbers and nothing else changes:
-# every enforcement path already reads them through limits_for().
-DEFAULT_MAX_DOMAINS: int | None = None
-DEFAULT_MAX_MEMBERS: int | None = None
+# An organization with no subscription row is unlimited until Organization.trial_ends_at
+# (14 days after it was created), then gets the free tier below. A canceled subscription,
+# or a paid one whose period ended more than EXPIRY_GRACE_DAYS ago, also falls back to it.
+# Organizations owned by a platform admin are never limited.
+# Every enforcement path reads these through limits_for().
+EXPIRY_GRACE_DAYS = 3
+DEFAULT_MAX_DOMAINS: int | None = 1
+DEFAULT_MAX_MEMBERS: int | None = 1
 DEFAULT_MAX_MESSAGES_PER_MONTH: int | None = None
 DEFAULT_HISTORY_RETENTION_DAYS: int | None = None
 
@@ -71,7 +71,16 @@ FREE_TIER = PlanLimits(
     history_retention_days=DEFAULT_HISTORY_RETENTION_DAYS,
     plan_name=None,
 )
-"""Limits for an organization with no (or a canceled) subscription."""
+"""Limits for an organization past its trial with no (or a canceled/expired) subscription."""
+
+UNLIMITED = PlanLimits(
+    max_domains=None,
+    max_members=None,
+    max_messages_per_month=None,
+    history_retention_days=None,
+    plan_name=None,
+)
+"""Limits during the trial and for organizations owned by a platform admin."""
 
 
 # --------------------------------------------------------------------------- helpers
@@ -506,17 +515,47 @@ def get_subscription(db: Session, organization_id: uuid.UUID) -> Subscription | 
     return db.scalar(select(Subscription).where(Subscription.organization_id == organization_id))
 
 
+def trial_ends_at(db: Session, organization_id: uuid.UUID) -> datetime | None:
+    """End of the trial, or None once it is over or the organization ever had a subscription."""
+    if get_subscription(db, organization_id) is not None:
+        return None
+    end = db.scalar(select(Organization.trial_ends_at).where(Organization.id == organization_id))
+    return end if end is not None and end > datetime.now(UTC) else None
+
+
+def _owned_by_platform_admin(db: Session, organization_id: uuid.UUID) -> bool:
+    return (
+        db.scalar(
+            select(OrganizationMember.id)
+            .join(User, User.id == OrganizationMember.user_id)
+            .where(
+                OrganizationMember.organization_id == organization_id,
+                OrganizationMember.role == MemberRole.OWNER,
+                User.is_platform_admin,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def limits_for(db: Session, organization_id: uuid.UUID) -> PlanLimits:
-    """Effective limits. No subscription, or a canceled one, means the free tier."""
+    """Effective limits: admin-owned → unlimited; no subscription → trial, then free tier;
+    canceled or expired past the grace period → free tier; otherwise the plan's limits."""
+    if _owned_by_platform_admin(db, organization_id):
+        return UNLIMITED
     row = db.execute(
         select(Subscription, Plan)
         .join(Plan, Plan.id == Subscription.plan_id)
         .where(Subscription.organization_id == organization_id)
     ).first()
     if row is None:
-        return FREE_TIER
+        return UNLIMITED if trial_ends_at(db, organization_id) else FREE_TIER
     subscription, plan = row
     if subscription.status == SubscriptionStatus.CANCELED:
+        return FREE_TIER
+    end = subscription.current_period_end
+    if end is not None and end + timedelta(days=EXPIRY_GRACE_DAYS) <= datetime.now(UTC):
         return FREE_TIER
     return PlanLimits(
         max_domains=plan.max_domains,

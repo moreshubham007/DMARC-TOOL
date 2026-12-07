@@ -3,12 +3,18 @@
 Money is integer paise throughout; every assertion here is on exact integers.
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.database.models import User
-from app.services.billing_service import FREE_TIER, apply_discount
+from app.database.models import Organization, User
+from app.services.billing_service import (
+    EXPIRY_GRACE_DAYS,
+    FREE_TIER,
+    apply_discount,
+)
 from tests.conftest import ApiHarness
 
 pytestmark = pytest.mark.integration
@@ -350,17 +356,58 @@ def test_editing_a_discount_checks_it_like_a_new_one(admin: TestClient) -> None:
 # --------------------------------------------------------------------------- subscriptions
 
 
-def test_organization_without_a_subscription_is_unlimited(owner: TestClient) -> None:
-    """Product decision: no subscription means no limits, so organizations that predate
-    billing keep working. Limits begin only when an operator assigns a plan."""
+def _end_trial(api: ApiHarness, name: str) -> None:
+    with api.sessions() as db:
+        org = db.scalars(select(Organization).where(Organization.name == name)).one()
+        org.trial_ends_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+
+
+def test_new_organization_gets_an_unlimited_trial(owner: TestClient) -> None:
     body = owner.get(f"{API}/billing/subscription").json()
     assert body["plan"] is None and body["status"] is None
-    assert body["usage"]["domains_limit"] is None == FREE_TIER.max_domains
-    assert body["usage"]["members_limit"] is None == FREE_TIER.max_members
-    assert body["usage"]["domains_used"] == 0
+    assert body["trial_ends_at"] is not None
+    assert body["usage"]["domains_limit"] is None and body["usage"]["members_limit"] is None
     # ...and that is really unenforced, not merely displayed as null.
     for i in range(3):
-        assert owner.post(f"{API}/domains", json={"domain": f"free{i}.example"}).status_code == 201
+        assert owner.post(f"{API}/domains", json={"domain": f"trial{i}.example"}).status_code == 201
+
+
+def test_after_the_trial_the_free_tier_applies(owner: TestClient, api: ApiHarness) -> None:
+    assert owner.post(f"{API}/domains", json={"domain": "one.example"}).status_code == 201
+    _end_trial(api, "Acme")
+    body = owner.get(f"{API}/billing/subscription").json()
+    assert body["trial_ends_at"] is None
+    assert body["usage"]["domains_limit"] == FREE_TIER.max_domains == 1
+    assert body["usage"]["members_limit"] == FREE_TIER.max_members == 1
+    blocked = owner.post(f"{API}/domains", json={"domain": "two.example"})
+    assert blocked.status_code == 409 and "allows 1 domain" in blocked.json()["detail"]
+
+
+def test_platform_admin_organization_is_never_limited(admin: TestClient, api: ApiHarness) -> None:
+    _end_trial(api, "Root")
+    assert admin.get(f"{API}/billing/subscription").json()["usage"]["domains_limit"] is None
+    for i in range(3):
+        assert admin.post(f"{API}/domains", json={"domain": f"root{i}.example"}).status_code == 201
+
+
+def test_expired_paid_period_falls_back_after_grace(
+    admin: TestClient, owner: TestClient, api: ApiHarness
+) -> None:
+    big = _plan(admin, name="Big", max_domains=None)
+    org_id = admin.get(f"{API}/platform/organizations", params={"search": "acme"}).json()["items"][
+        0
+    ]["id"]
+    path = f"{API}/platform/organizations/{org_id}/subscription"
+    within_grace = datetime.now(UTC) - timedelta(days=EXPIRY_GRACE_DAYS - 1)
+    admin.put(path, json={"plan_id": big["id"], "current_period_end": within_grace.isoformat()})
+    assert owner.get(f"{API}/billing/subscription").json()["usage"]["domains_limit"] is None
+
+    past_grace = datetime.now(UTC) - timedelta(days=EXPIRY_GRACE_DAYS + 1)
+    admin.put(path, json={"plan_id": big["id"], "current_period_end": past_grace.isoformat()})
+    body = owner.get(f"{API}/billing/subscription").json()
+    assert body["usage"]["domains_limit"] == FREE_TIER.max_domains
+    assert body["trial_ends_at"] is None  # having had a subscription ends the trial
 
 
 def test_assign_change_and_cancel(admin: TestClient, owner: TestClient) -> None:
@@ -381,7 +428,7 @@ def test_assign_change_and_cancel(admin: TestClient, owner: TestClient) -> None:
     # Canceled falls back to the free tier, it does not grant unlimited.
     after = owner.get(f"{API}/billing/subscription").json()
     assert after["status"] == "canceled"
-    assert after["usage"]["domains_limit"] == FREE_TIER.max_domains  # back to unlimited
+    assert after["usage"]["domains_limit"] == FREE_TIER.max_domains
 
 
 def test_assign_rejects_unknown_ids(admin: TestClient) -> None:

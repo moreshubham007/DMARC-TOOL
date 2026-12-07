@@ -390,6 +390,8 @@ export interface SubscriptionInfo {
   plan: Plan | null;
   status: SubscriptionStatus | null;
   current_period_end: string | null;
+  /** End of the free trial; null when there is no trial running. */
+  trial_ends_at: string | null;
   /** The currency the current period was paid in; null when nothing was paid. */
   currency: Currency | null;
   usage: PlanUsage;

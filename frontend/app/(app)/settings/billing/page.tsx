@@ -52,13 +52,17 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          {info.plan ? info.plan.name : "No plan"}
+          {info.plan ? info.plan.name : info.trial_ends_at ? "Free trial" : "Free"}
           {info.status === "canceled" && <Badge variant="destructive">canceled</Badge>}
           {expired && info.status !== "canceled" && <Badge variant="destructive">expired</Badge>}
         </CardTitle>
         <CardDescription>
           {!info.plan
-            ? "You are not on a plan yet, so nothing is limited."
+            ? info.trial_ends_at
+              ? `Everything is unlimited until ${formatDate(info.trial_ends_at)}. After that the free tier allows 1 domain and 1 member.`
+              : info.usage.domains_limit === null
+                ? "Nothing is limited."
+                : "The free tier allows 1 domain and 1 member. Choose a plan below for more."
             : info.current_period_end
               ? expired
                 ? `Your paid period ended on ${formatDate(info.current_period_end)}. Choose a plan below to renew.`

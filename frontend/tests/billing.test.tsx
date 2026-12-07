@@ -298,6 +298,7 @@ const onPro: SubscriptionInfo = {
   plan: pro,
   status: "active",
   current_period_end: null,
+  trial_ends_at: null,
   currency: null, // assigned by an operator, not paid
   usage: {
     domains_used: 3,
@@ -376,6 +377,7 @@ describe("organization subscription panel", () => {
         plan: null,
         status: null,
         current_period_end: null,
+        trial_ends_at: null,
         usage: {
           domains_used: 3,
           domains_limit: null,

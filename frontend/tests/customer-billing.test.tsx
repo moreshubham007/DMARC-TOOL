@@ -33,6 +33,7 @@ const onBasic: SubscriptionInfo = {
   plan: basic,
   status: "active",
   current_period_end: "2099-01-15T00:00:00Z",
+  trial_ends_at: null,
   currency: "INR",
   usage: {
     domains_used: 1,

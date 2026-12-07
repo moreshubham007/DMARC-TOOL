@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint, false, true
+from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint, false, text, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
@@ -20,6 +20,11 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         str_enum(OrganizationStatus, "status"),
         default=OrganizationStatus.ACTIVE,
         server_default=OrganizationStatus.ACTIVE.value,
+    )
+    # Unlimited until then if the organization has never had a subscription
+    # (billing_service.limits_for). Set by the database so every insert path gets it.
+    trial_ends_at: Mapped[datetime] = mapped_column(
+        server_default=text("now() + interval '14 days'")
     )
 
 
