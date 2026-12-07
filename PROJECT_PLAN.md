@@ -1324,3 +1324,88 @@ dashboard until the foundation and database migration are working.
 **Expected result:** A locally runnable project with a working frontend,
 FastAPI backend, PostgreSQL, Redis, complete initial schema migration
 and documented developer setup.
+
+------------------------------------------------------------------------
+
+## 20. Future roadmap (not in v1 scope)
+
+Ideas agreed for later. Nothing here is approved for implementation:
+each item needs the product owner to move it into scope (§1.2/§1.3)
+first, following §16 "Architecture change process". Items already
+listed as out of scope in §1.3 are marked (§1.3).
+
+### 20.1 Positioning
+
+Deliverability monitoring for email-marketing agencies: many client
+domains, white-label reports, priced per client domain with public
+prices.
+
+### 20.2 Deliverability --- builds on data already collected
+
+1.  Authentication health score per domain: SPF (including the
+    10-lookup limit), DKIM key strength, DMARC, BIMI readiness (§1.3
+    for BIMI).
+2.  Sender inventory: name each sending service from report IPs and
+    DKIM selectors, marked aligned or not aligned.
+3.  Path to `p=reject`: a step-by-step policy advisor showing what
+    blocks the next step.
+4.  Bulk-sender compliance check (Google, Yahoo, Microsoft) with a PDF
+    report.
+5.  Alerts: authentication breaks, a new unknown sender, a DNS record
+    changed or removed; delivered by email and webhook.
+
+### 20.3 Deliverability --- new data sources
+
+6.  Blocklist monitoring of sending IPs and domains (DNS-based lists),
+    daily, with alerts.
+7.  Gmail spam rate from Google Postmaster Tools v2 per domain; alert
+    above 0.1% (Gmail's limit is 0.3%).
+8.  Microsoft SNDS IP reputation.
+9.  TLS-RPT ingestion and hosted MTA-STS policies (§1.3).
+
+### 20.4 Active testing (later, or through a partner)
+
+10. Inbox placement (seed) tests. Expensive to run and maintain;
+    partner rather than build.
+11. Pre-send content check: spam score, links, one-click unsubscribe
+    headers.
+
+### 20.5 Agency and platform features
+
+-   Agency workspace: one login over many client organizations,
+    white-label monthly client reports, view-only client portal.
+-   Onboarding audit for any domain, plus a shareable "send to IT"
+    DNS-change link that confirms itself when the records go live.
+-   Pre-send readiness check (`GET /domains/{id}/send-readiness`).
+-   API keys per organization, outbound webhooks, CSV export, MCP
+    server.
+
+### 20.6 AI features
+
+§1.3 lists "AI-based threat detection" as out of scope; these need
+approval too.
+
+-   Plain-English monthly client summary; chat over the organization's
+    own data; root-cause explanations on alerts; drafting DNS-change
+    requests.
+-   Bring-your-own AI key per organization: encrypted at rest
+    (reversible encryption, unlike the hashed secrets used elsewhere),
+    never returned by the API, with a per-organization usage dashboard
+    and spending cap.
+
+### 20.7 Email transport
+
+-   Outgoing: Linode blocks outbound SMTP ports 25, 465 and 587. Send
+    through an HTTPS email API (recommended: Postmark) behind the
+    existing `EmailSender` protocol in `backend/app/services/email.py`;
+    keep SMTP as a fallback setting.
+-   Incoming: IMAP (port 993) is not blocked and stays for now. Later,
+    replace it with the provider's inbound webhook through the
+    `MailSource` interface (§7.4). This needs a provider-message-ID
+    claim key in `email_ingestions`, and support replies move to the
+    same webhook.
+
+### 20.8 Services
+
+Done-for-you DMARC setup and deliverability incident response, sold as
+one-off work.
