@@ -1380,6 +1380,43 @@ prices.
 -   API keys per organization, outbound webhooks, CSV export, MCP
     server.
 
+Further agency features, in priority order. Items 12 to 14 use data
+the platform already stores; 15 is the main differentiator.
+
+12. All clients on one screen: every client domain across the
+    organizations a user belongs to, sorted by what needs action
+    (falling pass rate, stuck at `p=none`, broken DNS record, new
+    unknown sender). Today the app shows one organization at a time.
+13. Forwarding noise filter: show failures that receivers reported as
+    forwarded or sent through a mailing list (the stored
+    `override_reasons`) apart from real failures, so agencies do not
+    chase false alarms or report spoofing that is not there.
+14. Bulk onboarding: import client domains from a CSV, generate each
+    domain's DMARC record, and track each domain on a progress board
+    (record published, domain verified, reports arriving).
+15. Fix instructions per sending service: recognise the email service
+    behind a failing source from its IPs and DKIM selectors (builds on
+    the sender inventory, item 2) and show the exact records to add,
+    for example the CNAMEs and custom sending domain for Klaviyo.
+    Needs a maintained catalog of email services.
+16. Stream separation advisor: detect marketing and transactional mail
+    sharing one domain and recommend a marketing subdomain (for example
+    `news.example.com`), so a bad campaign cannot hurt invoices or
+    password resets.
+17. Notes on the pass-rate chart: agencies mark campaign sends and
+    changes of email service; DNS changes are marked automatically.
+    The notes explain dips in client reports.
+18. Volume alerts: a sudden drop (the email service stopped sending or
+    suspended the account) or a spike from new IPs (a likely spoofing
+    campaign).
+19. Account managers and client notes: assign an account manager to
+    each client organization, keep notes per client (IT contact, email
+    services used, policy stage), and filter by "my clients".
+20. Re-billing support: usage per client organization, exportable so
+    agencies can bill their clients, and a reseller price tier.
+21. Lookalike domain monitoring: watch for newly registered domains
+    that imitate a client's domain. Needs a new data source.
+
 ### 20.6 AI features
 
 §1.3 lists "AI-based threat detection" as out of scope; these need
