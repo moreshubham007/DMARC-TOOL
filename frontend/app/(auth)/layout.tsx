@@ -15,7 +15,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         <span className="dark header-gloss flex size-9 items-center justify-center rounded-lg">
           <Mail className="size-5" aria-hidden />
         </span>
-        <span className="text-lg font-semibold tracking-tight">DMARC Analyzer</span>
+        <span className="text-lg font-semibold tracking-tight">Inbox Fairy</span>
       </div>
       <div className="animate-in fade-in slide-in-from-bottom-2 w-full max-w-sm rounded-xl border bg-card p-6 shadow-lg shadow-primary/5 duration-300">
         <Suspense fallback={<LoadingState rows={3} />}>{children}</Suspense>

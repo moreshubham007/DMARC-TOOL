@@ -93,7 +93,7 @@ function UpdatesBoard() {
     <>
       <PageHeader
         title="Updates"
-        description="News from the DMARC Analyzer team: new features, maintenance and incidents. Acknowledge each one to confirm you have read it."
+        description="News from the Inbox Fairy team: new features, maintenance and incidents. Acknowledge each one to confirm you have read it."
       />
       <div className="grid items-start gap-4 md:grid-cols-2">
         <Column id="updates-new" title="New" count={fresh.length} empty="You're all caught up.">

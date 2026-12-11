@@ -8,7 +8,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 // Keep in step with the backend: cookie names and lifetimes (core/config.py, api/v1/auth.py),
 // raw report retention (raw_report_retention_days), backups (deploy/backup, BACKUP_KEEP_DAYS)
 // and the log size cap (x-logging in docker-compose.prod.yml).
-const PRODUCT = "DMARC Analyzer";
+const PRODUCT = "Inbox Fairy";
 const CONTACT = "support@voltradix.com";
 const UPDATED = "11 December 2026";
 

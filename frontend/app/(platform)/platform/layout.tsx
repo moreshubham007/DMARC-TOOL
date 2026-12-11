@@ -74,7 +74,7 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
         <div className="flex items-center gap-6">
           <span className="flex items-center gap-2 font-semibold">
             <Mail className="size-5" aria-hidden />
-            DMARC Analyzer
+            Inbox Fairy
             <span className="rounded bg-foreground px-1.5 py-0.5 text-xs font-medium text-background">
               Platform admin
             </span>

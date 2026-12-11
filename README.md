@@ -1,4 +1,4 @@
-# DMARC Analyzer
+# Inbox Fairy
 
 A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 

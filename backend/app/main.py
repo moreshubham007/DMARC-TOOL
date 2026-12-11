@@ -13,7 +13,7 @@ def create_app() -> FastAPI:
     configure_logging(settings)
 
     app = FastAPI(
-        title="DMARC Analyzer API",
+        title="Inbox Fairy API",
         version="0.1.0",
         # Hide interactive docs in production
         docs_url=None if settings.is_production else "/docs",

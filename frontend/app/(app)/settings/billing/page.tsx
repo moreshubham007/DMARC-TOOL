@@ -164,7 +164,7 @@ function ChangePlanDialog({
         order_id: order.order_id,
         amount: order.amount_minor,
         currency: order.currency,
-        name: "DMARC Analyzer",
+        name: "Inbox Fairy",
         description: `${plan.name} (${PER[plan.interval]})`,
         prefill: { email: me?.user.email, name: me?.user.full_name ?? undefined },
         handler: (response) => void confirm(response),

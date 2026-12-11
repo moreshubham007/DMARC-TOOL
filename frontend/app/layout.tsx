@@ -19,7 +19,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: { default: "DMARC Analyzer", template: "%s · DMARC Analyzer" },
+  title: { default: "Inbox Fairy", template: "%s · Inbox Fairy" },
   description: "DMARC aggregate report analytics",
 };
 

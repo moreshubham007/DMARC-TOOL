@@ -1,4 +1,4 @@
-# DMARC Analyzer SaaS --- Project Plan
+# Inbox Fairy SaaS --- Project Plan
 
 > **Purpose:** Build a multi-tenant DMARC aggregate report (RUA)
 > analyzer SaaS, initially focused on centralized email ingestion,

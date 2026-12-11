@@ -104,7 +104,7 @@ def verification_email(to: str, token: str) -> OutgoingEmail:
     return OutgoingEmail(
         to,
         "Verify your email address",
-        "Confirm your email address to finish setting up your DMARC Analyzer account:\n\n"
+        "Confirm your email address to finish setting up your Inbox Fairy account:\n\n"
         f"{_link('/verify-email', token)}\n\n"
         f"This link expires in {hours} hours. If you did not sign up, ignore this email.",
     )
@@ -135,8 +135,8 @@ def password_reset_email(to: str, token: str) -> OutgoingEmail:
 def account_created_email(to: str, token: str, days: int) -> OutgoingEmail:
     return OutgoingEmail(
         to,
-        "Your DMARC Analyzer account",
-        "An administrator created a DMARC Analyzer account for this email address. "
+        "Your Inbox Fairy account",
+        "An administrator created an Inbox Fairy account for this email address. "
         "Choose your password to start using it:\n\n"
         f"{_link('/reset-password', token)}\n\n"
         f"This link expires in {days} days and can be used once. Afterwards, use "
@@ -148,7 +148,7 @@ def trial_ending_email(to: str, organization_name: str, ends_at: datetime) -> Ou
     billing = f"{get_settings().frontend_base_url.rstrip('/')}/settings/billing"
     return OutgoingEmail(
         to,
-        f"Your DMARC Analyzer trial ends on {ends_at:%d %b %Y}",
+        f"Your Inbox Fairy trial ends on {ends_at:%d %b %Y}",
         f"The free trial for {organization_name} ends on {ends_at:%d %b %Y}.\n\n"
         "After that, the free tier allows 1 domain and 1 member. Nothing is deleted: "
         "your domains and reports stay, but you cannot add more domains or members.\n\n"
@@ -161,7 +161,7 @@ def invitation_email(to: str, organization_name: str, role: str, token: str) -> 
     return OutgoingEmail(
         to,
         f"You are invited to {organization_name}",
-        f"You have been invited to join {organization_name} on DMARC Analyzer as {role}.\n\n"
+        f"You have been invited to join {organization_name} on Inbox Fairy as {role}.\n\n"
         f"{_link('/accept-invitation', token)}\n\n"
         f"Sign in (or create an account with this email address) to accept. "
         f"The invitation expires in {days} days.",

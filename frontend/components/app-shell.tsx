@@ -332,7 +332,7 @@ function VerifyEmailNotice() {
       <h1 className="text-xl font-semibold">Verify your email address</h1>
       <p className="text-sm text-muted-foreground">
         We sent a link to <strong className="text-foreground">{me?.user.email}</strong>. Open it to
-        start using DMARC Analyzer.
+        start using Inbox Fairy.
       </p>
       <div className="flex justify-center gap-2">
         <Button onClick={resend} disabled={sending}>
@@ -506,7 +506,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </Button>
         <span className="flex items-center gap-2 font-semibold text-foreground">
           <Mail className="size-5" aria-hidden />
-          DMARC Analyzer
+          Inbox Fairy
         </span>
         <span className="ml-auto text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
         <ThemeToggle />
