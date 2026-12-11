@@ -74,6 +74,13 @@ export default function RegisterPage() {
       <Button type="submit" className="w-full" disabled={busy}>
         {busy ? "Creating account…" : "Create account"}
       </Button>
+      <p className="text-center text-xs text-muted-foreground">
+        Read how we handle your data in our{" "}
+        <Link href="/privacy" className="text-foreground underline underline-offset-4">
+          privacy and cookies policy
+        </Link>
+        .
+      </p>
       <p className="text-center text-sm text-muted-foreground">
         Already have an account?{" "}
         <Link href="/login" className="text-foreground underline-offset-4 hover:underline">

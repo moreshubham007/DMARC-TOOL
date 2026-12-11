@@ -8,6 +8,7 @@ import {
   Globe,
   Inbox,
   LayoutDashboard,
+  Lock,
   LogOut,
   Mail,
   Megaphone,
@@ -291,6 +292,11 @@ function UserMenu() {
             </Link>
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem asChild>
+          <Link href="/privacy">
+            <Lock /> Privacy and cookies
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={async () => {

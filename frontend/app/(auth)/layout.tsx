@@ -1,4 +1,5 @@
 import { Mail } from "lucide-react";
+import Link from "next/link";
 import { Suspense } from "react";
 
 import { LoadingState } from "@/components/states";
@@ -19,6 +20,9 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
       <div className="animate-in fade-in slide-in-from-bottom-2 w-full max-w-sm rounded-xl border bg-card p-6 shadow-lg shadow-primary/5 duration-300">
         <Suspense fallback={<LoadingState rows={3} />}>{children}</Suspense>
       </div>
+      <Link href="/privacy" className="mt-6 text-xs text-muted-foreground underline-offset-4 hover:underline">
+        Privacy and cookies
+      </Link>
     </div>
   );
 }

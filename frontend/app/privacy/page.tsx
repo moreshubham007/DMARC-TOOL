@@ -1,0 +1,240 @@
+import { Mail } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+
+import { ThemeToggle } from "@/components/theme-toggle";
+
+// Public: outside the (app) and (auth) groups, so it needs no sign-in.
+// Keep in step with the backend: cookie names and lifetimes (core/config.py, api/v1/auth.py),
+// raw report retention (raw_report_retention_days) and backups (deploy/backup, BACKUP_KEEP_DAYS).
+const PRODUCT = "DMARC Analyzer";
+const CONTACT = "support@voltradix.com";
+const UPDATED = "11 December 2026";
+
+export const metadata: Metadata = {
+  title: "Privacy and cookies",
+  description: `How ${PRODUCT} collects, uses and protects your data, and the cookies it uses.`,
+};
+
+const COOKIES = [
+  {
+    name: "dmarc_session",
+    kind: "Cookie",
+    purpose: "Keeps you signed in. Your browser's scripts cannot read it.",
+    lasts: "Up to 14 days, or until you sign out",
+  },
+  {
+    name: "dmarc_csrf",
+    kind: "Cookie",
+    purpose: "Proves that requests to change your data come from this site, not from another one.",
+    lasts: "Up to 14 days, or until you sign out",
+  },
+  {
+    name: "theme",
+    kind: "Local storage",
+    purpose: "Remembers whether you chose the light or dark theme.",
+    lasts: "Until you clear your browser data",
+  },
+  {
+    name: "sidebar-hidden",
+    kind: "Local storage",
+    purpose: "Remembers whether you collapsed the sidebar.",
+    lasts: "Until you clear your browser data",
+  },
+];
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-3">
+      <h2 className="text-lg font-semibold tracking-tight text-foreground">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+const email = (
+  <a href={`mailto:${CONTACT}`} className="text-foreground underline underline-offset-4">
+    {CONTACT}
+  </a>
+);
+
+export default function PrivacyPage() {
+  return (
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,var(--accent),var(--background)_40%)] px-4 py-10">
+      <div className="mx-auto max-w-3xl">
+        <header className="mb-8 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2.5">
+            <span className="dark header-gloss flex size-9 items-center justify-center rounded-lg">
+              <Mail className="size-5" aria-hidden />
+            </span>
+            <span className="text-lg font-semibold tracking-tight">{PRODUCT}</span>
+          </Link>
+          <ThemeToggle />
+        </header>
+
+        <article className="space-y-8 rounded-xl border bg-card p-6 text-sm leading-relaxed text-muted-foreground shadow-lg shadow-primary/5 sm:p-10 [&_li]:ml-5 [&_li]:list-disc [&_li]:pl-1 [&_strong]:text-foreground [&_ul]:space-y-2">
+          <div className="space-y-2">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground">Privacy and cookies</h1>
+            <p>Last updated {UPDATED}</p>
+            <p>
+              {PRODUCT} (app.voltradix.com) helps organizations check that the email sent from their domains is
+              authenticated. This page explains what we collect, why we need it, how long we keep it, and the
+              cookies we use. If you have a question, email {email}.
+            </p>
+          </div>
+
+          <Section title="What we collect">
+            <ul>
+              <li>
+                <strong>Your account.</strong> Your email address and, if you give it, your name. We store your
+                password only as a one-way hash, so nobody can read it, including us. We also keep your
+                organization&apos;s name, its members and their roles, and the email addresses of people you
+                invite.
+              </li>
+              <li>
+                <strong>Your domains and their DMARC reports.</strong> The domains you add, and the aggregate
+                reports that mail providers send about mail that uses those domains. These reports list sending IP
+                addresses, domain names, message counts and the results of SPF, DKIM and DMARC checks. They do not
+                contain the content of any email or the addresses of its recipients.
+              </li>
+              <li>
+                <strong>Support conversations.</strong> What you write to our support team, our replies, and the
+                email address you write from.
+              </li>
+              <li>
+                <strong>Billing.</strong> Your plan, the amounts paid and Razorpay&apos;s order and payment
+                references. You enter card, UPI or bank details on Razorpay&apos;s checkout, and they never reach
+                our servers.
+              </li>
+              <li>
+                <strong>Activity and security records.</strong> A log of actions taken in your organization (for
+                example, who added a domain, and when), which your organization&apos;s owner can see. Our servers
+                also record each request&apos;s IP address, the page or address requested and when, and we use IP
+                addresses to limit repeated sign-in attempts.
+              </li>
+            </ul>
+          </Section>
+
+          <Section title="Why we use it">
+            <ul>
+              <li>To provide the service you signed up for: your dashboard, reports and support.</li>
+              <li>
+                To send the emails the service needs: email verification, password resets, invitations, notices
+                that your trial is ending, and replies to your support requests.
+              </li>
+              <li>To keep accounts secure, prevent abuse and fix problems.</li>
+              <li>To take payments and keep the billing records that tax law requires.</li>
+            </ul>
+            <p>
+              We do not sell your data, show advertising or track you across other websites. We only email you
+              about your account and the service.
+            </p>
+          </Section>
+
+          <Section title="Who else handles it">
+            <ul>
+              <li>
+                <strong>Linode (Akamai Cloud)</strong> hosts our servers and database.
+              </li>
+              <li>
+                <strong>Razorpay</strong> processes payments. When you pay, our billing page loads Razorpay&apos;s
+                checkout, which may set its own cookies.{" "}
+                <a
+                  href="https://razorpay.com/privacy/"
+                  className="text-foreground underline underline-offset-4"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Razorpay&apos;s privacy policy
+                </a>{" "}
+                applies to what you enter there.
+              </li>
+              <li>
+                <strong>Our email delivery service</strong> sends our emails to you.
+              </li>
+              <li>
+                <strong>Our own support staff</strong> can see your account and organization data when they need
+                to, for example to answer a support request.
+              </li>
+            </ul>
+            <p>We share data with others only when the law requires it.</p>
+          </Section>
+
+          <Section title="How long we keep it">
+            <ul>
+              <li>
+                Your account, domains and parsed report data: for as long as your account is open. Your plan sets
+                how much report history you can view.
+              </li>
+              <li>The original report files that mail providers send: 90 days, then they are deleted.</li>
+              <li>Sign-in sessions: they end after 72 hours without use, and after 14 days at most.</li>
+              <li>
+                Links we email you: email verification links expire after 48 hours, password reset links after 1
+                hour, and invitations after 7 days.
+              </li>
+              <li>Payment records: as long as tax and accounting law requires.</li>
+              <li>Backups: 14 days, after which each backup is deleted.</li>
+            </ul>
+            <p>
+              To delete your account or organization, email {email}. We will delete its data within 30 days,
+              except the payment records we must keep by law. Copies in backups are deleted as those backups
+              expire.
+            </p>
+          </Section>
+
+          <Section title="Your rights">
+            <p>
+              You can ask us for a copy of your data, or ask us to correct it, delete it or stop using it. You can
+              reset your password yourself from Settings. For anything else, email {email} and we will reply
+              within 30 days. You can also complain to your data protection authority.
+            </p>
+          </Section>
+
+          <Section title="How we protect it">
+            <p>
+              All traffic uses HTTPS. Passwords and sign-in tokens are stored only as one-way hashes. Each
+              organization sees only its own data, and member roles control what each person can change.
+            </p>
+          </Section>
+
+          <Section title="Cookies and browser storage">
+            <p>
+              We use two cookies, both needed to sign you in securely, and store two display preferences in your
+              browser. We use no analytics, advertising or tracking cookies. Cookies this necessary do not need
+              your consent, so we do not show a cookie banner.
+            </p>
+            <div className="divide-y rounded-lg border">
+              {COOKIES.map((c) => (
+                <div key={c.name} className="grid gap-1 p-4 sm:grid-cols-[11rem_1fr] sm:gap-4">
+                  <div>
+                    <div className="font-mono text-xs text-foreground">{c.name}</div>
+                    <div className="text-xs">{c.kind}</div>
+                  </div>
+                  <div>
+                    <p>{c.purpose}</p>
+                    <p className="text-xs">Lasts: {c.lasts}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p>
+              If you block cookies for this site in your browser, you will not be able to sign in. The payment
+              cookies Razorpay may set are covered under &ldquo;Who else handles it&rdquo; above.
+            </p>
+          </Section>
+
+          <Section title="Children">
+            <p>{PRODUCT} is a service for businesses and is not meant for anyone under 18.</p>
+          </Section>
+
+          <Section title="Changes to this page">
+            <p>
+              When we change this page we update the date at the top. If a change affects how we use your data,
+              we will email account owners before it takes effect.
+            </p>
+          </Section>
+        </article>
+      </div>
+    </div>
+  );
+}
