@@ -6,7 +6,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 
 // Public: outside the (app) and (auth) groups, so it needs no sign-in.
 // Keep in step with the backend: cookie names and lifetimes (core/config.py, api/v1/auth.py),
-// raw report retention (raw_report_retention_days) and backups (deploy/backup, BACKUP_KEEP_DAYS).
+// raw report retention (raw_report_retention_days), backups (deploy/backup, BACKUP_KEEP_DAYS)
+// and the log size cap (x-logging in docker-compose.prod.yml).
 const PRODUCT = "DMARC Analyzer";
 const CONTACT = "support@voltradix.com";
 const UPDATED = "11 December 2026";
@@ -174,6 +175,10 @@ export default function PrivacyPage() {
               </li>
               <li>Payment records: as long as tax and accounting law requires.</li>
               <li>Backups: 14 days, after which each backup is deleted.</li>
+              <li>
+                Server logs, which include IP addresses: they have a fixed amount of space, and the oldest entries
+                are deleted automatically as new ones are written.
+              </li>
             </ul>
             <p>
               To delete your account or organization, email {email}. We will delete its data within 30 days,

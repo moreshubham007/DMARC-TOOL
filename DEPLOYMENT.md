@@ -254,6 +254,13 @@ API and Nginx lines carry the same `request_id`, which is also returned to the b
 `X-Request-ID`, so one failing request can be followed end to end. Secret-looking fields
 are written as `[redacted]`, and query strings are never logged.
 
+Each service keeps at most 50 MB of logs (5 files of 10 MB, `x-logging` in
+`docker-compose.prod.yml`); Docker deletes the oldest file as a new one starts. The API and
+Nginx logs hold visitors' IP addresses, and the app's privacy page promises they are not
+kept forever, so keep this cap. A change to it applies when containers are recreated:
+`$COMPOSE up -d` does that for every service whose settings changed, and deletes the old
+containers' logs with them.
+
 Health checks: `api` (database and Redis reachable), `frontend`, both Celery workers
 (`inspect ping`), and `collector` (its loop has run in the last 20 minutes). `$COMPOSE ps`
 shows each one's state.

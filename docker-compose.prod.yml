@@ -3,12 +3,22 @@
 # Settings and secrets come from .env.production on the server (never committed).
 # Only Nginx publishes ports; every other service is on the internal network.
 
+# Every service's log is capped at 5 files of 10 MB; Docker deletes the oldest file when a new
+# one starts. The logs hold visitors' IP addresses (see the app's privacy page) and would
+# otherwise grow until the disk fills. Applies to a container when it is (re)created.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-backend: &backend
   image: dmarc-backend:${APP_VERSION:-latest}
   env_file: .env.production
   environment:
     APP_ENV: production
   restart: unless-stopped
+  logging: *logging
   volumes:
     - app_data:/data
   depends_on:
@@ -21,6 +31,7 @@ services:
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    logging: *logging
     ports:
       - "80:80"
       - "443:443"
@@ -41,6 +52,7 @@ services:
   certbot:
     image: certbot/certbot:latest
     restart: unless-stopped
+    logging: *logging
     volumes:
       - letsencrypt:/etc/letsencrypt
       - certbot_www:/var/www/certbot
@@ -51,6 +63,7 @@ services:
     image: dmarc-frontend:${APP_VERSION:-latest}
     build: ./frontend
     restart: unless-stopped
+    logging: *logging
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
       interval: 30s
@@ -125,6 +138,7 @@ services:
   prometheus:
     image: prom/prometheus:v2.55.1
     restart: unless-stopped
+    logging: *logging
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -136,6 +150,7 @@ services:
   grafana:
     image: grafana/grafana-oss:11.3.0
     restart: unless-stopped
+    logging: *logging
     ports:
       - "127.0.0.1:3001:3000"
     environment:
@@ -162,6 +177,7 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env.production}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
@@ -179,6 +195,7 @@ services:
   backup:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     command: ["sh", "/scripts/schedule.sh"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -204,6 +221,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
