@@ -109,6 +109,73 @@ def test_invitation_is_bound_to_the_invited_email(api: ApiHarness, owner_a: Test
     assert unverified.post(f"{API}/invitations/accept", json={"token": token}).status_code == 403
 
 
+def test_invitee_is_not_a_member_until_verified_and_accepted(
+    api: ApiHarness, owner_a: TestClient
+) -> None:
+    owner_a.post(
+        f"{API}/organizations/current/invitations",
+        json={"email": "alice@acme.example", "role": "viewer"},
+    )
+    token = api.mailer.token_for("alice@acme.example")
+    assert set(_members(owner_a)) == {"owner@acme.example"}  # invited only
+
+    alice = api.signup("alice@acme.example", "Alice", verify=False)
+    assert alice.post(f"{API}/invitations/accept", json={"token": token}).status_code == 403
+    assert set(_members(owner_a)) == {"owner@acme.example"}  # signed up, not verified
+
+    verify = {"token": api.mailer.token_for("alice@acme.example")}  # the verification email
+    assert alice.post(f"{API}/auth/verify-email", json=verify).status_code == 200
+    assert set(_members(owner_a)) == {"owner@acme.example"}  # verified, not accepted
+    assert alice.post(f"{API}/invitations/accept", json={"token": token}).status_code == 200
+    assert set(_members(owner_a)) == {"owner@acme.example", "alice@acme.example"}
+
+
+def _invitations(client: TestClient) -> dict[str, dict[str, object]]:
+    resp = client.get(f"{API}/organizations/current/invitations")
+    assert resp.status_code == 200, resp.text
+    return {i["email"]: i for i in resp.json()}
+
+
+def test_cancelled_invitation_disappears_and_its_link_stops_working(
+    api: ApiHarness, owner_a: TestClient
+) -> None:
+    invite = {"email": "alice@acme.example", "role": "analyst"}
+    owner_a.post(f"{API}/organizations/current/invitations", json=invite)
+    token = api.mailer.token_for("alice@acme.example")
+    pending = _invitations(owner_a)
+    assert pending["alice@acme.example"]["role"] == "analyst"
+
+    url = f"{API}/organizations/current/invitations/{pending['alice@acme.example']['id']}"
+    assert owner_a.delete(url).status_code == 204
+    assert _invitations(owner_a) == {}
+    assert owner_a.delete(url).status_code == 404  # already cancelled
+
+    alice = api.signup("alice@acme.example", "Alice")
+    assert alice.post(f"{API}/invitations/accept", json={"token": token}).status_code == 400
+    assert set(_members(owner_a)) == {"owner@acme.example"}
+
+
+def test_only_the_inviting_organizations_managers_can_cancel(
+    api: ApiHarness, owner_a: TestClient, owner_b: TestClient
+) -> None:
+    owner_a.post(
+        f"{API}/organizations/current/invitations",
+        json={"email": "boss@acme.example", "role": "owner"},
+    )
+    invitation_id = _invitations(owner_a)["boss@acme.example"]["id"]
+    url = f"{API}/organizations/current/invitations/{invitation_id}"
+
+    assert owner_b.delete(url).status_code == 404  # another organization
+    assert _invitations(owner_b) == {}
+
+    admin = _invite_and_join(api, owner_a, "alice@acme.example", "admin")
+    assert admin.delete(url).status_code == 403  # admins cannot manage owner invitations
+    viewer = _invite_and_join(api, owner_a, "victor@acme.example", "viewer")
+    assert viewer.get(f"{API}/organizations/current/invitations").status_code == 403
+    assert viewer.delete(url).status_code == 403
+    assert "boss@acme.example" in _invitations(owner_a)  # still open
+
+
 def test_invitation_links_are_single_use_and_replaced(api: ApiHarness, owner_a: TestClient) -> None:
     invite = {"email": "alice@acme.example", "role": "viewer"}
     owner_a.post(f"{API}/organizations/current/invitations", json=invite)

@@ -31,7 +31,7 @@ import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { can, ROLE_LABELS } from "@/lib/permissions";
-import type { Member, Message, Role } from "@/lib/types";
+import type { Invitation, Member, Message, Role } from "@/lib/types";
 
 const ROLES: Role[] = ["owner", "admin", "analyst", "viewer"];
 const ROLE_HELP: Record<Role, string> = {
@@ -101,9 +101,20 @@ function MembersPage() {
   const router = useRouter();
   const { currentOrg, refresh } = useAuth();
   const members = useApi<Member[]>("/organizations/current/members");
+  const manage = !!currentOrg && can.manageMembers(currentOrg.role);
+  const invitations = useApi<Invitation[]>(manage ? "/organizations/current/invitations" : null);
   if (!currentOrg) return null;
   const actor = currentOrg.role;
-  const manage = can.manageMembers(actor);
+
+  async function cancelInvitation(invitation: Invitation) {
+    try {
+      await api(`/organizations/current/invitations/${invitation.id}`, { method: "DELETE" });
+      toast.success(`The invitation to ${invitation.email} was cancelled.`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not cancel the invitation.");
+    }
+    invitations.reload();
+  }
 
   async function changeRole(member: Member, role: Role) {
     try {
@@ -124,7 +135,7 @@ function MembersPage() {
         router.replace("/dashboard");
         return;
       }
-      toast.success(`${member.email} was removed.`);
+      toast.success(`${member.email} no longer has access.`);
       members.reload();
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not remove the member.");
@@ -141,7 +152,53 @@ function MembersPage() {
             <CardDescription>They join after signing in with this email address.</CardDescription>
           </CardHeader>
           <CardContent>
-            <InviteForm actor={actor} onInvited={members.reload} />
+            <InviteForm actor={actor} onInvited={invitations.reload} />
+          </CardContent>
+        </Card>
+      )}
+      {manage && invitations.data && invitations.data.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Pending invitations</CardTitle>
+            <CardDescription>
+              Not members yet: each person gets access only after they verify their email and accept.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Invited</TableHead>
+                  <TableHead>Expires</TableHead>
+                  <TableHead className="sr-only">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {invitations.data.map((i) => (
+                  <TableRow key={i.id}>
+                    <TableCell className="font-medium">{i.email}</TableCell>
+                    <TableCell>{ROLE_LABELS[i.role]}</TableCell>
+                    <TableCell>{formatDate(i.invited_at)}</TableCell>
+                    <TableCell>{formatDate(i.expires_at)}</TableCell>
+                    <TableCell className="text-right">
+                      {can.manageRole(actor, i.role) && (
+                        <ConfirmButton
+                          label="Cancel invitation"
+                          variant="ghost"
+                          destructive
+                          title={`Cancel the invitation to ${i.email}?`}
+                          description="The link in their email stops working. You can invite them again later."
+                          confirmLabel="Cancel invitation"
+                          onConfirm={() => cancelInvitation(i)}
+                        />
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </CardContent>
         </Card>
       )}
@@ -192,16 +249,16 @@ function MembersPage() {
                     <TableCell className="text-right">
                       {(editable || m.is_you) && (
                         <ConfirmButton
-                          label={m.is_you ? "Leave" : "Remove"}
+                          label={m.is_you ? "Leave" : "Revoke access"}
                           variant="ghost"
                           destructive
-                          title={m.is_you ? `Leave ${currentOrg.name}?` : `Remove ${m.email}?`}
+                          title={m.is_you ? `Leave ${currentOrg.name}?` : `Revoke access for ${m.email}?`}
                           description={
                             m.is_you
                               ? "You lose access immediately. Someone must invite you to come back."
-                              : "They lose access immediately."
+                              : "They lose access immediately and are signed out of this organization. You can invite them again later."
                           }
-                          confirmLabel={m.is_you ? "Leave" : "Remove"}
+                          confirmLabel={m.is_you ? "Leave" : "Revoke access"}
                           onConfirm={() => remove(m)}
                         />
                       )}

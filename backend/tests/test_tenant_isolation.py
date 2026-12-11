@@ -78,11 +78,18 @@ def victim(api: ApiHarness) -> Victim:
     )
     assert ticket.status_code == 201, ticket.text
     (member,) = client.get(f"{API}/organizations/current/members").json()
+    invite = client.post(
+        f"{API}/organizations/current/invitations",
+        json={"email": "invitee@acme.example", "role": "viewer"},
+    )
+    assert invite.status_code == 202, invite.text
+    (invitation,) = client.get(f"{API}/organizations/current/invitations").json()
     ids = {
         "domain_id": domain_id,
         "report_id": str(report_id),
         "ticket_id": ticket.json()["id"],
         "member_id": member["id"],
+        "invitation_id": invitation["id"],
         "ip": "192.0.2.1",
     }
     return Victim(
@@ -137,6 +144,8 @@ def test_other_tenant_cannot_reach_objects_by_id(victim: Victim, attacker: TestC
     assert "hello" not in str(ticket["messages"])
     (member,) = victim.client.get(f"{API}/organizations/current/members").json()
     assert member["role"] == "owner"
+    (invitation,) = victim.client.get(f"{API}/organizations/current/invitations").json()
+    assert invitation["id"] == victim.ids["invitation_id"]
 
 
 def test_other_tenant_lists_never_mention_the_victim(victim: Victim, attacker: TestClient) -> None:

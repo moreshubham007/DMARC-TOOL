@@ -19,6 +19,7 @@ from app.schemas.organizations import (
     ChangeRoleRequest,
     CurrentOrganization,
     InvitationAccepted,
+    InvitationOut,
     InviteRequest,
     MemberOut,
     SwitchOrganizationRequest,
@@ -130,6 +131,31 @@ def invite_member(
     db.commit()
     tasks.add_task(send_safely, mailer, email)
     return Message(detail="Invitation sent.")
+
+
+@router.get("/organizations/current/invitations", response_model=list[InvitationOut])
+def list_invitations(
+    ctx: Annotated[OrgContext, Depends(require(Permission.MEMBERS_MANAGE))], db: DbSession
+) -> list[InvitationOut]:
+    return [
+        InvitationOut(
+            id=i.id, email=i.email, role=i.role, invited_at=i.created_at, expires_at=i.expires_at
+        )
+        for i in org_service.list_invitations(db, ctx)
+    ]
+
+
+@router.delete(
+    "/organizations/current/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+def cancel_invitation(
+    invitation_id: uuid.UUID,
+    ctx: Annotated[OrgContext, Depends(require(Permission.MEMBERS_MANAGE))],
+    db: DbSession,
+) -> Response:
+    org_service.cancel_invitation(db, ctx, invitation_id)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch("/organizations/current/members/{member_id}", response_model=Message)

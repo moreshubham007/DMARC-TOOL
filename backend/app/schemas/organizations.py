@@ -36,6 +36,14 @@ class InviteRequest(BaseModel):
     role: MemberRole
 
 
+class InvitationOut(BaseModel):
+    id: uuid.UUID
+    email: str
+    role: MemberRole
+    invited_at: datetime
+    expires_at: datetime
+
+
 class ChangeRoleRequest(BaseModel):
     role: MemberRole
 

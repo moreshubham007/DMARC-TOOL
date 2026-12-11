@@ -101,6 +101,14 @@ export interface Member {
   is_you: boolean;
 }
 
+export interface Invitation {
+  id: string;
+  email: string;
+  role: Role;
+  invited_at: string;
+  expires_at: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   action: string;

@@ -329,6 +329,53 @@ def invite_member(
     return emails.invitation_email(email, ctx.organization.name, role.value, raw)
 
 
+def list_invitations(db: Session, ctx: OrgContext) -> list[OrganizationInvitation]:
+    """Invitations still waiting to be accepted: not accepted, cancelled or expired."""
+    ctx.require(Permission.MEMBERS_MANAGE)
+    return list(
+        db.scalars(
+            select(OrganizationInvitation)
+            .where(
+                OrganizationInvitation.organization_id == ctx.organization.id,
+                OrganizationInvitation.accepted_at.is_(None),
+                OrganizationInvitation.revoked_at.is_(None),
+                OrganizationInvitation.expires_at > _now(),
+            )
+            .order_by(OrganizationInvitation.created_at.desc())
+        )
+    )
+
+
+def cancel_invitation(db: Session, ctx: OrgContext, invitation_id: uuid.UUID) -> None:
+    """Cancel an open invitation; its link stops working."""
+    ctx.require(Permission.MEMBERS_MANAGE)
+    invitation = db.scalar(
+        select(OrganizationInvitation)
+        .where(
+            OrganizationInvitation.id == invitation_id,
+            OrganizationInvitation.organization_id == ctx.organization.id,
+            OrganizationInvitation.accepted_at.is_(None),
+            OrganizationInvitation.revoked_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if invitation is None:
+        raise NotFoundError("Invitation not found.")
+    if not can_manage_role(ctx.role, invitation.role):
+        raise PermissionDeniedError("Only owners can manage owners.")
+    invitation.revoked_at = _now()
+    record_audit(
+        db,
+        action="member.invitation_cancelled",
+        organization_id=ctx.organization.id,
+        actor_user_id=ctx.user.id,
+        target_type="organization_invitation",
+        target_id=invitation.id,
+        details={"email": invitation.email, "role": invitation.role.value},
+    )
+    db.flush()
+
+
 def accept_invitation(db: Session, user: User, token: str) -> Organization:
     invitation = db.scalar(
         select(OrganizationInvitation)
