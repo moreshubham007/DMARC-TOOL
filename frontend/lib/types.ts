@@ -143,6 +143,12 @@ export interface DnsRecordInstruction {
   note: string;
 }
 
+/** Platform admin: the shared rua= address, and earlier ones still accepted (newest first). */
+export interface ReportingAddressSettings {
+  current: string;
+  previous: string[];
+}
+
 export interface ReportingSetup {
   domain_name: string;
   reporting_address: string;

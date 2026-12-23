@@ -79,3 +79,12 @@ class PlatformUserDetailOut(BaseModel):
     email_verified: bool
     created_at: datetime
     organizations: list[PlatformUserOrgOut]
+
+
+class ReportingAddressOut(BaseModel):
+    current: str  # what every setup page tells customers to publish
+    previous: list[str]  # still accepted, newest first
+
+
+class SetReportingAddressRequest(BaseModel):
+    address: str = Field(max_length=320)

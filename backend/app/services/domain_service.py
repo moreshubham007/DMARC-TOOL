@@ -36,7 +36,7 @@ from app.database.models.enums import (
     EndpointStatus,
     IngestionStatus,
 )
-from app.services import billing_service, reporting_tokens
+from app.services import billing_service, reporting_addresses, reporting_tokens
 from app.services.audit import record_audit
 from app.services.dns.checks import (
     DnsCheckOutcome,
@@ -93,12 +93,6 @@ class ReportingSetup:
 
 def _secret(settings: Settings) -> bytes:
     return settings.reporting_token_secret.get_secret_value().encode("utf-8")
-
-
-def reporting_address(endpoint: ReportingEndpoint, settings: Settings | None = None) -> str:
-    """The shared address every customer publishes; the endpoint is kept for history."""
-    settings = settings or get_settings()
-    return reporting_tokens.shared_address(settings.reporting_local_part, settings.reporting_domain)
 
 
 def get_domain(db: Session, organization_id: uuid.UUID, domain_id: uuid.UUID) -> Domain:
@@ -195,7 +189,7 @@ def add_domain(
         target_id=domain.id,
         details={"domain_name": name},
     )
-    return DomainCreated(domain, endpoint, reporting_address(endpoint, settings))
+    return DomainCreated(domain, endpoint, reporting_addresses.current(db, settings))
 
 
 def rotate_reporting_endpoint(
@@ -234,7 +228,7 @@ def rotate_reporting_endpoint(
         details={"revoked_endpoint_id": str(current.id), "new_endpoint_id": str(endpoint.id)},
     )
     db.flush()
-    return DomainCreated(domain, endpoint, reporting_address(endpoint, settings))
+    return DomainCreated(domain, endpoint, reporting_addresses.current(db, settings))
 
 
 def disable_domain(
@@ -373,12 +367,14 @@ def run_dns_check(
     """
     settings = settings or get_settings()
     domain = get_domain(db, organization_id, domain_id)
-    endpoint = get_active_endpoint(db, organization_id, domain_id)
-    address = reporting_address(endpoint, settings).lower()
+    accepted = reporting_addresses.accepted(db, settings)
 
     dmarc = check_dmarc(resolver, domain.domain_name)
+    rua = dmarc.record.rua_addresses() if dmarc.record is not None else []
+    # The current address, or an earlier one still accepted while the customer updates DNS.
+    published = next((a for a in accepted if a in rua), None)
     authorization = check_report_authorization(
-        resolver, domain.domain_name, settings.reporting_domain
+        resolver, domain.domain_name, reporting_addresses.domain_of(published or accepted[0])
     )
     now = datetime.now(UTC)
     for outcome in (dmarc, authorization):
@@ -404,7 +400,7 @@ def run_dns_check(
         domain.dmarc_policy = domain.subdomain_policy = domain.pct = None
     domain.dns_checked_at = now
 
-    address_published = dmarc.record is not None and address in dmarc.record.rua_addresses()
+    address_published = published is not None
     verified = address_published and authorization.status == DnsCheckStatus.VALID
     if domain.status != DomainStatus.DISABLED:
         if verified:
@@ -468,15 +464,17 @@ def get_reporting_setup(
     """Setup page data, based on the most recent stored DNS checks (no live DNS)."""
     settings = settings or get_settings()
     domain = get_domain(db, organization_id, domain_id)
-    endpoint = get_active_endpoint(db, organization_id, domain_id)
-    address = reporting_address(endpoint, settings)
+    accepted = reporting_addresses.accepted(db, settings)
+    address = accepted[0]
 
     dmarc_check = _latest_check(db, organization_id, domain_id, DnsCheckType.DMARC)
     auth_check = _latest_check(db, organization_id, domain_id, DnsCheckType.REPORT_AUTHORIZATION)
     dmarc = _stored_outcome(dmarc_check)
     authorization = _stored_outcome(auth_check)
 
-    dmarc_instruction, detected = build_dmarc_instruction(dmarc, address, settings.reporting_domain)
+    dmarc_instruction, detected = build_dmarc_instruction(
+        dmarc, address, tuple(reporting_addresses.domain_of(a) for a in accepted)
+    )
     if dmarc is None:
         dmarc_instruction = DnsInstruction(
             dmarc_instruction.record_type,
@@ -486,7 +484,8 @@ def get_reporting_setup(
             dmarc_instruction.note,
         )
     auth_instruction = build_authorization_instruction(
-        authorization, authorization_query_name(domain.domain_name, settings.reporting_domain)
+        authorization,
+        authorization_query_name(domain.domain_name, reporting_addresses.domain_of(address)),
     )
 
     reports_received = bool(

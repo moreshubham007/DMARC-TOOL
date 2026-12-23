@@ -5,7 +5,7 @@ from app.database.models.audit import AuditLog
 from app.database.models.auth import OrganizationInvitation, UserSession, UserToken
 from app.database.models.base import Base
 from app.database.models.billing import Discount, Payment, Plan, Subscription
-from app.database.models.domain import DnsCheck, Domain, ReportingEndpoint
+from app.database.models.domain import DnsCheck, Domain, ReportingAddress, ReportingEndpoint
 from app.database.models.ingestion import (
     Attachment,
     EmailIngestion,
@@ -36,6 +36,7 @@ __all__ = [
     "Payment",
     "Plan",
     "ProcessingJob",
+    "ReportingAddress",
     "ReportingEndpoint",
     "Subscription",
     "SupportMessage",

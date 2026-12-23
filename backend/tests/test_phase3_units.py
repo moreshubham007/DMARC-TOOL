@@ -220,7 +220,7 @@ OUR = f"reports+{'a' * 32}@{REPORTING}"
 
 
 def test_suggestion_for_missing_record_uses_reject_template() -> None:
-    value, configured = suggest_dmarc_record(None, OUR, REPORTING)
+    value, configured = suggest_dmarc_record(None, OUR, (REPORTING,))
     assert value == (f"v=DMARC1; p=reject; pct=100; rua=mailto:{OUR}; ri=86400; aspf=s; adkim=s")
     assert parse_dmarc_record(value).policy == "reject"  # the suggestion itself is valid
     assert not configured
@@ -230,7 +230,7 @@ def test_suggestion_never_changes_policy_and_keeps_existing_rua() -> None:
     record = parse_dmarc_record(
         "v=DMARC1; p=reject; sp=reject; pct=100; rua=mailto:sec@cust.example"
     )
-    value, configured = suggest_dmarc_record(record, OUR, REPORTING)
+    value, configured = suggest_dmarc_record(record, OUR, (REPORTING,))
     assert value == (
         f"v=DMARC1; p=reject; sp=reject; pct=100; rua=mailto:sec@cust.example,mailto:{OUR}"
     )
@@ -239,29 +239,29 @@ def test_suggestion_never_changes_policy_and_keeps_existing_rua() -> None:
 
 def test_suggestion_adds_rua_after_p_when_absent() -> None:
     record = parse_dmarc_record("v=DMARC1; p=quarantine; adkim=s")
-    value, _ = suggest_dmarc_record(record, OUR, REPORTING)
+    value, _ = suggest_dmarc_record(record, OUR, (REPORTING,))
     assert value == f"v=DMARC1; p=quarantine; rua=mailto:{OUR}; adkim=s"
 
 
 def test_suggestion_replaces_our_stale_address_after_rotation() -> None:
     stale = f"reports+{'b' * 32}@{REPORTING}"
     record = parse_dmarc_record(f"v=DMARC1; p=none; rua=mailto:x@cust.example,mailto:{stale}")
-    value, _ = suggest_dmarc_record(record, OUR, REPORTING)
+    value, _ = suggest_dmarc_record(record, OUR, (REPORTING,))
     assert stale not in value and OUR in value and "x@cust.example" in value
 
 
 def test_already_configured_record_is_unchanged() -> None:
     raw = f"v=DMARC1; p=reject; rua=mailto:{OUR.upper()}"
-    value, configured = suggest_dmarc_record(parse_dmarc_record(raw), OUR, REPORTING)
+    value, configured = suggest_dmarc_record(parse_dmarc_record(raw), OUR, (REPORTING,))
     assert configured and value == raw
 
 
 def test_no_replacement_suggested_for_invalid_or_unreadable_records() -> None:
     r = FakeResolver()
     r.set("_dmarc.a.example", "v=DMARC1; p=reject", "v=DMARC1; p=none")
-    instruction, _ = build_dmarc_instruction(check_dmarc(r, "a.example"), OUR, REPORTING)
+    instruction, _ = build_dmarc_instruction(check_dmarc(r, "a.example"), OUR, (REPORTING,))
     assert instruction.value is None and instruction.publisher == Publisher.CUSTOMER
 
     r.answers["_dmarc.a.example"] = TxtLookup(LookupStatus.TIMEOUT)
-    instruction, _ = build_dmarc_instruction(check_dmarc(r, "a.example"), OUR, REPORTING)
+    instruction, _ = build_dmarc_instruction(check_dmarc(r, "a.example"), OUR, (REPORTING,))
     assert instruction.value is None

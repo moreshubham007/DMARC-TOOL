@@ -30,9 +30,12 @@ class DnsInstruction:
 
 
 def suggest_dmarc_record(
-    record: DmarcRecord | None, reporting_address: str, reporting_domain: str
+    record: DmarcRecord | None, reporting_address: str, reporting_domains: tuple[str, ...]
 ) -> tuple[str, bool]:
-    """Return (suggested TXT value, already_configured)."""
+    """Return (suggested TXT value, already_configured).
+
+    rua= addresses at any of `reporting_domains` (ours, current and earlier) are replaced.
+    """
     mailto = f"mailto:{reporting_address}"
     if record is None:
         return (
@@ -42,8 +45,8 @@ def suggest_dmarc_record(
     if reporting_address.lower() in record.rua_addresses():
         return record.raw.strip(), True
 
-    suffix = f"@{reporting_domain.lower()}"
-    kept = [u.raw for u in record.rua if not u.address.lower().endswith(suffix)]
+    ours = tuple(f"@{d.lower()}" for d in reporting_domains)
+    kept = [u.raw for u in record.rua if not u.address.lower().endswith(ours)]
     new_rua = ",".join([*kept, mailto])
 
     tags = list(record.tags)
@@ -57,7 +60,7 @@ def suggest_dmarc_record(
 
 
 def build_dmarc_instruction(
-    outcome: DnsCheckOutcome | None, reporting_address: str, reporting_domain: str
+    outcome: DnsCheckOutcome | None, reporting_address: str, reporting_domains: tuple[str, ...]
 ) -> tuple[DnsInstruction, bool]:
     """Instruction for the customer's _dmarc record, plus whether our address is published."""
     name = outcome.queried_name if outcome else ""
@@ -94,7 +97,8 @@ def build_dmarc_instruction(
         )
 
     record = outcome.record if outcome and status == DnsCheckStatus.VALID else None
-    value, configured = suggest_dmarc_record(record, reporting_address, reporting_domain)
+    value, configured = suggest_dmarc_record(record, reporting_address, reporting_domains)
+    ours = tuple(f"@{d.lower()}" for d in reporting_domains)
     if configured:
         note = "Your DMARC record already sends aggregate reports to us. No change needed."
     elif record is None:
@@ -103,6 +107,12 @@ def build_dmarc_instruction(
             "p=reject with strict alignment (aspf=s, adkim=s) tells receivers to reject "
             "every message that does not pass SPF or DKIM on exactly this domain, so set up "
             "SPF and DKIM for all your senders first, or start with p=none to only monitor."
+        )
+    elif any(a.endswith(ours) for a in record.rua_addresses()):
+        note = (
+            "Our reporting address has changed. Replace your DMARC record with this value: "
+            "it swaps our old address for the new one and keeps your policy and other report "
+            "destinations. Reports sent to the old address are still accepted meanwhile."
         )
     else:
         note = (

@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     redis_url: RedisDsn
 
     # --- Reporting addresses (Phase 3) ---
+    # The shared address until a platform admin sets one (app/services/reporting_addresses.py).
     reporting_domain: str = "reports.example-saas.com"
     reporting_local_part: str = Field(default="reports", pattern=r"^[a-z0-9][a-z0-9.-]{0,30}$")
     # Dedicated key for deriving per-endpoint tokens. Changing it changes every

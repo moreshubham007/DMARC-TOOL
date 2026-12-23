@@ -67,7 +67,7 @@ from app.ingestion.safety import (
 from app.ingestion.source import MailSource, MessageRef
 from app.ingestion.storage import AttachmentStorage, LocalFileStorage
 from app.parser.policy_domain import policy_domain_of
-from app.services import reporting_tokens
+from app.services import reporting_addresses
 from app.workers.jobs import CeleryDispatcher, JobDispatcher, dispatch_jobs
 
 logger = logging.getLogger(__name__)
@@ -275,8 +275,9 @@ class Collector:
                 return self._finish(
                     db, ingestion, IngestionStatus.UNMATCHED, "no_trusted_recipient"
                 )
-            if not reporting_tokens.is_shared_address(
-                recipient, settings.reporting_local_part, settings.reporting_domain
+            # Earlier addresses too: customers may not have updated their DNS yet.
+            if not reporting_addresses.is_ours(
+                recipient, reporting_addresses.accepted(db, settings)
             ):
                 return self._finish(db, ingestion, IngestionStatus.UNMATCHED, "unknown_recipient")
 

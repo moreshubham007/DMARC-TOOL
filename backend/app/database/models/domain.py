@@ -103,6 +103,29 @@ class ReportingEndpoint(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     revoked_at: Mapped[datetime | None]
 
 
+class ReportingAddress(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """The shared address customers publish in rua=, as set by a platform admin.
+
+    Platform-wide, so no organization_id. The current row is what setup pages show;
+    earlier rows stay accepted so domains still publishing them keep working. With no
+    rows, REPORTING_LOCAL_PART@REPORTING_DOMAIN applies (app/services/reporting_addresses.py).
+    """
+
+    __tablename__ = "reporting_addresses"
+    __table_args__ = (
+        Index(
+            "uq_reporting_addresses_one_current",
+            "is_current",
+            unique=True,
+            postgresql_where=text("is_current"),
+        ),
+        CheckConstraint("address = lower(address)", name="address_lowercase"),
+    )
+
+    address: Mapped[str] = mapped_column(String(320), unique=True)
+    is_current: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+
+
 class DnsCheck(UUIDPrimaryKeyMixin, TenantMixin, Base):
     """Append-only DNS lookup history for a domain."""
 

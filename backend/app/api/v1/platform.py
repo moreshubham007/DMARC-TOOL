@@ -22,8 +22,11 @@ from app.schemas.platform import (
     PlatformUserDetailOut,
     PlatformUserOrgOut,
     PlatformUserOut,
+    ReportingAddressOut,
+    SetReportingAddressRequest,
 )
 from app.services import platform_admin_service as platform
+from app.services import reporting_addresses
 from app.services.email import EmailSender, get_email_sender, send_safely
 
 router = APIRouter(prefix="/platform", tags=["platform-admin"])
@@ -221,3 +224,25 @@ def delete_user(user_id: uuid.UUID, admin: PlatformAdmin, db: DbSession) -> Resp
     platform.delete_user(db, user_id, admin)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- reporting address
+
+
+def _reporting_address_out(db: DbSession) -> ReportingAddressOut:
+    current, *previous = reporting_addresses.accepted(db)
+    return ReportingAddressOut(current=current, previous=previous)
+
+
+@router.get("/reporting-address", response_model=ReportingAddressOut)
+def get_reporting_address(admin: PlatformAdmin, db: DbSession) -> ReportingAddressOut:
+    return _reporting_address_out(db)
+
+
+@router.put("/reporting-address", response_model=ReportingAddressOut)
+def set_reporting_address(
+    body: SetReportingAddressRequest, admin: PlatformAdmin, db: DbSession
+) -> ReportingAddressOut:
+    reporting_addresses.set_current(db, body.address, actor=admin)
+    db.commit()
+    return _reporting_address_out(db)
