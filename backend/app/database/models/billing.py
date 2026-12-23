@@ -72,6 +72,10 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "max_mailboxes IS NULL OR max_mailboxes > 0", name="max_mailboxes_positive"
         ),
         CheckConstraint(
+            "max_ai_summaries_per_month IS NULL OR max_ai_summaries_per_month > 0",
+            name="max_ai_summaries_positive",
+        ),
+        CheckConstraint(
             "max_messages_per_month IS NULL OR max_messages_per_month > 0",
             name="max_messages_positive",
         ),
@@ -99,6 +103,8 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     max_domains: Mapped[int | None]
     max_members: Mapped[int | None]
     max_mailboxes: Mapped[int | None]  # master inbox: connected mailboxes
+    # Master inbox: reply summaries made with Inbox Fairy's AI key each month.
+    max_ai_summaries_per_month: Mapped[int | None]
     max_messages_per_month: Mapped[int | None]
     history_retention_days: Mapped[int | None]
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))

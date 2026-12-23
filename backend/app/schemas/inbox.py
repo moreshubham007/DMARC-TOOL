@@ -4,6 +4,8 @@ from datetime import datetime
 from pydantic import BaseModel, Field, SecretStr
 
 from app.database.models.enums import (
+    AiLabel,
+    AiStatus,
     InboxAccountStatus,
     InboxFolderRole,
     InboxProvider,
@@ -108,6 +110,7 @@ class MessageSummaryOut(BaseModel):
     flagged: bool
     answered: bool
     has_attachments: bool
+    ai_label: AiLabel | None
 
 
 class RecipientsOut(BaseModel):
@@ -126,6 +129,8 @@ class MessageOut(MessageSummaryOut):
     attachments: list[AttachmentOut]
     reply_recipients: RecipientsOut  # who Reply and Reply all would send to
     reply_all_recipients: RecipientsOut
+    ai_status: AiStatus | None
+    ai_summary: str | None  # model output: plain text, possibly inaccurate
 
 
 class UpdateMessageRequest(BaseModel):

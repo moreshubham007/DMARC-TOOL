@@ -26,6 +26,7 @@ MAILSYNC_QUEUE = "mailsync"
 SYNC_MAILBOX_TASK_NAME = "app.workers.tasks.sync_mailbox"
 PUSH_FLAGS_TASK_NAME = "app.workers.tasks.push_message_flags"
 FILE_REPLY_TASK_NAME = "app.workers.tasks.file_reply"
+SUMMARIZE_TASK_NAME = "app.workers.tasks.summarize_reply"
 
 
 @setup_logging.connect  # type: ignore[untyped-decorator]
@@ -50,6 +51,7 @@ def create_celery() -> Celery:
             SYNC_MAILBOX_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             PUSH_FLAGS_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             FILE_REPLY_TASK_NAME: {"queue": MAILSYNC_QUEUE},
+            SUMMARIZE_TASK_NAME: {"queue": MAILSYNC_QUEUE},
         },
         timezone="UTC",
         broker_connection_retry_on_startup=True,

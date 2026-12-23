@@ -13,21 +13,23 @@ from app.core.config import get_settings
 from app.core.crypto import DecryptionError
 from app.database.session import get_sessionmaker, session_scope
 from app.inbox import sync
+from app.inbox.ai import AiUnavailableError
 from app.inbox.imap_client import ImapAuthError, ImapError, ImapFolderError, open_mailbox
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
-from app.services import billing_service, sender_names, support_service
+from app.services import ai_service, billing_service, sender_names, support_service
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
-from app.services.errors import NotFoundError, ServiceError
+from app.services.errors import NotFoundError, RateLimitedError, ServiceError
 from app.services.report_processing import JobOutcome, process_parse_job
 from app.services.retention import purge_old_inbox_mail, purge_raw_files
 from app.workers.celery_app import (
     FILE_REPLY_TASK_NAME,
     PARSE_TASK_NAME,
     PUSH_FLAGS_TASK_NAME,
+    SUMMARIZE_TASK_NAME,
     SYNC_MAILBOX_TASK_NAME,
     celery_app,
 )
@@ -196,6 +198,7 @@ def sync_mailbox(account_id: str) -> None:
         uuid.UUID(account_id),
         open_mailbox,
         history_days=get_settings().inbox_history_days,
+        queue_summaries=ai_service.queue_summaries,
     )
 
 
@@ -226,6 +229,18 @@ def file_reply(self: Task, message_id: str, reply_message_id: str, raw: str) -> 
         logger.info("Could not file a reply in the mailbox: %s", exc)
     except (ImapError, imaplib.IMAP4.error, OSError) as exc:
         raise self.retry(countdown=60, exc=exc) from exc
+
+
+@celery_app.task(name=SUMMARIZE_TASK_NAME, bind=True, max_retries=5)  # type: ignore[untyped-decorator]
+def summarize_reply(self: Task, message_id: str) -> None:
+    """AI summary and label for a new reply (master inbox)."""
+    try:
+        ai_service.summarize_message(get_sessionmaker(), uuid.UUID(message_id))
+    except (AiUnavailableError, RateLimitedError) as exc:
+        if self.request.retries >= self.max_retries:
+            ai_service.give_up(get_sessionmaker(), uuid.UUID(message_id))
+            return
+        raise self.retry(countdown=60 * 2**self.request.retries, exc=exc) from exc
 
 
 @celery_app.task(name="app.workers.tasks.purge_old_inbox_mail")  # type: ignore[untyped-decorator]

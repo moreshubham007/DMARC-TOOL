@@ -30,6 +30,8 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password, new_token
 from app.database.models import (
+    AiSettings,
+    AiUsage,
     Domain,
     InboxAccount,
     Organization,
@@ -364,6 +366,8 @@ def delete_organization(db: Session, organization_id: uuid.UUID, actor: User) ->
     # Connected mailboxes hold only a copy of the customer's mail; their folders, messages
     # and access grants go with them (ON DELETE CASCADE).
     db.execute(delete(InboxAccount).where(InboxAccount.organization_id == org.id))
+    db.execute(delete(AiSettings).where(AiSettings.organization_id == org.id))
+    db.execute(delete(AiUsage).where(AiUsage.organization_id == org.id))
     db.execute(delete(OrganizationMember).where(OrganizationMember.organization_id == org.id))
     db.delete(org)
     db.flush()

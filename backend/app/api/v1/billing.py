@@ -68,6 +68,7 @@ def _plan_out(plan: Plan, subscribers: int = 0) -> PlanOut:
         max_domains=plan.max_domains,
         max_members=plan.max_members,
         max_mailboxes=plan.max_mailboxes,
+        max_ai_summaries_per_month=plan.max_ai_summaries_per_month,
         max_messages_per_month=plan.max_messages_per_month,
         history_retention_days=plan.history_retention_days,
         sort_order=plan.sort_order,

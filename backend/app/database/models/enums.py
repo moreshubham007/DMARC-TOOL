@@ -224,3 +224,38 @@ class InboxFolderRole(StrEnum):
     JUNK = "junk"
     ARCHIVE = "archive"
     OTHER = "other"
+
+
+class AiMode(StrEnum):
+    PLATFORM = "platform"  # Inbox Fairy's key, counted against the plan's monthly limit
+    OWN = "own"  # the organization's own provider key; their provider bills them
+
+
+class AiProvider(StrEnum):
+    """Providers whose API terms say they don't train on API data (checked 2026-12)."""
+
+    ANTHROPIC = "anthropic"
+    OPENAI = "openai"
+    XAI = "xai"
+    GROQ = "groq"
+
+
+class AiLabel(StrEnum):
+    INTERESTED = "interested"
+    NOT_INTERESTED = "not_interested"
+    MEETING_REQUEST = "meeting_request"
+    QUESTION = "question"
+    OUT_OF_OFFICE = "out_of_office"
+    UNSUBSCRIBE = "unsubscribe"
+    AUTO_REPLY = "auto_reply"  # automatic replies and bounces
+    OTHER = "other"
+
+
+class AiStatus(StrEnum):
+    """A reply's summary. NULL on messages that never qualified (not a new Inbox reply)."""
+
+    PENDING = "pending"
+    DONE = "done"
+    SKIPPED = "skipped"  # AI was turned off, or nothing to summarize, by the time it ran
+    OVER_QUOTA = "over_quota"  # the month's platform summaries were used up
+    FAILED = "failed"

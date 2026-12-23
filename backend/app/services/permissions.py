@@ -19,6 +19,7 @@ class Permission(StrEnum):
     INBOX_CONNECT = "inbox:connect"
     INBOX_REPLY = "inbox:reply"
     INBOX_MANAGE = "inbox:manage"  # any mailbox's access, and remove any mailbox
+    AI_MANAGE = "ai:manage"  # turn AI reply summaries on or off, and set the AI key
     # Owner-only: granted only via MemberRole.OWNER's frozenset(Permission) below,
     # never added to _VIEW or the admin set.
     AUDIT_LOG_VIEW = "audit_log:view"
@@ -42,7 +43,12 @@ ROLE_PERMISSIONS: dict[MemberRole, frozenset[Permission]] = {
     MemberRole.ADMIN: frozenset(
         _VIEW
         | _ANALYST
-        | {Permission.DOMAINS_MANAGE, Permission.MEMBERS_MANAGE, Permission.INBOX_MANAGE}
+        | {
+            Permission.DOMAINS_MANAGE,
+            Permission.MEMBERS_MANAGE,
+            Permission.INBOX_MANAGE,
+            Permission.AI_MANAGE,
+        }
     ),
     MemberRole.OWNER: frozenset(Permission),
 }

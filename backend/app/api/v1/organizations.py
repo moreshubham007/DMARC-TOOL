@@ -12,6 +12,8 @@ from app.api.deps import CurrentOrg, DbSession, VerifiedAuth, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import Organization
 from app.database.models.enums import MemberRole
+from app.inbox import ai
+from app.schemas.ai import AiSettingsOut, AiTestOut, TestAiRequest, UpdateAiSettingsRequest
 from app.schemas.analytics import Page
 from app.schemas.auth import Message, OrganizationSummary, TokenRequest
 from app.schemas.organizations import (
@@ -26,7 +28,7 @@ from app.schemas.organizations import (
     TransferOwnershipRequest,
     UpdateOrganizationRequest,
 )
-from app.services import org_service
+from app.services import ai_service, org_service
 from app.services.email import EmailSender, get_email_sender, send_safely
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
@@ -36,6 +38,7 @@ router = APIRouter(tags=["organizations"])
 Limiter = Annotated[RateLimiter, Depends(get_rate_limiter)]
 Mailer = Annotated[EmailSender, Depends(get_email_sender)]
 Owner = Annotated[OrgContext, Depends(require(Permission.AUDIT_LOG_VIEW))]
+AiManager = Annotated[OrgContext, Depends(require(Permission.AI_MANAGE))]
 PageNo = Annotated[int, Query(ge=1)]
 PageSize = Annotated[int, Query(ge=1, le=org_service.AUDIT_LOG_MAX_PAGE_SIZE)]
 
@@ -94,6 +97,58 @@ def update_current_organization(
     organization = org_service.update_organization(db, ctx, name=body.name)
     db.commit()
     return _current(organization, ctx.role)
+
+
+def get_summarizer_factory() -> ai_service.SummarizerFactory:
+    return ai.summarizer_for
+
+
+Summarizers = Annotated[ai_service.SummarizerFactory, Depends(get_summarizer_factory)]
+
+
+@router.get("/organizations/current/ai-settings", response_model=AiSettingsOut)
+def get_ai_settings(ctx: AiManager, db: DbSession) -> AiSettingsOut:
+    return ai_service.get_ai_settings(db, ctx)
+
+
+@router.put("/organizations/current/ai-settings", response_model=AiSettingsOut)
+def update_ai_settings(
+    body: UpdateAiSettingsRequest,
+    ctx: AiManager,
+    db: DbSession,
+    limiter: Limiter,
+    summarizers: Summarizers,
+) -> AiSettingsOut:
+    """A new own key, provider or model is tried on a sample email before it is saved."""
+    settings = ai_service.update_ai_settings(
+        db,
+        ctx,
+        enabled=body.enabled,
+        mode=body.mode,
+        provider=body.provider,
+        model=body.model,
+        api_key=body.api_key.get_secret_value() if body.api_key else None,
+        make_summarizer=summarizers,
+        limiter=limiter,
+    )
+    db.commit()
+    return settings
+
+
+@router.post("/organizations/current/ai-settings/test", response_model=AiTestOut)
+def try_ai_settings(
+    body: TestAiRequest, ctx: AiManager, db: DbSession, limiter: Limiter, summarizers: Summarizers
+) -> AiTestOut:
+    """Summarize a sample email with this provider, model and key, without saving them."""
+    return ai_service.try_key(
+        db,
+        ctx,
+        provider=body.provider,
+        model=body.model,
+        api_key=body.api_key.get_secret_value() if body.api_key else None,
+        make_summarizer=summarizers,
+        limiter=limiter,
+    )
 
 
 @router.get("/organizations/current/members", response_model=list[MemberOut])

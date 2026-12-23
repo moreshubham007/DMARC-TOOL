@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import Field, RedisDsn, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.database.models.enums import AiProvider
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 # Repository root .env (backend/app/core/config.py -> repo root)
 _ROOT_ENV = _REPO_ROOT / ".env"
@@ -140,6 +142,11 @@ class Settings(BaseSettings):
     # Empty = the "Connect with Microsoft" button is hidden.
     microsoft_oauth_client_id: str = ""
     microsoft_oauth_client_secret: SecretStr = SecretStr("")
+    # "Inbox Fairy AI": the key that summarizes replies for organizations that choose it,
+    # counted against their plan's monthly limit. Empty = only their own keys can be used.
+    ai_platform_provider: AiProvider = AiProvider.ANTHROPIC
+    ai_platform_model: str = "claude-sonnet-5-5"
+    ai_platform_api_key: SecretStr = SecretStr("")
 
     # --- Razorpay (billing) ---
     # Empty = online payments off: free plans and manual assignment still work, and

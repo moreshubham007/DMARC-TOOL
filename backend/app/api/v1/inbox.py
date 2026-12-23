@@ -16,7 +16,7 @@ from fastapi.responses import RedirectResponse
 from app.api.deps import CurrentOrg, DbSession, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import User
-from app.database.models.enums import InboxProvider, MemberRole
+from app.database.models.enums import AiLabel, InboxProvider, MemberRole
 from app.inbox import oauth
 from app.inbox.imap_client import open_mailbox
 from app.inbox.send import send as send_reply
@@ -287,6 +287,7 @@ def list_messages(
     q: Annotated[str | None, Query(max_length=200)] = None,
     unread: bool = False,
     flagged: bool = False,
+    label: AiLabel | None = None,
     page: PageNo = 1,
     page_size: PageSize = 50,
 ) -> Page[MessageSummaryOut]:
@@ -297,6 +298,7 @@ def list_messages(
         q=q,
         unread=unread,
         flagged=flagged,
+        label=label,
         page=page,
         page_size=page_size,
     )

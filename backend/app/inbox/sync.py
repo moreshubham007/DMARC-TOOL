@@ -8,6 +8,9 @@ leased mailbox on the `mailsync` queue (app/workers/tasks.py). A run:
   servers without CONDSTORE);
 - copies up to BACKFILL_PER_RUN older messages, newest first, back to the history limit.
 
+When the organization has AI on, new replies in an Inbox are marked for a summary and
+queued (app/services/ai_service.py). Copied older mail never is.
+
 Folders are opened read-only, so a sync never changes anything on the mail server. Only
 push_flags() and file_reply() write to it, for what someone did in the inbox.
 """
@@ -27,8 +30,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.crypto import DecryptionError
-from app.database.models import InboxAccount, InboxFolder, InboxMessage, Organization
+from app.database.models import AiSettings, InboxAccount, InboxFolder, InboxMessage, Organization
 from app.database.models.enums import (
+    AiStatus,
     InboxAccountStatus,
     InboxFolderRole,
     InboxProvider,
@@ -43,7 +47,7 @@ from app.inbox.imap_client import (
     RemoteFolder,
     reason,
 )
-from app.inbox.mime import parse_message
+from app.inbox.mime import ParsedMessage, parse_message
 from app.services.errors import ServiceError
 
 logger = logging.getLogger(__name__)
@@ -149,6 +153,7 @@ def sync_account(
     *,
     history_days: int,
     now: Callable[[], datetime] = _now,
+    queue_summaries: Callable[[list[uuid.UUID]], None] | None = None,
 ) -> None:
     with sessions() as db:
         account = db.get(InboxAccount, account_id)
@@ -165,6 +170,7 @@ def sync_account(
                     started=started,
                     cutoff=started - timedelta(days=history_days),
                     deadline=time.monotonic() + RUN_SECONDS,
+                    queue_summaries=queue_summaries,
                 )
             finally:
                 client.close()
@@ -241,7 +247,11 @@ def _sync(
     started: datetime,
     cutoff: datetime,
     deadline: float,
+    queue_summaries: Callable[[list[uuid.UUID]], None] | None = None,
 ) -> None:
+    ai_on = queue_summaries is not None and db.scalar(
+        select(AiSettings.enabled).where(AiSettings.organization_id == account.organization_id)
+    )
     folders = _sync_folder_list(db, account, client.list_folders())
     db.commit()
     budget = BACKFILL_PER_RUN
@@ -266,6 +276,9 @@ def _sync(
                 since=f"SINCE {imap_date(cutoff)}",
                 budget=budget,
                 deadline=deadline,
+                queue_summaries=(
+                    queue_summaries if ai_on and folder.role == InboxFolderRole.INBOX else None
+                ),
             )
         except ImapFolderError:
             db.rollback()
@@ -319,8 +332,10 @@ def _sync_folder(
     since: str,
     budget: int,
     deadline: float,
+    queue_summaries: Callable[[list[uuid.UUID]], None] | None = None,
 ) -> int:
-    """Sync one folder. Returns how many older messages it copied (the backfill budget)."""
+    """Sync one folder. Returns how many older messages it copied (the backfill budget).
+    New replies are summarized when `queue_summaries` is given."""
     status = client.examine(folder.name)
     if folder.uidvalidity != status.uidvalidity:
         # First sync, or the server renumbered the folder: copied mail can't be matched up.
@@ -336,9 +351,18 @@ def _sync_folder(
             for batch in _batches(new):
                 if time.monotonic() > deadline:
                     break
-                _store(db, account, folder, client.fetch(batch), started)
+                pending = _store(
+                    db,
+                    account,
+                    folder,
+                    client.fetch(batch),
+                    started,
+                    summarize=queue_summaries is not None,
+                )
                 folder.uidnext = batch[-1] + 1
                 db.commit()
+                if pending and queue_summaries is not None:
+                    queue_summaries(pending)
             else:
                 folder.uidnext = status.uidnext
         if (
@@ -414,13 +438,23 @@ def _apply_flags(db: Session, folder: InboxFolder, flags: dict[int, frozenset[st
             )
 
 
+def _is_reply(parsed: ParsedMessage, account: InboxAccount) -> bool:
+    """An answer in an earlier thread, from someone other than the mailbox itself."""
+    return bool(parsed.in_reply_to or parsed.references) and (
+        (parsed.from_address or "").lower() != account.email_address
+    )
+
+
 def _store(
     db: Session,
     account: InboxAccount,
     folder: InboxFolder,
     messages: list[FetchedMessage],
     now: datetime,
-) -> None:
+    *,
+    summarize: bool = False,
+) -> list[uuid.UUID]:
+    """Copy fetched messages. Returns the new replies marked for an AI summary."""
     rows = []
     for message in messages:
         parsed = parse_message(message.raw)
@@ -450,14 +484,20 @@ def _store(
                 "body_text": parsed.body_text,
                 "body_html": parsed.body_html,
                 "attachments": parsed.attachments,
+                "ai_status": (
+                    AiStatus.PENDING if summarize and _is_reply(parsed, account) else None
+                ),
             }
         )
-    if rows:
-        db.execute(
-            insert(InboxMessage)
-            .values(rows)
-            .on_conflict_do_nothing(index_elements=["folder_id", "uid"])
-        )
+    if not rows:
+        return []
+    inserted = db.execute(
+        insert(InboxMessage)
+        .values(rows)
+        .on_conflict_do_nothing(index_elements=["folder_id", "uid"])
+        .returning(InboxMessage.id, InboxMessage.ai_status)
+    )
+    return [message_id for message_id, status in inserted if status == AiStatus.PENDING]
 
 
 FLAGS = {"seen": "\\Seen", "flagged": "\\Flagged"}  # message fields that can be changed

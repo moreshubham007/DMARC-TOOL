@@ -21,7 +21,12 @@ from sqlalchemy.orm import Session
 from app.core.crypto import DecryptionError
 from app.core.rate_limit import RateLimiter
 from app.database.models import InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
+from app.database.models.enums import (
+    AiLabel,
+    InboxAccountStatus,
+    InboxFolderRole,
+    InboxProvider,
+)
 from app.inbox import reply as reply_mail
 from app.inbox.imap_client import (
     MAX_MESSAGE_BYTES,
@@ -140,6 +145,7 @@ def list_messages(
     q: str | None = None,
     unread: bool = False,
     flagged: bool = False,
+    label: AiLabel | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> Page[MessageSummaryOut]:
@@ -172,6 +178,8 @@ def list_messages(
         filters.append(InboxMessage.seen.is_(False))
     if flagged:
         filters.append(InboxMessage.flagged.is_(True))
+    if label is not None:
+        filters.append(InboxMessage.ai_label == label)
     if q and (query := search_query(q)):
         filters.append(InboxMessage.search.op("@@")(func.to_tsquery("simple", query)))
     total = db.scalar(select(func.count()).select_from(InboxMessage).where(*filters)) or 0
@@ -190,6 +198,7 @@ def list_messages(
             InboxMessage.flagged,
             InboxMessage.answered,
             (func.jsonb_array_length(InboxMessage.attachments) > 0).label("has_attachments"),
+            InboxMessage.ai_label,
         )
         .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
         .where(*filters)
@@ -256,6 +265,9 @@ def _out(message: InboxMessage, folder: InboxFolder, account: InboxAccount) -> M
         attachments=[AttachmentOut.model_validate(a) for a in message.attachments],
         reply_recipients=_recipients(message, account, reply_all=False),
         reply_all_recipients=_recipients(message, account, reply_all=True),
+        ai_label=message.ai_label,
+        ai_status=message.ai_status,
+        ai_summary=message.ai_summary,
     )
 
 

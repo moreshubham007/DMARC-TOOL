@@ -28,6 +28,8 @@ dependencies = [
     "prometheus-client>=0.20",
     "nh3>=0.3",  # sanitizes HTML mail (app/inbox/mime.py)
     "httpx>=0.27",  # Razorpay, Google sign-in and the Gmail API
+    "anthropic>=2.25",  # AI reply summaries (app/inbox/ai.py)
+    "openai>=3.76",  # AI reply summaries with OpenAI-compatible providers
 ]
 
 [project.optional-dependencies]

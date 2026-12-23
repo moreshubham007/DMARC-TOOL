@@ -20,7 +20,7 @@ import uuid
 from sqlalchemy import select
 
 from app.core import crypto
-from app.database.models import InboxAccount, User
+from app.database.models import AiSettings, InboxAccount, User
 from app.database.session import get_sessionmaker, session_scope
 from app.services.audit import record_audit
 from app.services.email_address import normalize_email
@@ -131,7 +131,7 @@ def retry_jobs(job_ids: list[uuid.UUID], error_code: str | None) -> int:
 def rotate_mailbox_keys() -> int:
     """Re-encrypt stored mailbox sign-in details with the first MAILBOX_ENCRYPTION_KEYS key.
     Restart every service with the new key list first, so none writes with the old key."""
-    rotated = failed = 0
+    rotated = rotated_keys = failed = 0
     with session_scope() as db:
         for account in db.scalars(select(InboxAccount).with_for_update()):
             try:
@@ -140,10 +140,25 @@ def rotate_mailbox_keys() -> int:
             except crypto.DecryptionError:
                 failed += 1
                 print(f"Cannot decrypt {account.email_address} ({account.id}).", file=sys.stderr)
-    print(f"Re-encrypted {rotated} mailbox(es) with the first key.")
+        keys = db.scalars(
+            select(AiSettings).where(AiSettings.api_key_encrypted.is_not(None)).with_for_update()
+        )
+        for settings in keys:
+            assert settings.api_key_encrypted is not None  # noqa: S101  # filtered above
+            try:
+                settings.api_key_encrypted = crypto.rotate(settings.api_key_encrypted)
+                rotated_keys += 1
+            except crypto.DecryptionError:
+                failed += 1
+                print(
+                    f"Cannot decrypt the AI key of organization {settings.organization_id}.",
+                    file=sys.stderr,
+                )
+    print(f"Re-encrypted {rotated} mailbox(es) and {rotated_keys} AI key(s) with the first key.")
     if failed:
         print(
-            f"{failed} mailbox(es) match no configured key: keep the old key, or reconnect them.",
+            f"{failed} saved secret(s) match no configured key: keep the old key, or "
+            "reconnect the mailbox and save the AI key again.",
             file=sys.stderr,
         )
         return 1

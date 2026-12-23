@@ -34,6 +34,7 @@ class PlanOut(BaseModel):
     max_domains: int | None
     max_members: int | None
     max_mailboxes: int | None
+    max_ai_summaries_per_month: int | None
     max_messages_per_month: int | None
     history_retention_days: int | None
     sort_order: int
@@ -49,6 +50,7 @@ class CreatePlanRequest(BaseModel):
     max_domains: int | None = Field(default=None, gt=0)
     max_members: int | None = Field(default=None, gt=0)
     max_mailboxes: int | None = Field(default=None, gt=0)
+    max_ai_summaries_per_month: int | None = Field(default=None, gt=0)
     max_messages_per_month: int | None = Field(default=None, gt=0)
     history_retention_days: int | None = Field(default=None, gt=0)
     sort_order: int = Field(default=0, ge=0, le=1000)
@@ -66,6 +68,7 @@ class UpdatePlanRequest(BaseModel):
     max_domains: int | None = Field(default=None, gt=0)
     max_members: int | None = Field(default=None, gt=0)
     max_mailboxes: int | None = Field(default=None, gt=0)
+    max_ai_summaries_per_month: int | None = Field(default=None, gt=0)
     max_messages_per_month: int | None = Field(default=None, gt=0)
     history_retention_days: int | None = Field(default=None, gt=0)
     sort_order: int | None = Field(default=None, ge=0, le=1000)

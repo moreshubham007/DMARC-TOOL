@@ -258,6 +258,11 @@ def reply_text(message: EmailMessage) -> str:
     if part.get_content_type() == "text/html":
         text = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", text)
         text = html.unescape(re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>", "", text))
+    return strip_quoted(text)[:MAX_BODY]
+
+
+def strip_quoted(text: str) -> str:
+    """A reply's text without the quoted original below it (also used for AI summaries)."""
     kept: list[str] = []
     for line in text.splitlines():
         stripped = line.strip()
@@ -266,7 +271,7 @@ def reply_text(message: EmailMessage) -> str:
                 kept.pop()  # "On <date>, <name>" wrapped before "wrote:"
             break
         kept.append(line.rstrip())
-    return "\n".join(kept).strip()[:MAX_BODY]
+    return "\n".join(kept).strip()
 
 
 def record_reply(db: Session, raw: bytes) -> SupportMessage | None:

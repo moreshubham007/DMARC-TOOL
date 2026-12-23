@@ -13,7 +13,7 @@ there is no float anywhere in this module.
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -46,7 +46,8 @@ from app.services.email import OutgoingEmail, trial_ending_email
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 
 # An organization with no subscription row is unlimited until Organization.trial_ends_at
-# (14 days after it was created), then gets the free tier below. A canceled subscription,
+# (14 days after it was created), except for AI summaries (TRIAL), then gets the free tier
+# below. A canceled subscription,
 # or a paid one whose period ended more than EXPIRY_GRACE_DAYS ago, also falls back to it.
 # Organizations owned by a platform admin are never limited.
 # Every enforcement path reads these through limits_for().
@@ -55,6 +56,10 @@ TRIAL_REMINDER_DAYS = 3  # owners are emailed this many days before the trial en
 DEFAULT_MAX_DOMAINS: int | None = 1
 DEFAULT_MAX_MEMBERS: int | None = 1
 DEFAULT_MAX_MAILBOXES: int | None = 1
+# AI reply summaries with Inbox Fairy's key, per month. The trial is capped too: each
+# one costs us money.
+DEFAULT_MAX_AI_SUMMARIES: int | None = 100
+TRIAL_MAX_AI_SUMMARIES = 1000
 DEFAULT_MAX_MESSAGES_PER_MONTH: int | None = None
 DEFAULT_HISTORY_RETENTION_DAYS: int | None = None
 
@@ -66,6 +71,7 @@ class PlanLimits:
     max_domains: int | None
     max_members: int | None
     max_mailboxes: int | None
+    max_ai_summaries_per_month: int | None
     max_messages_per_month: int | None
     history_retention_days: int | None
     plan_name: str | None  # None when on the implicit free tier
@@ -75,6 +81,7 @@ FREE_TIER = PlanLimits(
     max_domains=DEFAULT_MAX_DOMAINS,
     max_members=DEFAULT_MAX_MEMBERS,
     max_mailboxes=DEFAULT_MAX_MAILBOXES,
+    max_ai_summaries_per_month=DEFAULT_MAX_AI_SUMMARIES,
     max_messages_per_month=DEFAULT_MAX_MESSAGES_PER_MONTH,
     history_retention_days=DEFAULT_HISTORY_RETENTION_DAYS,
     plan_name=None,
@@ -85,11 +92,15 @@ UNLIMITED = PlanLimits(
     max_domains=None,
     max_members=None,
     max_mailboxes=None,
+    max_ai_summaries_per_month=None,
     max_messages_per_month=None,
     history_retention_days=None,
     plan_name=None,
 )
-"""Limits during the trial and for organizations owned by a platform admin."""
+"""Limits for organizations owned by a platform admin."""
+
+TRIAL = replace(UNLIMITED, max_ai_summaries_per_month=TRIAL_MAX_AI_SUMMARIES)
+"""Limits during the trial."""
 
 
 # --------------------------------------------------------------------------- helpers
@@ -157,6 +168,7 @@ def create_plan(
     max_domains: int | None = None,
     max_members: int | None = None,
     max_mailboxes: int | None = None,
+    max_ai_summaries_per_month: int | None = None,
     max_messages_per_month: int | None = None,
     history_retention_days: int | None = None,
     sort_order: int = 0,
@@ -171,6 +183,7 @@ def create_plan(
         max_domains=max_domains,
         max_members=max_members,
         max_mailboxes=max_mailboxes,
+        max_ai_summaries_per_month=max_ai_summaries_per_month,
         max_messages_per_month=max_messages_per_month,
         history_retention_days=history_retention_days,
         sort_order=sort_order,
@@ -234,6 +247,7 @@ def update_plan(
     max_domains: int | None | object = UNSET,
     max_members: int | None | object = UNSET,
     max_mailboxes: int | None | object = UNSET,
+    max_ai_summaries_per_month: int | None | object = UNSET,
     max_messages_per_month: int | None | object = UNSET,
     history_retention_days: int | None | object = UNSET,
     sort_order: int | None = None,
@@ -268,6 +282,7 @@ def update_plan(
         ("max_domains", max_domains),
         ("max_members", max_members),
         ("max_mailboxes", max_mailboxes),
+        ("max_ai_summaries_per_month", max_ai_summaries_per_month),
         ("max_messages_per_month", max_messages_per_month),
         ("history_retention_days", history_retention_days),
     ):
@@ -600,7 +615,7 @@ def limits_for(db: Session, organization_id: uuid.UUID) -> PlanLimits:
         .where(Subscription.organization_id == organization_id)
     ).first()
     if row is None:
-        return UNLIMITED if trial_ends_at(db, organization_id) else FREE_TIER
+        return TRIAL if trial_ends_at(db, organization_id) else FREE_TIER
     subscription, plan = row
     if subscription.status == SubscriptionStatus.CANCELED:
         return FREE_TIER
@@ -611,6 +626,7 @@ def limits_for(db: Session, organization_id: uuid.UUID) -> PlanLimits:
         max_domains=plan.max_domains,
         max_members=plan.max_members,
         max_mailboxes=plan.max_mailboxes,
+        max_ai_summaries_per_month=plan.max_ai_summaries_per_month,
         max_messages_per_month=plan.max_messages_per_month,
         history_retention_days=plan.history_retention_days,
         plan_name=plan.name,

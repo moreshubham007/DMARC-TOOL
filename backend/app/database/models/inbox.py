@@ -32,7 +32,13 @@ from app.database.models.base import (
     UUIDPrimaryKeyMixin,
     str_enum,
 )
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
+from app.database.models.enums import (
+    AiLabel,
+    AiStatus,
+    InboxAccountStatus,
+    InboxFolderRole,
+    InboxProvider,
+)
 
 
 def _tenant_account_fk() -> ForeignKeyConstraint:
@@ -164,6 +170,12 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     body_html: Mapped[str | None] = mapped_column(Text)  # sanitized before it is stored
     # [{"part": "2", "filename": ..., "content_type": ..., "size": ...}]
     attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    # AI reply summary (app/inbox/ai.py): only new replies in an Inbox, when AI is on.
+    # Model output, so it is shown as plain text and marked as possibly inaccurate.
+    ai_status: Mapped[AiStatus | None] = mapped_column(str_enum(AiStatus, "ai_status"))
+    ai_summary: Mapped[str | None] = mapped_column(String(300))
+    ai_label: Mapped[AiLabel | None] = mapped_column(str_enum(AiLabel, "ai_label"))
+    ai_summarized_at: Mapped[datetime | None]
     search: Mapped[Any] = mapped_column(
         TSVECTOR,
         Computed(
