@@ -10,6 +10,7 @@ first two prove they are on by default.
 """
 
 import imaplib
+import os
 import socket
 import ssl
 import time
@@ -24,9 +25,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.database.models import InboxAccount, InboxMessage, Organization
 from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
 from app.inbox import sync
-from app.inbox.imap_client import ImapAuthError, ImapClient, ImapError, parse_list, quote
-from app.inbox.mime import parse_message
+from app.inbox.imap_client import (
+    MAX_MESSAGE_BYTES,
+    ImapAuthError,
+    ImapClient,
+    ImapError,
+    parse_list,
+    quote,
+)
+from app.inbox.mime import find_attachment, parse_message
 from app.inbox.smtp import SmtpError, check_login, open_smtp
+from app.services.inbox_mail_service import DOWNLOAD_LIMIT
 
 HOST = "127.0.0.1"
 IMAPS, SMTPS = 3993, 465
@@ -132,6 +141,34 @@ def test_the_client_lists_examines_searches_and_fetches_without_marking_read(
     assert server.search(None, "UNSEEN")[1][0] == b"2"  # still unread after the fetch
 
 
+def test_flags_are_changed_and_a_download_fetches_the_whole_message(
+    server: imaplib.IMAP4_SSL,
+) -> None:
+    payload = os.urandom(3_000_000)  # past the 2 MB the sync copies
+    msg = EmailMessage()
+    msg["From"] = "Client <client@example.com>"
+    msg["Subject"] = "with a file"
+    msg.set_content("The file is attached.")
+    msg.add_attachment(payload, maintype="application", subtype="zip", filename="big.zip")
+    typ, _ = server.append("INBOX", "", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+    assert typ == "OK"
+
+    client = _open()
+    try:
+        client.select("INBOX")
+        (uid,) = client.search("ALL")
+        client.store(uid, "\\Seen", True)
+        client.store(uid, "\\Flagged", True)
+        client.store(uid, "\\Flagged", False)
+        assert client.flags(str(uid)) == {uid: frozenset({"\\seen"})}
+        (cut,) = client.fetch([uid])
+        (whole,) = client.fetch([uid], limit=DOWNLOAD_LIMIT)
+    finally:
+        client.close()
+    assert len(cut.raw) == MAX_MESSAGE_BYTES < len(whole.raw)
+    assert find_attachment(whole.raw, "2") == (payload, "big.zip", "application/zip")
+
+
 def test_a_full_sync_against_a_real_server(
     server: imaplib.IMAP4_SSL, session_factory: sessionmaker[Session]
 ) -> None:
@@ -158,11 +195,10 @@ def test_a_full_sync_against_a_real_server(
         )
         with session_factory() as db:
             assert db.get(InboxAccount, account.id).status == InboxAccountStatus.ACTIVE  # type: ignore[union-attr]
-            return list(
-                db.execute(
-                    select(InboxMessage.subject, InboxMessage.seen).order_by(InboxMessage.uid)
-                ).tuples()
+            rows = db.execute(
+                select(InboxMessage.subject, InboxMessage.seen).order_by(InboxMessage.uid)
             )
+            return [(subject, seen) for subject, seen in rows]
 
     now = datetime.now(UTC)
     assert run(now) == [("hello", False), ("to be deleted", False)]

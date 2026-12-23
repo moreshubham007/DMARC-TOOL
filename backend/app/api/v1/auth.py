@@ -20,7 +20,7 @@ from app.schemas.auth import (
     TokenRequest,
     UserOut,
 )
-from app.services import announcement_service, auth_service, org_service
+from app.services import announcement_service, auth_service, inbox_mail_service, org_service
 from app.services.email import EmailSender, get_email_sender, send_safely
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -53,6 +53,11 @@ def _me(db: DbSession, user: User, session: UserSession) -> MeResponse:
         current_organization=current,
         csrf_token=security.csrf_token_for(session.token_hash),
         unacknowledged_updates=announcement_service.count_unacknowledged(db, user),
+        inbox_unread=(
+            inbox_mail_service.count_unread(db, session.current_organization_id, user.id)
+            if session.current_organization_id
+            else 0
+        ),
     )
 
 

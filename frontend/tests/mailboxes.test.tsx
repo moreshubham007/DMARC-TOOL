@@ -138,6 +138,31 @@ describe("mailboxes", () => {
     await waitFor(() => expect(server.calls.some((c) => c.method === "DELETE")).toBe(true));
   });
 
+  it("chooses which members can read a mailbox", async () => {
+    const server = fakeApi();
+    const members = [
+      { user_id: "u1", email: "owner@acme.example", full_name: "Olivia Owner", role: "owner", has_access: true },
+      { user_id: "u2", email: "viewer@acme.example", full_name: null, role: "viewer", has_access: false },
+    ];
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [mailbox()] });
+    server.on("GET", "/inbox/accounts/m1/access", { json: members });
+    server.on("PUT", "/inbox/accounts/m1/access", { json: members });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Access sales@acme.example" }));
+    const dialog = await screen.findByRole("dialog");
+    const owner = await within(dialog).findByRole("checkbox", { name: /Olivia Owner/ });
+    expect(owner).toBeChecked();
+    await user.click(owner);
+    await user.click(within(dialog).getByRole("checkbox", { name: /viewer@acme\.example/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Access saved.")).toBeInTheDocument();
+    expect(server.calls.find((c) => c.method === "PUT")?.body).toEqual({ user_ids: ["u2"] });
+  });
+
   it("shows viewers the mailboxes without any controls", async () => {
     const server = fakeApi();
     server.on("GET", "/auth/me", { json: me("viewer") });

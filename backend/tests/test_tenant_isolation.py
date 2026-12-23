@@ -10,14 +10,21 @@ fails `test_every_id_route_is_covered` until it is added here:
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.database.models import InboxAccount, User
-from app.database.models.enums import InboxProvider
+from app.database.models import (
+    InboxAccount,
+    InboxAccountAccess,
+    InboxFolder,
+    InboxMessage,
+    User,
+)
+from app.database.models.enums import InboxFolderRole, InboxProvider
 from tests.conftest import ApiHarness
 from tests.test_analytics_api import MAIN_RECORDS, Seeder
 
@@ -54,6 +61,8 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
         "imap_host": "imap.example.com",
         "password": "attacker-password",
     },
+    ("PUT", "/api/v1/inbox/accounts/{account_id}/access"): {"user_ids": []},
+    ("PATCH", "/api/v1/inbox/messages/{message_id}"): {"seen": True},
 }
 
 
@@ -104,6 +113,35 @@ def victim(api: ApiHarness) -> Victim:
             created_by_user_id=owner_id,
         )
         db.add(mailbox)
+        db.flush()
+        db.add(
+            InboxAccountAccess(
+                organization_id=mailbox.organization_id, account_id=mailbox.id, user_id=owner_id
+            )
+        )
+        folder = InboxFolder(
+            organization_id=mailbox.organization_id,
+            account_id=mailbox.id,
+            name="INBOX",
+            display_name="Inbox",
+            role=InboxFolderRole.INBOX,
+            uidvalidity=1,
+        )
+        db.add(folder)
+        db.flush()
+        message = InboxMessage(
+            organization_id=mailbox.organization_id,
+            account_id=mailbox.id,
+            folder_id=folder.id,
+            uid=1,
+            subject="acme private mail",
+            received_at=datetime.now(UTC),
+            size=100,
+            attachments=[
+                {"part": "2", "filename": "x.pdf", "content_type": "application/pdf", "size": 5}
+            ],
+        )
+        db.add(message)
         db.commit()
     ids = {
         "domain_id": domain_id,
@@ -112,12 +150,19 @@ def victim(api: ApiHarness) -> Victim:
         "member_id": member["id"],
         "invitation_id": invitation["id"],
         "account_id": str(mailbox.id),
+        "message_id": str(message.id),
         "ip": "192.0.2.1",
     }
     return Victim(
         client,
-        ids,
-        secrets=[*ids.values(), "acme.example", "acme private question", "owner@acme.example"],
+        ids | {"part": "2"},  # an attachment's number: not secret, and in every page
+        secrets=[
+            *ids.values(),
+            "acme.example",
+            "acme private question",
+            "owner@acme.example",
+            "acme private mail",
+        ],
     )
 
 
@@ -170,6 +215,8 @@ def test_other_tenant_cannot_reach_objects_by_id(victim: Victim, attacker: TestC
     assert invitation["id"] == victim.ids["invitation_id"]
     (mailbox,) = victim.client.get(f"{API}/inbox/accounts").json()
     assert mailbox["status"] == "syncing" and mailbox["imap_host"] == "imap.acme.example"
+    message = victim.client.get(f"{API}/inbox/messages/{victim.ids['message_id']}").json()
+    assert message["seen"] is False  # still readable by its owner, and still unread
 
 
 def test_other_tenant_lists_never_mention_the_victim(victim: Victim, attacker: TestClient) -> None:

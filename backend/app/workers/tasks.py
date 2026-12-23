@@ -1,6 +1,7 @@
 """Celery tasks. Each task receives only IDs and re-validates tenant relationships
 from the database before doing anything (plan §4.3)."""
 
+import imaplib
 import logging
 import uuid
 
@@ -8,9 +9,10 @@ from celery import Task
 from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
+from app.core.crypto import DecryptionError
 from app.database.session import get_sessionmaker, session_scope
 from app.inbox import sync
-from app.inbox.imap_client import open_mailbox
+from app.inbox.imap_client import ImapAuthError, ImapError, ImapFolderError, open_mailbox
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
@@ -18,10 +20,15 @@ from app.services import billing_service, sender_names, support_service
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
-from app.services.errors import NotFoundError
+from app.services.errors import NotFoundError, ServiceError
 from app.services.report_processing import JobOutcome, process_parse_job
 from app.services.retention import purge_old_inbox_mail, purge_raw_files
-from app.workers.celery_app import PARSE_TASK_NAME, SYNC_MAILBOX_TASK_NAME, celery_app
+from app.workers.celery_app import (
+    PARSE_TASK_NAME,
+    PUSH_FLAGS_TASK_NAME,
+    SYNC_MAILBOX_TASK_NAME,
+    celery_app,
+)
 from app.workers.jobs import (
     CeleryDispatcher,
     dispatch_jobs,
@@ -188,6 +195,18 @@ def sync_mailbox(account_id: str) -> None:
         open_mailbox,
         history_days=get_settings().inbox_history_days,
     )
+
+
+@celery_app.task(name=PUSH_FLAGS_TASK_NAME, bind=True, max_retries=3)  # type: ignore[untyped-decorator]
+def push_message_flags(self: Task, message_id: str, fields: list[str]) -> None:
+    """Copy a read or flagged mark set in the inbox to the mailbox."""
+    try:
+        sync.push_flags(get_sessionmaker(), uuid.UUID(message_id), fields, open_mailbox)
+    except (ImapAuthError, ImapFolderError, DecryptionError, ServiceError) as exc:
+        # Retrying won't help; the mailbox's own status shows what is wrong.
+        logger.info("Could not copy a flag to the mailbox: %s", exc)
+    except (ImapError, imaplib.IMAP4.error, OSError) as exc:
+        raise self.retry(countdown=60, exc=exc) from exc
 
 
 @celery_app.task(name="app.workers.tasks.purge_old_inbox_mail")  # type: ignore[untyped-decorator]

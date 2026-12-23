@@ -173,6 +173,37 @@ def html_to_text(html: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _is_container(part: MIMEPart) -> bool:
+    """A multipart to number the parts of; a forwarded message counts as one file."""
+    return part.is_multipart() and part.get_content_type() != "message/rfc822"
+
+
+def find_attachment(raw: bytes, number: str) -> tuple[bytes, str | None, str] | None:
+    """The decoded content, file name and type of the part `_attachments` numbered so."""
+    node: MIMEPart = email.message_from_bytes(raw, policy=policy.default)
+    if not _is_container(node):
+        if number != "1":
+            return None
+    else:
+        for index in number.split("."):
+            if not (index.isdigit() and _is_container(node)):
+                return None
+            children = list(node.iter_parts())
+            if not 1 <= int(index) <= len(children):
+                return None
+            node = children[int(index) - 1]
+        if _is_container(node):
+            return None
+    if node.get_content_type() == "message/rfc822":
+        inner = node.get_payload(0)
+        data = inner.as_bytes(policy=policy.compat32) if isinstance(inner, MIMEPart) else b""
+    else:
+        payload = node.get_payload(decode=True)
+        data = payload if isinstance(payload, bytes) else b""
+    filename = node.get_filename()
+    return data, _clean(filename)[:255] if filename else None, node.get_content_type()
+
+
 def _attachments(msg: EmailMessage, bodies: set[int]) -> list[dict[str, Any]]:
     """Every attachment, with its IMAP part number so it can be downloaded later."""
     found: list[dict[str, Any]] = []
@@ -181,7 +212,7 @@ def _attachments(msg: EmailMessage, bodies: set[int]) -> list[dict[str, Any]]:
         if depth > MAX_DEPTH or len(found) >= MAX_ATTACHMENTS:
             return
         content_type = part.get_content_type()
-        if part.is_multipart() and content_type != "message/rfc822":
+        if _is_container(part):
             for index, child in enumerate(part.iter_parts(), 1):
                 walk(child, f"{number}.{index}" if number else str(index), depth + 1)
             return

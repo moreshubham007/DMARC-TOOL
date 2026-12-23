@@ -3,8 +3,8 @@
 Who may do what:
 - connect a mailbox: INBOX_CONNECT (analysts and above). The person who connects it can
   read it straight away;
-- change or remove a mailbox: the person who connected it, or INBOX_MANAGE (admins and
-  owners);
+- change or remove a mailbox, or choose who can read it: the person who connected it, or
+  INBOX_MANAGE (admins and owners);
 - members without access to a mailbox get 404, as for another organization's data.
 """
 
@@ -16,8 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import crypto
-from app.database.models import InboxAccount, InboxAccountAccess, User
-from app.database.models.enums import InboxAccountStatus, InboxProvider
+from app.database.models import InboxAccount, InboxAccountAccess, OrganizationMember, User
+from app.database.models.enums import InboxAccountStatus, InboxProvider, MemberRole
 from app.inbox import smtp
 from app.inbox.hosts import IMAP_PORTS, SMTP_PORTS, public_addresses
 from app.inbox.imap_client import ImapClient, ImapError
@@ -90,7 +90,7 @@ def _can_manage(ctx: OrgContext, account: InboxAccount) -> bool:
     )
 
 
-def _granted(db: Session, ctx: OrgContext) -> set[uuid.UUID]:
+def granted_accounts(db: Session, ctx: OrgContext) -> set[uuid.UUID]:
     return set(
         db.scalars(
             select(InboxAccountAccess.account_id).where(
@@ -102,7 +102,7 @@ def _granted(db: Session, ctx: OrgContext) -> set[uuid.UUID]:
 
 
 def list_mailboxes(db: Session, ctx: OrgContext) -> list[MailboxView]:
-    granted = _granted(db, ctx)
+    granted = granted_accounts(db, ctx)
     rows = db.execute(
         select(InboxAccount, User.email)
         .outerjoin(User, User.id == InboxAccount.created_by_user_id)
@@ -133,7 +133,7 @@ def _manageable(db: Session, ctx: OrgContext, account_id: uuid.UUID) -> InboxAcc
         raise NotFoundError("Mailbox not found.")
     if _can_manage(ctx, account):
         return account
-    if account.id in _granted(db, ctx):
+    if account.id in granted_accounts(db, ctx):
         raise PermissionDeniedError(
             "Only the person who connected this mailbox, or an admin, can change it."
         )
@@ -265,4 +265,72 @@ def remove_mailbox(db: Session, ctx: OrgContext, account_id: uuid.UUID) -> None:
         details={"email_address": account.email_address},
     )
     db.delete(account)
+    db.flush()
+
+
+def list_access(
+    db: Session, ctx: OrgContext, account_id: uuid.UUID
+) -> list[tuple[User, MemberRole, bool]]:
+    """Every member of the organization, and whether they may read the mailbox."""
+    account = _manageable(db, ctx, account_id)
+    granted = set(
+        db.scalars(
+            select(InboxAccountAccess.user_id).where(InboxAccountAccess.account_id == account.id)
+        )
+    )
+    rows = db.execute(
+        select(User, OrganizationMember.role)
+        .join(OrganizationMember, OrganizationMember.user_id == User.id)
+        .where(OrganizationMember.organization_id == ctx.organization.id)
+        .order_by(User.email)
+    ).all()
+    return [(user, role, user.id in granted) for user, role in rows]
+
+
+def set_access(
+    db: Session, ctx: OrgContext, account_id: uuid.UUID, user_ids: list[uuid.UUID]
+) -> None:
+    """Let exactly `user_ids` read the mailbox. Each grant and removal is audited."""
+    account = _manageable(db, ctx, account_id)
+    members = dict(
+        db.execute(
+            select(OrganizationMember.user_id, User.email)
+            .join(User, User.id == OrganizationMember.user_id)
+            .where(OrganizationMember.organization_id == ctx.organization.id)
+        ).all()
+    )
+    wanted = set(user_ids)
+    if wanted - members.keys():
+        raise ValidationError("Only members of this organization can be given access.")
+    current = {
+        grant.user_id: grant
+        for grant in db.scalars(
+            select(InboxAccountAccess).where(InboxAccountAccess.account_id == account.id)
+        )
+    }
+    for user_id in wanted - current.keys():
+        db.add(
+            InboxAccountAccess(
+                organization_id=ctx.organization.id,
+                account_id=account.id,
+                user_id=user_id,
+                granted_by_user_id=ctx.user.id,
+            )
+        )
+    for user_id in current.keys() - wanted:
+        db.delete(current[user_id])
+    for action, changed in (
+        ("inbox.access_granted", wanted - current.keys()),
+        ("inbox.access_revoked", current.keys() - wanted),
+    ):
+        for user_id in changed:
+            record_audit(
+                db,
+                action=action,
+                organization_id=ctx.organization.id,
+                actor_user_id=ctx.user.id,
+                target_type="inbox_account",
+                target_id=account.id,
+                details={"email_address": account.email_address, "member": members[user_id]},
+            )
     db.flush()

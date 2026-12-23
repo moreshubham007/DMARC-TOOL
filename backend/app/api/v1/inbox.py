@@ -1,25 +1,37 @@
-"""Master inbox: the organization's connected mailboxes.
+"""Master inbox: the organization's connected mailboxes and their mail.
 
 Mailboxes belong to the caller's current organization and, within it, are visible only to
-the members given access (and to those who may manage them). Anything else is answered
-like a missing mailbox (404).
+the members given access (and to those who may manage them). Their mail is readable only
+with access. Anything else is answered like a missing mailbox (404).
 """
 
 import uuid
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from app.api.deps import CurrentOrg, DbSession, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
+from app.database.models import User
+from app.database.models.enums import MemberRole
+from app.inbox.imap_client import open_mailbox
+from app.schemas.analytics import Page
 from app.schemas.inbox import (
+    AccessMemberOut,
     ConnectMailboxRequest,
+    FolderOut,
     MailboxOut,
     MailServerIn,
+    MessageOut,
+    MessageSummaryOut,
     ReconnectMailboxRequest,
+    UpdateAccessRequest,
     UpdateMailboxRequest,
+    UpdateMessageRequest,
 )
-from app.services import inbox_service
+from app.services import inbox_mail_service, inbox_service
+from app.services.inbox_mail_service import FlagPush, SourceOpener
 from app.services.inbox_service import MailboxView, MailServer, MailServerCheck
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
@@ -35,6 +47,18 @@ def get_mail_server_check() -> MailServerCheck:
 
 
 ServerCheck = Annotated[MailServerCheck, Depends(get_mail_server_check)]
+
+
+def get_flag_push() -> FlagPush:
+    return inbox_mail_service.queue_flag_push
+
+
+def get_source_opener() -> SourceOpener:
+    return open_mailbox
+
+
+PageNo = Annotated[int, Query(ge=1)]
+PageSize = Annotated[int, Query(ge=1, le=100)]
 
 
 def _server(body: MailServerIn, email_address: str) -> MailServer:
@@ -147,3 +171,105 @@ def remove_account(account_id: uuid.UUID, ctx: CurrentOrg, db: DbSession) -> Res
     inbox_service.remove_mailbox(db, ctx, account_id)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _access_out(rows: list[tuple[User, MemberRole, bool]]) -> list[AccessMemberOut]:
+    return [
+        AccessMemberOut(
+            user_id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            role=role,
+            has_access=has_access,
+        )
+        for user, role, has_access in rows
+    ]
+
+
+@router.get("/accounts/{account_id}/access", response_model=list[AccessMemberOut])
+def get_access(account_id: uuid.UUID, ctx: CurrentOrg, db: DbSession) -> list[AccessMemberOut]:
+    return _access_out(inbox_service.list_access(db, ctx, account_id))
+
+
+@router.put("/accounts/{account_id}/access", response_model=list[AccessMemberOut])
+def set_access(
+    account_id: uuid.UUID, body: UpdateAccessRequest, ctx: CurrentOrg, db: DbSession
+) -> list[AccessMemberOut]:
+    inbox_service.set_access(db, ctx, account_id, body.user_ids)
+    db.commit()
+    return _access_out(inbox_service.list_access(db, ctx, account_id))
+
+
+@router.get("/folders", response_model=list[FolderOut])
+def list_folders(ctx: CurrentOrg, db: DbSession) -> list[FolderOut]:
+    return inbox_mail_service.list_folders(db, ctx)
+
+
+@router.get("/messages", response_model=Page[MessageSummaryOut])
+def list_messages(
+    ctx: CurrentOrg,
+    db: DbSession,
+    folder_id: uuid.UUID | None = None,  # default: every Inbox
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    unread: bool = False,
+    flagged: bool = False,
+    page: PageNo = 1,
+    page_size: PageSize = 50,
+) -> Page[MessageSummaryOut]:
+    return inbox_mail_service.list_messages(
+        db,
+        ctx,
+        folder_id=folder_id,
+        q=q,
+        unread=unread,
+        flagged=flagged,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/messages/{message_id}", response_model=MessageOut)
+def get_message(message_id: uuid.UUID, ctx: CurrentOrg, db: DbSession) -> MessageOut:
+    return inbox_mail_service.get_message(db, ctx, message_id)
+
+
+@router.patch("/messages/{message_id}", response_model=MessageOut)
+def update_message(
+    message_id: uuid.UUID,
+    body: UpdateMessageRequest,
+    ctx: CurrentOrg,
+    db: DbSession,
+    push: Annotated[FlagPush, Depends(get_flag_push)],
+) -> MessageOut:
+    message, changed = inbox_mail_service.update_message(
+        db, ctx, message_id, seen=body.seen, flagged=body.flagged
+    )
+    db.commit()
+    if changed:
+        push(message_id, changed)
+    return message
+
+
+def _disposition(filename: str) -> str:
+    fallback = "".join(c if " " <= c <= "~" and c not in '"\\' else "_" for c in filename)
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
+@router.get("/messages/{message_id}/attachments/{part}")
+def download_attachment(
+    message_id: uuid.UUID,
+    part: Annotated[str, Path(max_length=50, pattern=r"^\d+(\.\d+)*$")],
+    ctx: CurrentOrg,
+    db: DbSession,
+    open_source: Annotated[SourceOpener, Depends(get_source_opener)],
+) -> Response:
+    data, filename = inbox_mail_service.download_attachment(db, ctx, message_id, part, open_source)
+    return Response(
+        content=data,
+        media_type="application/octet-stream",  # always saved, never opened by the browser
+        headers={
+            "Content-Disposition": _disposition(filename),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )

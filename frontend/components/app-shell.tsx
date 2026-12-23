@@ -11,6 +11,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  Mails,
   Megaphone,
   PanelLeftClose,
   PanelLeftOpen,
@@ -573,6 +574,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               aria-hidden
               className="pointer-events-none absolute rounded-md bg-accent opacity-0 transition-[left,width,opacity] duration-300 ease-out md:transition-[top,height,opacity] md:before:absolute md:before:inset-y-1.5 md:before:left-0 md:before:w-0.5 md:before:rounded-full md:before:bg-primary"
             />
+            <NavSection title="Mail" collapsed={collapsed}>
+              <NavLink
+                href="/inbox"
+                label="Master inbox"
+                icon={Mails}
+                active={pathname === "/inbox"}
+                collapsed={collapsed}
+                count={me.inbox_unread}
+              />
+            </NavSection>
             <NavSection title="Monitor" collapsed={collapsed}>
               {MONITOR_NAV.map((item) => (
                 <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />

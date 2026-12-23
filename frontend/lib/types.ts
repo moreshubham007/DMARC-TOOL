@@ -32,6 +32,7 @@ export interface Me {
   csrf_token: string;
   /** Updates from the platform admin this user has not acknowledged yet. */
   unacknowledged_updates: number;
+  inbox_unread: number; // unread mail in the Inboxes this member may read
 }
 
 // --- platform admin (cross-tenant; is_platform_admin only)
@@ -602,4 +603,63 @@ export interface Mailbox {
   connected_by: string | null;
   has_access: boolean; // may read its mail
   can_manage: boolean; // may pause, reconnect or remove it
+}
+
+/** One member of the organization, and whether they may read a mailbox. */
+export interface MailboxMember {
+  user_id: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+  has_access: boolean;
+}
+
+export type MailFolderRole = "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive" | "other";
+
+export interface MailFolder {
+  id: string;
+  account_id: string;
+  name: string;
+  role: MailFolderRole;
+  unread: number;
+}
+
+export interface MailAddress {
+  name: string | null;
+  address: string | null;
+}
+
+export interface MailAttachment {
+  part: string;
+  filename: string | null;
+  content_type: string;
+  size: number | null;
+  content_id?: string | null;
+}
+
+export interface MailSummary {
+  id: string;
+  account_id: string;
+  mailbox: string;
+  folder_id: string;
+  from_name: string | null;
+  from_address: string | null;
+  subject: string | null;
+  snippet: string;
+  received_at: string;
+  seen: boolean;
+  flagged: boolean;
+  answered: boolean;
+  has_attachments: boolean;
+}
+
+export interface MailMessage extends MailSummary {
+  folder: string;
+  to: MailAddress[];
+  cc: MailAddress[];
+  reply_to: MailAddress[];
+  sent_at: string | null;
+  body_text: string | null;
+  body_html: string | null; // sanitized by the server
+  attachments: MailAttachment[];
 }

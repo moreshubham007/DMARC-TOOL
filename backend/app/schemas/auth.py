@@ -53,3 +53,4 @@ class MeResponse(BaseModel):
     current_organization: str | None  # slug
     csrf_token: str
     unacknowledged_updates: int  # posted by the platform admin; drives the nav badge
+    inbox_unread: int  # unread mail in the Inboxes this member may read; the nav badge

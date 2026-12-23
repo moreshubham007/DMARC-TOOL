@@ -316,8 +316,15 @@ class ImapClient:
 
     def examine(self, name: str) -> FolderStatus:
         """Open a folder read-only."""
+        return self._open(name, readonly=True)
+
+    def select(self, name: str) -> FolderStatus:
+        """Open a folder read-write, to change flags."""
+        return self._open(name, readonly=False)
+
+    def _open(self, name: str, *, readonly: bool) -> FolderStatus:
         typ, data = self._conn.select(
-            quote(name) + (" (CONDSTORE)" if self.condstore else ""), readonly=True
+            quote(name) + (" (CONDSTORE)" if self.condstore else ""), readonly=readonly
         )
         if typ != "OK":
             raise ImapFolderError(f"Couldn't open {name}: {reason(data[-1] if data else '')}")
@@ -343,11 +350,12 @@ class ImapClient:
             }
         )
 
-    def fetch(self, uids: list[int]) -> list[FetchedMessage]:
+    def fetch(self, uids: list[int], limit: int = MAX_MESSAGE_BYTES) -> list[FetchedMessage]:
+        """The messages, cut after `limit` bytes. Never marks them as read."""
         typ, data = self._conn.uid(
             "FETCH",
             ",".join(map(str, uids)),
-            f"(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[]<0.{MAX_MESSAGE_BYTES}>)",
+            f"(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[]<0.{limit}>)",
         )
         self._ok(typ, data, "to send messages")
         wanted = set(uids)
@@ -361,6 +369,13 @@ class ImapClient:
         typ, data = self._conn.uid("FETCH", *args)
         self._ok(typ, data, "to send flags")
         return {m.uid: m.flags for m in parse_fetch(data)}
+
+    def store(self, uid: int, flag: str, on: bool) -> None:
+        """Set or clear one flag (such as \\Seen) in the folder opened with select()."""
+        typ, data = self._conn.uid(
+            "STORE", str(uid), "+FLAGS.SILENT" if on else "-FLAGS.SILENT", f"({flag})"
+        )
+        self._ok(typ, data, "to change a flag")
 
     def close(self) -> None:
         _logout(self._conn)

@@ -3,7 +3,13 @@
 from datetime import UTC, datetime
 from email.message import EmailMessage
 
-from app.inbox.mime import BODY_LIMIT, html_to_text, parse_message, sanitize_html
+from app.inbox.mime import (
+    BODY_LIMIT,
+    find_attachment,
+    html_to_text,
+    parse_message,
+    sanitize_html,
+)
 
 
 def _mail(**headers: str) -> EmailMessage:
@@ -92,6 +98,31 @@ def test_attachments_are_listed_with_their_imap_part_numbers() -> None:
         {"part": "3", "filename": "prìces.csv", "content_type": "text/csv", "size": 8},
         {"part": "4", "filename": None, "content_type": "message/rfc822", "size": None},
     ]
+
+
+def test_a_listed_part_number_finds_that_attachment_again() -> None:
+    msg = _mail(From="a@x.example", Subject="Files")
+    msg.set_content("See attached.")
+    msg.add_alternative("<p>See attached.</p>", subtype="html")
+    msg.add_attachment(b"%PDF-1.7 data", maintype="application", subtype="pdf", filename="q.pdf")
+    inner = _mail(From="b@y.example", Subject="Forwarded")
+    inner.set_content("inner")
+    msg.add_attachment(inner)
+    raw = msg.as_bytes()
+
+    assert [a["part"] for a in parse_message(raw).attachments] == ["2", "3"]
+    assert find_attachment(raw, "2") == (b"%PDF-1.7 data", "q.pdf", "application/pdf")
+    forwarded = find_attachment(raw, "3")
+    assert forwarded is not None and forwarded[1:] == (None, "message/rfc822")
+    assert b"Subject: Forwarded" in forwarded[0] and b"inner" in forwarded[0]
+    for number in ("1", "2.1", "9", "0", "", "x", "1.1.1"):  # containers and nonsense
+        assert find_attachment(raw, number) is None, number
+    assert find_attachment(raw, "1.2") == (b"<p>See attached.</p>\n", None, "text/html")
+
+    single = _mail(From="a@x.example", Content_Type="application/pdf")
+    single.set_payload(b"%PDF raw")
+    assert find_attachment(single.as_bytes(), "1") == (b"%PDF raw", None, "application/pdf")
+    assert find_attachment(single.as_bytes(), "2") is None
 
 
 def test_inline_images_keep_their_content_id() -> None:

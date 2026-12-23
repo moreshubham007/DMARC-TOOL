@@ -3,7 +3,12 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, SecretStr
 
-from app.database.models.enums import InboxAccountStatus, InboxProvider
+from app.database.models.enums import (
+    InboxAccountStatus,
+    InboxFolderRole,
+    InboxProvider,
+    MemberRole,
+)
 
 
 class MailServerIn(BaseModel):
@@ -46,3 +51,68 @@ class MailboxOut(BaseModel):
     connected_by: str | None
     has_access: bool  # may read its mail
     can_manage: bool  # may change, reconnect or remove it
+
+
+class AccessMemberOut(BaseModel):
+    user_id: uuid.UUID
+    email: str
+    full_name: str | None
+    role: MemberRole
+    has_access: bool
+
+
+class UpdateAccessRequest(BaseModel):
+    user_ids: list[uuid.UUID] = Field(max_length=1000)  # everyone who may read the mailbox
+
+
+class FolderOut(BaseModel):
+    id: uuid.UUID
+    account_id: uuid.UUID
+    name: str  # for display, with "/" between levels
+    role: InboxFolderRole
+    unread: int
+
+
+class AddressOut(BaseModel):
+    name: str | None
+    address: str | None
+
+
+class AttachmentOut(BaseModel):
+    part: str  # the IMAP part number, used to download it
+    filename: str | None
+    content_type: str
+    size: int | None
+    content_id: str | None = None  # set for images shown inside the HTML
+
+
+class MessageSummaryOut(BaseModel):
+    id: uuid.UUID
+    account_id: uuid.UUID
+    mailbox: str  # the mailbox's name, or its address
+    folder_id: uuid.UUID
+    from_name: str | None
+    from_address: str | None
+    subject: str | None
+    snippet: str
+    received_at: datetime
+    seen: bool
+    flagged: bool
+    answered: bool
+    has_attachments: bool
+
+
+class MessageOut(MessageSummaryOut):
+    folder: str
+    to: list[AddressOut]
+    cc: list[AddressOut]
+    reply_to: list[AddressOut]
+    sent_at: datetime | None
+    body_text: str | None
+    body_html: str | None  # sanitized when the message was copied
+    attachments: list[AttachmentOut]
+
+
+class UpdateMessageRequest(BaseModel):
+    seen: bool | None = None
+    flagged: bool | None = None

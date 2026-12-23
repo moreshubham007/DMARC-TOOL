@@ -52,7 +52,7 @@ MAX_FOLDERS = 200
 CLAIM_LIMIT = 500
 
 SYNCABLE = (InboxAccountStatus.SYNCING, InboxAccountStatus.ACTIVE, InboxAccountStatus.ERROR)
-_ORDER = {
+ROLE_ORDER = {
     role: n
     for n, role in enumerate(
         [
@@ -271,7 +271,7 @@ def _sync_folder_list(
     db: Session, account: InboxAccount, remote: list[RemoteFolder]
 ) -> list[InboxFolder]:
     unique = {f.name: f for f in remote if len(f.name) <= 1000}
-    wanted = sorted(unique.values(), key=lambda f: (_ORDER[f.role], f.display_name.lower()))
+    wanted = sorted(unique.values(), key=lambda f: (ROLE_ORDER[f.role], f.display_name.lower()))
     wanted = wanted[:MAX_FOLDERS]  # shortcut: the rest are not copied; raise if customers need it
     local = {
         f.name: f
@@ -449,3 +449,44 @@ def _store(
             .values(rows)
             .on_conflict_do_nothing(index_elements=["folder_id", "uid"])
         )
+
+
+FLAGS = {"seen": "\\Seen", "flagged": "\\Flagged"}  # message fields that can be changed
+
+
+class FlagClient(Protocol):
+    def select(self, name: str) -> FolderStatus: ...
+    def store(self, uid: int, flag: str, on: bool) -> None: ...
+    def close(self) -> None: ...
+
+
+def push_flags(
+    sessions: sessionmaker[Session],
+    message_id: uuid.UUID,
+    fields: list[str],
+    open_client: Callable[[InboxAccount], FlagClient],
+) -> None:
+    """Copy a message's current read or flagged mark (`fields`) to its mailbox.
+
+    Sends the value the message has now, so changes pushed out of order still end right.
+    """
+    with sessions() as db:
+        row = db.execute(
+            select(InboxMessage, InboxFolder, InboxAccount)
+            .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+            .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
+            .where(InboxMessage.id == message_id)
+        ).first()
+        if row is None:
+            return  # deleted since
+        message, folder, account = row
+        if account.status not in SYNCABLE:
+            return  # paused or signed out: the server's flags win at the next sync
+        client = open_client(account)
+        try:
+            if client.select(folder.name).uidvalidity != folder.uidvalidity:
+                return  # renumbered: the UID may now name another message
+            for name in fields:
+                client.store(message.uid, FLAGS[name], bool(getattr(message, name)))
+        finally:
+            client.close()

@@ -38,8 +38,8 @@ import {
 import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
-import { can } from "@/lib/permissions";
-import type { Mailbox } from "@/lib/types";
+import { can, ROLE_LABELS } from "@/lib/permissions";
+import type { Mailbox, MailboxMember } from "@/lib/types";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
 
@@ -218,6 +218,76 @@ function MailboxForm({ mailbox, onSaved }: { mailbox?: Mailbox; onSaved: () => v
   );
 }
 
+/** Chooses which members may read a mailbox's mail. */
+function MailboxAccessForm({ mailbox, onSaved }: { mailbox: Mailbox; onSaved: () => void }) {
+  const members = useApi<MailboxMember[]>(`/inbox/accounts/${mailbox.id}/access`);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const userIds = new FormData(event.currentTarget).getAll("user_ids");
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/inbox/accounts/${mailbox.id}/access`, { method: "PUT", body: { user_ids: userIds } });
+      toast.success("Access saved.");
+      onSaved();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not save access.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <DialogHeader>
+        <DialogTitle>Who can read {mailbox.email_address}</DialogTitle>
+        <DialogDescription>
+          Ticked members see this mailbox in the master inbox. Viewers can only read.
+        </DialogDescription>
+      </DialogHeader>
+      <FormMessage error={error} />
+      {members.error ? (
+        <ErrorState error={members.error} onRetry={members.reload} />
+      ) : members.loading || !members.data ? (
+        // Not the cached list from an earlier visit: saving it could undo someone else's change.
+        <LoadingState label="Loading members" />
+      ) : (
+        <fieldset className="space-y-2">
+          <legend className="sr-only">Members</legend>
+          {members.data.map((m) => (
+            <label key={m.user_id} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                name="user_ids"
+                value={m.user_id}
+                defaultChecked={m.has_access}
+                className="size-4 accent-primary"
+              />
+              <span className="min-w-0 flex-1 truncate">
+                {m.full_name ? `${m.full_name} (${m.email})` : m.email}
+              </span>
+              <span className="text-xs text-muted-foreground">{ROLE_LABELS[m.role]}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button type="button" variant="outline">
+            Cancel
+          </Button>
+        </DialogClose>
+        <Button type="submit" disabled={busy || members.loading || !members.data}>
+          {busy ? "Saving…" : "Save"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
 function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: () => void }) {
   const paused = mailbox.status === "paused";
 
@@ -241,6 +311,16 @@ function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: (
       >
         {paused ? "Resume" : "Pause"}
       </Button>
+      <FormDialog
+        trigger={
+          <Button variant="ghost" size="sm" aria-label={`Access ${mailbox.email_address}`}>
+            Access
+          </Button>
+        }
+        onSaved={onChanged}
+      >
+        {(saved) => <MailboxAccessForm mailbox={mailbox} onSaved={saved} />}
+      </FormDialog>
       <FormDialog
         trigger={
           <Button
