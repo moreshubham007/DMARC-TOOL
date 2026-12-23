@@ -34,6 +34,14 @@ class UpdateMailboxRequest(BaseModel):
     paused: bool | None = None
 
 
+class SignInRequest(BaseModel):
+    account_id: uuid.UUID | None = None  # reconnect this mailbox; empty to connect a new one
+
+
+class SignInOut(BaseModel):
+    url: str  # the provider's sign-in page
+
+
 class MailboxOut(BaseModel):
     id: uuid.UUID
     provider: InboxProvider

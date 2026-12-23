@@ -8,9 +8,11 @@ Who may do what:
 - members without access to a mailbox get 404, as for another organization's data.
 """
 
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.core import crypto
 from app.database.models import InboxAccount, InboxAccountAccess, OrganizationMember, User
 from app.database.models.enums import InboxAccountStatus, InboxProvider, MemberRole
-from app.inbox import smtp
+from app.inbox import oauth, smtp
 from app.inbox.hosts import IMAP_PORTS, SMTP_PORTS, public_addresses
 from app.inbox.imap_client import ImapClient, ImapError
 from app.services import billing_service
@@ -28,12 +30,14 @@ from app.services.errors import (
     ConflictError,
     NotFoundError,
     PermissionDeniedError,
+    UnavailableError,
     ValidationError,
 )
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission, has_permission
 
 UNSET: object = object()
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -152,30 +156,45 @@ def connect_mailbox(
 ) -> InboxAccount:
     ctx.require(Permission.INBOX_CONNECT)
     email = normalize_email(email_address)
-    if db.scalar(
-        select(InboxAccount.id).where(
-            InboxAccount.organization_id == ctx.organization.id,
-            InboxAccount.email_address == email,
-        )
-    ):
+    if _connected(db, ctx, email):
         raise ConflictError(f"{email} is already connected.")
     billing_service.enforce_mailbox_limit(db, ctx.organization.id)
     credentials = crypto.encrypt(password)  # before signing in: fails if keys are missing
     server = check(server, password)
-    account = InboxAccount(
-        organization_id=ctx.organization.id,
-        provider=InboxProvider.IMAP,
-        email_address=email,
-        display_name=(display_name or "").strip() or None,
-        imap_host=server.imap_host,
-        imap_port=server.imap_port,
-        smtp_host=server.smtp_host,
-        smtp_port=server.smtp_port if server.smtp_host else None,
-        username=server.username,
-        credentials_encrypted=credentials,
-        status=InboxAccountStatus.SYNCING,
-        created_by_user_id=ctx.user.id,
+    return _add(
+        db,
+        ctx,
+        InboxAccount(
+            provider=InboxProvider.IMAP,
+            email_address=email,
+            display_name=(display_name or "").strip() or None,
+            imap_host=server.imap_host,
+            imap_port=server.imap_port,
+            smtp_host=server.smtp_host,
+            smtp_port=server.smtp_port if server.smtp_host else None,
+            username=server.username,
+            credentials_encrypted=credentials,
+        ),
     )
+
+
+def _connected(db: Session, ctx: OrgContext, email: str) -> bool:
+    return (
+        db.scalar(
+            select(InboxAccount.id).where(
+                InboxAccount.organization_id == ctx.organization.id,
+                InboxAccount.email_address == email,
+            )
+        )
+        is not None
+    )
+
+
+def _add(db: Session, ctx: OrgContext, account: InboxAccount) -> InboxAccount:
+    """Save a new mailbox. The person who connected it can read it straight away."""
+    account.organization_id = ctx.organization.id
+    account.status = InboxAccountStatus.SYNCING
+    account.created_by_user_id = ctx.user.id
     db.add(account)
     db.flush()
     db.add(
@@ -193,10 +212,27 @@ def connect_mailbox(
         actor_user_id=ctx.user.id,
         target_type="inbox_account",
         target_id=account.id,
-        details={"email_address": email},
+        details={"email_address": account.email_address},
     )
     db.flush()
     return account
+
+
+def _reconnected(db: Session, ctx: OrgContext, account: InboxAccount) -> None:
+    """After new sign-in details were saved on the mailbox: sync it again."""
+    account.status = InboxAccountStatus.SYNCING
+    account.last_error = None
+    account.sync_lease_until = None
+    record_audit(
+        db,
+        action="inbox.account_reconnected",
+        organization_id=ctx.organization.id,
+        actor_user_id=ctx.user.id,
+        target_type="inbox_account",
+        target_id=account.id,
+        details={"email_address": account.email_address},
+    )
+    db.flush()
 
 
 def update_mailbox(
@@ -229,6 +265,11 @@ def reconnect_mailbox(
     check: MailServerCheck,
 ) -> InboxAccount:
     account = _manageable(db, ctx, account_id)
+    if account.provider != InboxProvider.IMAP:
+        raise ValidationError(
+            f"{account.email_address} signs in with {account.provider.value.title()}: "
+            "reconnect it with that button."
+        )
     credentials = crypto.encrypt(password)
     server = check(server, password)
     account.imap_host, account.imap_port = server.imap_host, server.imap_port
@@ -236,20 +277,94 @@ def reconnect_mailbox(
     account.smtp_port = server.smtp_port if server.smtp_host else None
     account.username = server.username
     account.credentials_encrypted = credentials
-    account.status = InboxAccountStatus.SYNCING
-    account.last_error = None
-    account.sync_lease_until = None
-    record_audit(
-        db,
-        action="inbox.account_reconnected",
-        organization_id=ctx.organization.id,
-        actor_user_id=ctx.user.id,
-        target_type="inbox_account",
-        target_id=account.id,
-        details={"email_address": account.email_address},
-    )
-    db.flush()
+    _reconnected(db, ctx, account)
     return account
+
+
+# How a sign-in with Google ended, for the Mailboxes page to explain. A code rather than a
+# message: anyone can make a link with any text in it.
+SignInOutcome = Literal[
+    "connected", "reconnected", "expired", "scope", "wrong_account", "exists", "limit", "failed"
+]
+
+
+def start_sign_in(
+    db: Session, ctx: OrgContext, provider: oauth.Provider, account_id: uuid.UUID | None
+) -> str:
+    """The provider's sign-in page: to connect a new mailbox, or to reconnect `account_id`."""
+    if not oauth.configured(provider):
+        raise UnavailableError(f"{provider.label} sign-in is not set up on this server.")
+    login_hint = None
+    if account_id is None:
+        ctx.require(Permission.INBOX_CONNECT)
+        billing_service.enforce_mailbox_limit(db, ctx.organization.id)  # said before, not after
+    else:
+        account = _manageable(db, ctx, account_id)
+        if account.provider != provider.name:
+            raise ValidationError(f"{account.email_address} doesn't sign in with {provider.label}.")
+        login_hint = account.email_address
+    state = oauth.new_state(provider, ctx.user.id, ctx.organization.id, account_id)
+    return oauth.authorize_url(provider, state, login_hint=login_hint)
+
+
+def finish_sign_in(
+    db: Session, ctx: OrgContext, provider: oauth.Provider, *, code: str, state: str
+) -> SignInOutcome:
+    """Connect, or reconnect, the mailbox someone just signed in to. Nothing is saved when
+    it fails."""
+    try:
+        flow = oauth.decode_state(state)
+    except oauth.OAuthGrantError:
+        return "expired"
+    if (flow.provider, flow.user_id, flow.organization_id) != (
+        provider.name,
+        ctx.user.id,
+        ctx.organization.id,
+    ):
+        return "expired"  # started by someone else, or in another organization
+    try:
+        grant = oauth.exchange(provider, code, flow.verifier)
+    except oauth.OAuthScopeError:
+        return "scope"
+    except oauth.OAuthGrantError:
+        return "expired"  # the code was used already, or waited too long
+    except oauth.OAuthError as exc:
+        logger.warning("%s sign-in failed: %s", provider.label, exc)
+        return "failed"
+    credentials = crypto.encrypt(grant.refresh_token)
+    if flow.account_id is not None:
+        try:
+            account = _manageable(db, ctx, flow.account_id)
+        except (NotFoundError, PermissionDeniedError):
+            return "failed"  # removed, or their role changed, since they started
+        if account.provider != provider.name:
+            return "failed"
+        if account.email_address != grant.email_address:
+            return "wrong_account"
+        account.credentials_encrypted = credentials
+        _reconnected(db, ctx, account)
+        return "reconnected"
+    if not has_permission(ctx.role, Permission.INBOX_CONNECT):
+        return "failed"
+    if _connected(db, ctx, grant.email_address):
+        return "exists"
+    try:
+        billing_service.enforce_mailbox_limit(db, ctx.organization.id)
+    except ConflictError:
+        return "limit"
+    _add(
+        db,
+        ctx,
+        InboxAccount(
+            provider=provider.name,
+            email_address=grant.email_address,
+            imap_host=provider.imap_host,
+            imap_port=993,
+            username=grant.email_address,
+            credentials_encrypted=credentials,
+        ),
+    )
+    return "connected"
 
 
 def remove_mailbox(db: Session, ctx: OrgContext, account_id: uuid.UUID) -> None:

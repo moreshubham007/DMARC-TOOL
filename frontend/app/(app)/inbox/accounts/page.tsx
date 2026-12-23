@@ -1,7 +1,8 @@
 "use client";
 
 import { Plus } from "lucide-react";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { RequireOrg } from "@/components/app-shell";
@@ -40,8 +41,37 @@ import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { can, ROLE_LABELS } from "@/lib/permissions";
 import type { Mailbox, MailboxMember } from "@/lib/types";
+import { leaveTo } from "@/lib/utils";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
+
+// How a Google sign-in ended: the API sends the browser back here with ?oauth=<outcome>.
+// Only these texts are shown, since anyone can make a link with any outcome.
+const OUTCOMES: Record<string, string> = {
+  connected: "Mailbox connected. Its mail is being copied now.",
+  reconnected: "Mailbox reconnected.",
+  denied: "Google sign-in was cancelled.",
+  blocked: "Your Google Workspace admin hasn't allowed Inbox Fairy to read mail. Ask them to allow it.",
+  expired: "The sign-in expired or was started in another session. Try again.",
+  scope: "Allow access to Gmail when Google asks: Inbox Fairy needs it to copy and answer your mail.",
+  wrong_account: "You signed in to a different Google account. Reconnect with the mailbox's own account.",
+  exists: "That mailbox is already connected.",
+  limit: "Your plan's mailbox limit is reached. Upgrade your plan to connect more.",
+  failed: "Could not connect the mailbox. Try again in a minute.",
+};
+
+/** Sends the browser to the provider's sign-in page; it comes back with ?oauth=<outcome>. */
+async function signIn(provider: Mailbox["provider"], accountId?: string) {
+  try {
+    const { url } = await api<{ url: string }>(`/inbox/oauth/${provider}/start`, {
+      method: "POST",
+      body: { account_id: accountId ?? null },
+    });
+    leaveTo(url);
+  } catch (err) {
+    toast.error(err instanceof ApiError ? err.message : "Could not start the sign-in.");
+  }
+}
 
 // Outlook and Microsoft 365 are left out on purpose: Microsoft turned off password sign-in
 // for IMAP, so they need Microsoft sign-in.
@@ -290,6 +320,17 @@ function MailboxAccessForm({ mailbox, onSaved }: { mailbox: Mailbox; onSaved: ()
 
 function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: () => void }) {
   const paused = mailbox.status === "paused";
+  const password = mailbox.provider === "imap"; // the others reconnect by signing in again
+  const reconnect = (
+    <Button
+      variant={mailbox.status === "auth_failed" ? "outline" : "ghost"}
+      size="sm"
+      aria-label={`Reconnect ${mailbox.email_address}`}
+      onClick={password ? undefined : () => void signIn(mailbox.provider, mailbox.id)}
+    >
+      Reconnect
+    </Button>
+  );
 
   async function setPaused(value: boolean) {
     try {
@@ -321,20 +362,13 @@ function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: (
       >
         {(saved) => <MailboxAccessForm mailbox={mailbox} onSaved={saved} />}
       </FormDialog>
-      <FormDialog
-        trigger={
-          <Button
-            variant={mailbox.status === "auth_failed" ? "outline" : "ghost"}
-            size="sm"
-            aria-label={`Reconnect ${mailbox.email_address}`}
-          >
-            Reconnect
-          </Button>
-        }
-        onSaved={onChanged}
-      >
-        {(saved) => <MailboxForm mailbox={mailbox} onSaved={saved} />}
-      </FormDialog>
+      {password ? (
+        <FormDialog trigger={reconnect} onSaved={onChanged}>
+          {(saved) => <MailboxForm mailbox={mailbox} onSaved={saved} />}
+        </FormDialog>
+      ) : (
+        reconnect
+      )}
       <ConfirmButton
         label={
           <>
@@ -367,19 +401,39 @@ function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: (
 
 function MailboxesPage() {
   const { currentOrg } = useAuth();
+  const router = useRouter();
+  const outcome = useSearchParams().get("oauth");
   const mailboxes = useApi<Mailbox[]>("/inbox/accounts");
   usePolling(mailboxes.data?.some((m) => m.status === "syncing") ?? false, mailboxes.reload, POLL_MS);
-  const connect = can.connectMailbox(currentOrg?.role) && (
-    <FormDialog
-      trigger={
-        <Button>
-          <Plus /> Connect mailbox
+  const canConnect = can.connectMailbox(currentOrg?.role);
+  const providers = useApi<Mailbox["provider"][]>(canConnect ? "/inbox/oauth/providers" : null);
+
+  useEffect(() => {
+    if (!outcome) return;
+    const ok = outcome === "connected" || outcome === "reconnected";
+    const text = Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : OUTCOMES.failed;
+    (ok ? toast.success : toast.error)(text, { id: "oauth-outcome" });
+    router.replace("/inbox/accounts"); // so reloading the page doesn't say it again
+  }, [outcome, router]);
+
+  const connect = canConnect && (
+    <div className="flex flex-wrap justify-center gap-2">
+      {providers.data?.includes("google") && (
+        <Button variant="outline" onClick={() => void signIn("google")}>
+          Connect with Google
         </Button>
-      }
-      onSaved={mailboxes.reload}
-    >
-      {(saved) => <MailboxForm onSaved={saved} />}
-    </FormDialog>
+      )}
+      <FormDialog
+        trigger={
+          <Button>
+            <Plus /> Connect mailbox
+          </Button>
+        }
+        onSaved={mailboxes.reload}
+      >
+        {(saved) => <MailboxForm onSaved={saved} />}
+      </FormDialog>
+    </div>
   );
 
   return (

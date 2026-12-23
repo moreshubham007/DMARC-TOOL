@@ -29,9 +29,10 @@ def encrypt(plaintext: str, settings: Settings | None = None) -> bytes:
     return _box(settings).encrypt(plaintext.encode("utf-8"))
 
 
-def decrypt(token: bytes, settings: Settings | None = None) -> str:
+def decrypt(token: bytes, settings: Settings | None = None, *, ttl: int | None = None) -> str:
+    """`ttl`: refuse values encrypted more than this many seconds ago."""
     try:
-        return _box(settings).decrypt(token).decode("utf-8")
+        return _box(settings).decrypt(token, ttl=ttl).decode("utf-8")
     except InvalidToken as exc:
         raise DecryptionError("stored secret cannot be decrypted with the configured keys") from exc
 

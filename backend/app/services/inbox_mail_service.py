@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.core.crypto import DecryptionError
 from app.core.rate_limit import RateLimiter
 from app.database.models import InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole
+from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
 from app.inbox import reply as reply_mail
 from app.inbox.imap_client import (
     MAX_MESSAGE_BYTES,
@@ -318,7 +318,7 @@ def reply(
     ctx.require(Permission.INBOX_REPLY)
     if not text.strip():
         raise ValidationError("Write your reply first.")
-    if not account.smtp_host or not account.smtp_port:
+    if account.provider == InboxProvider.IMAP and not (account.smtp_host and account.smtp_port):
         raise ValidationError(
             f"{account.email_address} was connected without an SMTP server, so it can only "
             "read mail. Reconnect it with its SMTP server to reply."
@@ -341,7 +341,7 @@ def reply(
     try:
         refused = send(account, sent.recipients, sent.raw)
     except SmtpAuthError as exc:
-        raise ValidationError(f"{exc} Reconnect the mailbox if its password changed.") from exc
+        raise ValidationError(f"{exc} Reconnect the mailbox.") from exc
     except DecryptionError as exc:
         raise ValidationError(
             f"{account.email_address} can't sign in to send mail. Reconnect the mailbox."

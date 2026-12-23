@@ -20,7 +20,8 @@ from typing import Any
 
 from app.core import crypto
 from app.database.models import InboxAccount
-from app.database.models.enums import InboxFolderRole
+from app.database.models.enums import InboxFolderRole, InboxProvider
+from app.inbox import oauth
 from app.inbox.hosts import IMAP_PORTS, connect_any, public_addresses
 
 TIMEOUT_SECONDS = 30.0
@@ -268,24 +269,33 @@ class ImapClient:
         port: int,
         *,
         username: str,
-        password: str,
+        password: str | None = None,
+        access_token: str | None = None,
         context: ssl.SSLContext | None = None,
     ) -> "ImapClient":
+        """Sign in with a password, or with an OAuth access token (XOAUTH2)."""
         try:
             conn = _PinnedIMAP4_SSL(host, addresses, port, context or ssl.create_default_context())
         except (OSError, imaplib.IMAP4.error) as exc:
             raise ImapError(f"Couldn't connect to {host}: {reason(exc)}") from exc
         try:
-            conn.login(username, password)
+            if access_token is None:
+                conn.login(username, password or "")
+            else:
+                sasl = f"user={username}\x01auth=Bearer {access_token}\x01\x01".encode()
+                # A failed sign-in comes back as a challenge, answered with an empty line.
+                conn.authenticate("XOAUTH2", lambda challenge: b"" if challenge else sasl)
         except imaplib.IMAP4.abort as exc:
             _logout(conn)
             raise ImapError(f"{host} closed the connection: {reason(exc)}") from exc
         except imaplib.IMAP4.error as exc:
             _logout(conn)
-            raise ImapAuthError(
-                f"{host} refused the sign-in ({reason(exc)}). "
+            hint = (
                 "Check the username and the app password."
-            ) from exc
+                if access_token is None
+                else "Reconnect the mailbox."
+            )
+            raise ImapAuthError(f"{host} refused the sign-in ({reason(exc)}). {hint}") from exc
         except UnicodeEncodeError as exc:
             _logout(conn)
             raise ImapAuthError(
@@ -393,7 +403,17 @@ class ImapClient:
 def open_mailbox(account: InboxAccount) -> ImapClient:
     """Sign in to a connected mailbox. The server's addresses are checked on every connection."""
     host, addresses = public_addresses(account.imap_host, account.imap_port, IMAP_PORTS)
-    password = crypto.decrypt(account.credentials_encrypted)
+    if account.provider == InboxProvider.IMAP:
+        password = crypto.decrypt(account.credentials_encrypted)
+        return ImapClient.open(
+            host, addresses, account.imap_port, username=account.username, password=password
+        )
+    try:
+        token = oauth.access_token(account)
+    except oauth.OAuthGrantError as exc:
+        raise ImapAuthError(f"{exc} Reconnect the mailbox.") from exc
+    except oauth.OAuthError as exc:
+        raise ImapError(str(exc)) from exc
     return ImapClient.open(
-        host, addresses, account.imap_port, username=account.username, password=password
+        host, addresses, account.imap_port, username=account.username, access_token=token
     )

@@ -244,6 +244,14 @@ describe("master inbox", () => {
     expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
   });
 
+  it("lets a Google mailbox reply without an SMTP server", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    inboxApi("analyst", message({ seen: true }), { ...MAILBOX, provider: "google", smtp_host: null, smtp_port: null });
+    renderWithAuth(<InboxPage />);
+
+    expect(await screen.findByRole("button", { name: "Reply" })).toBeInTheDocument();
+  });
+
   it("downloads an attachment, and shows why one can't be", async () => {
     resetNavigation("/inbox", "message=msg1");
     const server = inboxApi("viewer", message({ seen: true }));

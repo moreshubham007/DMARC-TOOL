@@ -28,7 +28,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.crypto import DecryptionError
 from app.database.models import InboxAccount, InboxFolder, InboxMessage, Organization
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole, OrganizationStatus
+from app.database.models.enums import (
+    InboxAccountStatus,
+    InboxFolderRole,
+    InboxProvider,
+    OrganizationStatus,
+)
 from app.inbox.imap_client import (
     FetchedMessage,
     FolderStatus,
@@ -510,7 +515,8 @@ def file_reply(
     open_client: Callable[[InboxAccount], ReplyClient],
 ) -> None:
     """Finish a reply sent from the inbox: a copy in Sent, unless the server kept one when
-    it sent it (Gmail does), and the answered mark on the message it answers.
+    it sent it (Gmail's SMTP server and the Gmail API do), and the answered mark on the
+    message it answers.
 
     Safe to run again: a copy already in Sent is found by its Message-ID.
     """
@@ -534,10 +540,12 @@ def file_reply(
         )
         client = open_client(account)
         try:
-            if sent is not None:
+            # A reply sent through the Gmail API is always filed, under an id Gmail chooses.
+            if sent is not None and account.provider == InboxProvider.IMAP:
                 client.examine(sent.name)
                 if not client.search(f'HEADER Message-ID "{reply_message_id}"'):
                     client.append(sent.name, raw)
+            if sent is not None:
                 sent.last_synced_at = None  # copied into the inbox at the next sync
             if client.select(folder.name).uidvalidity == folder.uidvalidity:
                 client.store(message.uid, ANSWERED, True)

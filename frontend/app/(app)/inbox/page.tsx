@@ -250,7 +250,7 @@ function MessageView({
   if (message.error) return <ErrorState error={message.error} onRetry={reload} />;
   if (!m) return <LoadingState rows={4} label="Loading the message" />;
   const box = mailboxes.find((b) => b.id === m.account_id);
-  const cantSend = !box?.smtp_host
+  const cantSend = !box || (box.provider === "imap" && !box.smtp_host) // Google sends over its API
     ? "was connected without an SMTP server, so it can only read mail"
     : box.status === "auth_failed"
       ? "can't sign in, so it can't send replies until it's reconnected"

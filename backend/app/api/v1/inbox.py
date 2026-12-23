@@ -5,18 +5,21 @@ the members given access (and to those who may manage them). Their mail is reada
 with access. Anything else is answered like a missing mailbox (404).
 """
 
+import logging
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi.responses import RedirectResponse
 
 from app.api.deps import CurrentOrg, DbSession, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import User
-from app.database.models.enums import MemberRole
-from app.inbox import smtp
+from app.database.models.enums import InboxProvider, MemberRole
+from app.inbox import oauth
 from app.inbox.imap_client import open_mailbox
+from app.inbox.send import send as send_reply
 from app.schemas.analytics import Page
 from app.schemas.inbox import (
     AccessMemberOut,
@@ -29,15 +32,20 @@ from app.schemas.inbox import (
     ReconnectMailboxRequest,
     ReplyOut,
     ReplyRequest,
+    SignInOut,
+    SignInRequest,
     UpdateAccessRequest,
     UpdateMailboxRequest,
     UpdateMessageRequest,
 )
 from app.services import inbox_mail_service, inbox_service
+from app.services.errors import ServiceError
 from app.services.inbox_mail_service import FlagPush, MailSender, ReplyFiler, SourceOpener
 from app.services.inbox_service import MailboxView, MailServer, MailServerCheck
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
 
@@ -61,7 +69,7 @@ def get_source_opener() -> SourceOpener:
 
 
 def get_mail_sender() -> MailSender:
-    return smtp.send
+    return send_reply
 
 
 def get_reply_filer() -> ReplyFiler:
@@ -175,6 +183,61 @@ def reconnect_account(
     )
     db.commit()
     return _out(inbox_service.get_view(db, ctx, account_id))
+
+
+SignInProvider = Literal["google"]
+
+
+@router.get("/oauth/providers", response_model=list[InboxProvider])
+def sign_in_providers(ctx: CurrentOrg) -> list[InboxProvider]:
+    """The providers this server can sign in to: their buttons are shown."""
+    return [p.name for p in oauth.PROVIDERS.values() if oauth.configured(p)]
+
+
+@router.post("/oauth/{provider}/start", response_model=SignInOut)
+def start_sign_in(
+    provider: SignInProvider,
+    body: SignInRequest,
+    ctx: CurrentOrg,
+    db: DbSession,
+    limiter: Limiter,
+) -> SignInOut:
+    """The provider's sign-in page, for the browser to go to. It comes back to the callback."""
+    url = inbox_service.start_sign_in(
+        db, ctx, oauth.PROVIDERS[InboxProvider(provider)], body.account_id
+    )
+    _limit_sign_ins(limiter, ctx)
+    return SignInOut(url=url)
+
+
+@router.get("/oauth/{provider}/callback")
+def finish_sign_in(
+    provider: SignInProvider,
+    ctx: CurrentOrg,
+    db: DbSession,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> RedirectResponse:
+    """Where the provider sends the browser back after signing in. Goes on to the Mailboxes
+    page with how it ended."""
+    outcome: str
+    if error == "access_denied":
+        outcome = "denied"  # they cancelled
+    elif error == "admin_policy_enforced":
+        outcome = "blocked"  # their Google Workspace admin doesn't allow us
+    elif error or not code or not state:
+        outcome = "failed"
+    else:
+        try:
+            outcome = inbox_service.finish_sign_in(
+                db, ctx, oauth.PROVIDERS[InboxProvider(provider)], code=code, state=state
+            )
+            db.commit()
+        except ServiceError as exc:
+            logger.warning("Mailbox sign-in failed: %s", exc)
+            outcome = "failed"
+    return RedirectResponse(f"/inbox/accounts?oauth={outcome}", status_code=303)
 
 
 @router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

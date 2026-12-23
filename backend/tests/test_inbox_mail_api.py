@@ -23,7 +23,7 @@ from app.api.v1.inbox import (
 )
 from app.core import crypto
 from app.database.models import AuditLog, InboxAccount, InboxFolder, InboxMessage
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole
+from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
 from app.inbox import sync
 from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError
 from app.inbox.reply import Reply
@@ -473,6 +473,11 @@ def test_replying_needs_access_a_sending_role_and_a_mailbox_that_can_send(
         )
         db.commit()
     assert "only read mail" in owner.post(url, json={"body": "hi"}).json()["detail"]
+    with api.sessions() as db:
+        db.execute(update(InboxAccount).values(provider=InboxProvider.GOOGLE))
+        db.commit()
+    monkeypatch.setattr(inbox_mail_service, "REPLIES_PER_HOUR", 100)
+    assert owner.post(url, json={"body": "hi"}).status_code == 200  # Gmail sends without SMTP
 
 
 class FakeReplyServer(FakeFlagServer):
@@ -531,3 +536,11 @@ def test_a_sent_reply_is_filed_in_sent_and_its_message_marked_answered(
     gone = FakeReplyServer()
     sync.file_reply(api.sessions, uuid.uuid4(), reply_id, b"raw", lambda _: gone)  # deleted since
     assert gone.appended == [] and gone.stored == []
+
+    with api.sessions() as db:
+        db.execute(update(InboxAccount).values(provider=InboxProvider.GOOGLE))
+        db.commit()
+    gmail = FakeReplyServer()  # the Gmail API filed it already, under its own Message-ID
+    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: gmail)
+    assert gmail.searched == [] and gmail.appended == []
+    assert gmail.stored == [("INBOX", 11, "\\Answered", True)]

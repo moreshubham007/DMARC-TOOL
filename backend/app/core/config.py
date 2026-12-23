@@ -127,6 +127,12 @@ class Settings(BaseSettings):
     mailbox_encryption_keys: SecretStr = SecretStr("")
     # How far back a connected mailbox is copied; older mail ages out of the copy.
     inbox_history_days: int = Field(default=90, ge=1, le=365)
+    # Google sign-in for Gmail and Google Workspace mailboxes: an OAuth client (type Web
+    # application) in Google Cloud with the Gmail API on, scope https://mail.google.com/
+    # and the redirect URI {FRONTEND_BASE_URL}/api/v1/inbox/oauth/google/callback.
+    # Empty = the "Connect with Google" button is hidden.
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: SecretStr = SecretStr("")
 
     # --- Razorpay (billing) ---
     # Empty = online payments off: free plans and manual assignment still work, and

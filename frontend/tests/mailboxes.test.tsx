@@ -1,13 +1,22 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import MailboxesPage from "@/app/(app)/inbox/accounts/page";
 import type { Mailbox } from "@/lib/types";
+import { leaveTo } from "@/lib/utils";
 
-import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
+import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
 
-beforeEach(() => resetNavigation("/inbox/accounts"));
+vi.mock("@/lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils")>()),
+  leaveTo: vi.fn(), // jsdom can't leave the page
+}));
+
+beforeEach(() => {
+  resetNavigation("/inbox/accounts");
+  vi.mocked(leaveTo).mockReset();
+});
 
 function mailbox(overrides: Partial<Mailbox> = {}): Mailbox {
   return {
@@ -37,6 +46,7 @@ describe("mailboxes", () => {
     let list: Mailbox[] = [];
     server.on("GET", "/auth/me", { json: me("analyst") });
     server.on("GET", "/inbox/accounts", () => ({ json: list }));
+    server.on("GET", "/inbox/oauth/providers", { json: [] });
     server.on("POST", "/inbox/accounts", () => {
       list = [mailbox({ status: "syncing" })];
       return { status: 201, json: list[0] };
@@ -45,6 +55,7 @@ describe("mailboxes", () => {
     const user = userEvent.setup();
 
     expect(await screen.findByText("No mailboxes yet")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect with Google" })).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: "Connect mailbox" })[0]);
     await user.type(await screen.findByLabelText("Email address"), "sales@acme.example");
     await user.type(screen.getByLabelText("Password"), "app-pass");
@@ -136,6 +147,55 @@ describe("mailboxes", () => {
     await user.click(within(row).getByRole("button", { name: "Remove sales@acme.example" }));
     await user.click(await screen.findByRole("button", { name: "Remove mailbox" }));
     await waitFor(() => expect(server.calls.some((c) => c.method === "DELETE")).toBe(true));
+  });
+
+  it("connects a mailbox by signing in with Google when it's set up", async () => {
+    const server = fakeApi();
+    const url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1";
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    server.on("GET", "/inbox/oauth/providers", { json: ["google"] });
+    server.on("POST", "/inbox/oauth/google/start", { json: { url } });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect with Google" }))[0]);
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(url));
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: null });
+  });
+
+  it.each([
+    ["wrong_account", "You signed in to a different Google account. Reconnect with the mailbox's own account."],
+    ["constructor", "Could not connect the mailbox. Try again in a minute."], // only our own texts
+  ])("says how a Google sign-in ended (%s), then drops it from the address", async (outcome, text) => {
+    resetNavigation("/inbox/accounts", `oauth=${outcome}`);
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    renderWithAuth(<MailboxesPage />);
+
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(navigation.replace).toHaveBeenCalledWith("/inbox/accounts");
+  });
+
+  it("reconnects a Google mailbox by signing in again, not with a password", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", {
+      json: [mailbox({ provider: "google", status: "auth_failed", smtp_host: null, smtp_port: null })],
+    });
+    server.on("POST", "/inbox/oauth/google/start", {
+      status: 503,
+      json: { detail: "Google sign-in is not set up on this server." },
+    });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Reconnect sales@acme.example" }));
+    expect(await screen.findByText("Google sign-in is not set up on this server.")).toBeInTheDocument();
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: "m1" });
+    expect(leaveTo).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("chooses which members can read a mailbox", async () => {

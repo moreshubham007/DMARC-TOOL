@@ -49,6 +49,9 @@ PUBLIC = {
 # Routes with an ID that is not a tenant object.
 NOT_TENANT_IDS = {
     ("POST", "/api/v1/announcements/{announcement_id}/acknowledge"),  # platform-wide notice
+    # A provider's name; the mailbox, if any, is checked in tests/test_inbox_google.py.
+    ("POST", "/api/v1/inbox/oauth/{provider}/start"),
+    ("GET", "/api/v1/inbox/oauth/{provider}/callback"),
 }
 # Reads that hold no tenant data (and need their own query parameters).
 NOT_TENANT_READS = {"/api/v1/billing/quote"}

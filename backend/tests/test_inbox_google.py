@@ -1,0 +1,359 @@
+"""Google mailboxes: signing in (OAuth with PKCE), access tokens, IMAP with XOAUTH2 and
+replies through the Gmail API. Google is faked with httpx.MockTransport."""
+
+import base64
+import hashlib
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import func, select, update
+
+from app.api.v1.inbox import get_mail_server_check
+from app.core import crypto
+from app.database.models import AuditLog, InboxAccount, Organization
+from app.database.models.enums import InboxAccountStatus, InboxProvider
+from app.inbox import imap_client, oauth, send
+from app.inbox.imap_client import ImapAuthError, ImapClient
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from tests.conftest import ApiHarness
+from tests.helpers import make_settings
+from tests.test_domains_api import _join
+from tests.test_inbox_api import FakeCheck, _connect
+
+API = "/api/v1/inbox"
+CALLBACK = f"{API}/oauth/google/callback"
+GMAIL = urlsplit(oauth.GMAIL_API).path
+
+
+def _s256(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+class FakeGoogle:
+    """Google's token endpoint and the parts of the Gmail API we use."""
+
+    def __init__(self) -> None:
+        self.email = "Sales@Gmail.com"
+        self.scope = oauth.GOOGLE.scope
+        self.codes: dict[str, str] = {}  # code -> the PKCE challenge it was issued for
+        self.refreshes = 0
+        self.refresh_error: str | None = None
+        self.send_status = [200]  # the answers to sending, in turn
+        self.sent: list[Any] = []
+        self.down = False
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        if str(request.url) == oauth.GOOGLE.token_url:
+            return self._token({k: v[0] for k, v in parse_qs(request.content.decode()).items()})
+        assert request.headers["Authorization"].startswith("Bearer access-")
+        path = request.url.path.removeprefix(GMAIL)
+        if path == "/profile":
+            return httpx.Response(200, json={"emailAddress": self.email})
+        if path == "/messages":
+            found = request.url.params["q"] == "rfc822msgid:parent@client.example"
+            return httpx.Response(
+                200, json={"messages": [{"id": "m1", "threadId": "thread-9"}]} if found else {}
+            )
+        assert path == "/messages/send"
+        self.sent.append(json.loads(request.content))
+        status = self.send_status.pop(0)
+        error = {"error": {"code": status, "message": "Invalid To header."}}
+        return httpx.Response(status, json={"id": "s1"} if status == 200 else error)
+
+    def _token(self, form: dict[str, str]) -> httpx.Response:
+        assert (form["client_id"], form["client_secret"]) == ("client-1", "secret-1")
+        refused = {"error": "invalid_grant", "error_description": "Token has been expired."}
+        if form["grant_type"] == "authorization_code":
+            assert form["redirect_uri"] == oauth.redirect_uri(oauth.GOOGLE)
+            if self.codes.get(form["code"]) != _s256(form["code_verifier"]):
+                return httpx.Response(400, json=refused)
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "access-0",
+                    "expires_in": 3599,
+                    "refresh_token": "refresh-1",
+                    "scope": self.scope,
+                    "token_type": "Bearer",
+                },
+            )
+        assert form["grant_type"] == "refresh_token"
+        if self.refresh_error:
+            return httpx.Response(400, json=refused | {"error": self.refresh_error})
+        self.refreshes += 1
+        return httpx.Response(
+            200, json={"access_token": f"access-{self.refreshes}", "expires_in": 3599}
+        )
+
+
+@pytest.fixture
+def google(monkeypatch: pytest.MonkeyPatch) -> FakeGoogle:
+    settings = make_settings(
+        mailbox_encryption_keys=SecretStr(Fernet.generate_key().decode()),
+        google_oauth_client_id="client-1",
+        google_oauth_client_secret=SecretStr("secret-1"),
+    )
+    monkeypatch.setattr(crypto, "get_settings", lambda: settings)
+    monkeypatch.setattr(oauth, "get_settings", lambda: settings)
+    fake = FakeGoogle()
+    monkeypatch.setattr(oauth, "transport", httpx.MockTransport(fake.handler))
+    monkeypatch.setattr(oauth, "_tokens", {})
+    return fake
+
+
+def _start(client: TestClient, **body: str) -> dict[str, str]:
+    """The sign-in page's parameters."""
+    resp = client.post(f"{API}/oauth/google/start", json=body)
+    assert resp.status_code == 200, resp.text
+    url = urlsplit(resp.json()["url"])
+    assert f"{url.scheme}://{url.netloc}{url.path}" == oauth.GOOGLE.authorize_url
+    return {k: v[0] for k, v in parse_qs(url.query).items()}
+
+
+def _back(client: TestClient, **params: str) -> str:
+    """Come back from Google: the outcome the Mailboxes page is told."""
+    resp = client.get(CALLBACK, params=params, follow_redirects=False)
+    assert resp.status_code == 303, resp.text
+    return resp.headers["location"].removeprefix("/inbox/accounts?oauth=")
+
+
+def _sign_in(client: TestClient, google: FakeGoogle, **body: str) -> tuple[str, dict[str, str]]:
+    """Start, sign in at (fake) Google, and come back."""
+    params = _start(client, **body)
+    code = f"code-{len(google.codes)}"
+    google.codes[code] = params["code_challenge"]
+    return _back(client, code=code, state=params["state"]), params
+
+
+def _audits(api: ApiHarness, action: str) -> int:
+    with api.sessions() as db:
+        return (
+            db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == action))
+            or 0
+        )
+
+
+@pytest.mark.integration
+def test_signing_in_with_google_connects_the_mailbox(api: ApiHarness, google: FakeGoogle) -> None:
+    owner = api.signup("owner@acme.example", "Acme")
+    assert owner.get(f"{API}/oauth/providers").json() == ["google"]
+
+    outcome, params = _sign_in(owner, google)
+    assert outcome == "connected"
+    assert {k: v for k, v in params.items() if k not in ("state", "code_challenge")} == {
+        "client_id": "client-1",
+        "redirect_uri": oauth.redirect_uri(oauth.GOOGLE),
+        "response_type": "code",
+        "scope": "https://mail.google.com/",
+        "access_type": "offline",
+        "prompt": "consent",
+        "code_challenge_method": "S256",
+    }
+    assert "client-1" not in params["state"]  # encrypted, and holds the PKCE verifier
+
+    (mailbox,) = owner.get(f"{API}/accounts").json()
+    assert mailbox["provider"] == "google" and mailbox["email_address"] == "sales@gmail.com"
+    assert (mailbox["imap_host"], mailbox["imap_port"], mailbox["smtp_host"]) == (
+        "imap.gmail.com",
+        993,
+        None,
+    )
+    assert mailbox["status"] == "syncing" and mailbox["has_access"] and mailbox["can_manage"]
+    with api.sessions() as db:
+        account = db.get(InboxAccount, uuid.UUID(mailbox["id"]))
+        assert account is not None
+        assert crypto.decrypt(account.credentials_encrypted) == "refresh-1"
+    assert _audits(api, "inbox.account_connected") == 1
+
+    assert _sign_in(owner, google)[0] == "exists"
+    assert _audits(api, "inbox.account_connected") == 1
+
+
+@pytest.mark.integration
+def test_sign_in_problems_come_back_as_outcomes(
+    api: ApiHarness, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = api.signup("owner@acme.example", "Acme")
+    assert _back(owner, error="access_denied") == "denied"
+    assert _back(owner, error="admin_policy_enforced") == "blocked"
+    assert _back(owner, code="c") == "failed"
+    assert _back(owner, code="c", state="made-up") == "expired"
+
+    params = _start(owner)
+    google.codes["code-a"] = params["code_challenge"]
+    analyst = _join(api, owner, "analyst@acme.example", "analyst")
+    assert _back(analyst, code="code-a", state=params["state"]) == "expired"  # not theirs
+    assert _back(owner, code="other", state=params["state"]) == "expired"  # Google refuses it
+    google.scope = "https://www.googleapis.com/auth/gmail.readonly"  # unticked on Google's page
+    assert _back(owner, code="code-a", state=params["state"]) == "scope"
+    google.scope = oauth.GOOGLE.scope
+    monkeypatch.setattr(oauth, "STATE_TTL_SECONDS", -1)
+    assert _back(owner, code="code-a", state=params["state"]) == "expired"  # too late
+    monkeypatch.setattr(oauth, "STATE_TTL_SECONDS", 600)
+    google.down = True
+    assert _back(owner, code="code-a", state=params["state"]) == "failed"
+    with api.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(InboxAccount)) == 0
+
+    viewer = _join(api, owner, "viewer@acme.example", "viewer")
+    assert viewer.post(f"{API}/oauth/google/start", json={}).status_code == 403
+
+    with api.sessions() as db:  # the free tier: one mailbox
+        db.execute(update(Organization).values(trial_ends_at=datetime.now(UTC) - timedelta(days=1)))
+        db.commit()
+    google.down = False
+    started = _start(owner)
+    google.codes["code-b"] = started["code_challenge"]
+    assert _sign_in(owner, google)[0] == "connected"
+    full = owner.post(f"{API}/oauth/google/start", json={})
+    assert full.status_code == 409 and "Your plan allows 1 mailbox" in full.json()["detail"]
+    google.email = "ops@gmail.com"
+    assert _back(owner, code="code-b", state=started["state"]) == "limit"
+
+
+@pytest.mark.integration
+def test_reconnecting_signs_in_to_the_same_google_account(
+    api: ApiHarness, google: FakeGoogle
+) -> None:
+    owner = api.signup("owner@acme.example", "Acme")
+    assert _sign_in(owner, google)[0] == "connected"
+    (mailbox,) = owner.get(f"{API}/accounts").json()
+    with api.sessions() as db:
+        db.execute(
+            update(InboxAccount).values(
+                status=InboxAccountStatus.AUTH_FAILED, last_error="Google no longer accepts it."
+            )
+        )
+        db.commit()
+        before = db.scalars(select(InboxAccount.credentials_encrypted)).one()
+
+    google.email = "someone.else@gmail.com"
+    outcome, params = _sign_in(owner, google, account_id=mailbox["id"])
+    assert (outcome, params["login_hint"]) == ("wrong_account", "sales@gmail.com")
+    google.email = "SALES@gmail.com"
+    assert _sign_in(owner, google, account_id=mailbox["id"])[0] == "reconnected"
+    with api.sessions() as db:
+        account = db.scalars(select(InboxAccount)).one()
+        assert (account.status, account.last_error) == (InboxAccountStatus.SYNCING, None)
+        assert account.credentials_encrypted != before
+    assert _audits(api, "inbox.account_reconnected") == 1
+
+    password = owner.post(
+        f"{API}/accounts/{mailbox['id']}/reconnect",
+        json={"imap_host": "imap.gmail.com", "password": "app-password"},
+    )
+    assert password.status_code == 400 and "signs in with Google" in password.json()["detail"]
+    api.app.dependency_overrides[get_mail_server_check] = lambda: FakeCheck()
+    imap = _connect(owner)
+    wrong = owner.post(f"{API}/oauth/google/start", json={"account_id": imap["id"]})
+    assert wrong.status_code == 400
+    stranger = api.signup("owner@beta.example", "Beta")
+    other = stranger.post(f"{API}/oauth/google/start", json={"account_id": mailbox["id"]})
+    assert other.status_code == 404
+
+
+@pytest.mark.integration
+def test_without_keys_there_is_no_google_button(
+    api: ApiHarness, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = api.signup("owner@acme.example", "Acme")
+    unset = make_settings(google_oauth_client_id="", google_oauth_client_secret=SecretStr(""))
+    monkeypatch.setattr(oauth, "get_settings", lambda: unset)
+    assert owner.get(f"{API}/oauth/providers").json() == []
+    assert owner.post(f"{API}/oauth/google/start", json={}).status_code == 503
+
+
+def _account(refresh_token: str) -> InboxAccount:
+    return InboxAccount(
+        id=uuid.uuid4(),
+        provider=InboxProvider.GOOGLE,
+        email_address="sales@gmail.com",
+        imap_host="imap.gmail.com",
+        imap_port=993,
+        username="sales@gmail.com",
+        credentials_encrypted=crypto.encrypt(refresh_token),
+    )
+
+
+def test_access_tokens_are_kept_until_they_near_their_end(
+    google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = _account("refresh-1")
+    assert oauth.access_token(account) == "access-1"
+    assert oauth.access_token(account) == "access-1"  # from memory
+    account.credentials_encrypted = crypto.encrypt("refresh-2")  # reconnected since
+    assert oauth.access_token(account) == "access-2"
+    monkeypatch.setattr(oauth, "REFRESH_EARLY_SECONDS", 3600)  # as if it ends within that
+    assert oauth.access_token(account) == "access-3"
+    google.refresh_error = "invalid_grant"
+    with pytest.raises(oauth.OAuthGrantError, match=r"no longer accepts this sign-in \(Token"):
+        oauth.access_token(account, fresh=True)
+
+
+def test_google_mailboxes_sign_in_to_imap_with_a_token(
+    google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Conn:
+        def __init__(self, *args: object) -> None:
+            self.answers: list[object] = []
+
+        def authenticate(self, mechanism: str, answer: Any) -> tuple[str, list[bytes]]:
+            # Google's first challenge is empty; a refusal comes as a second one.
+            self.answers = [mechanism, answer(b""), answer(b'{"status":"400"}')]
+            return "OK", [b"Success"]
+
+        def capability(self) -> tuple[str, list[bytes]]:
+            return "OK", [b"IMAP4rev1 X-GM-EXT-1"]
+
+    conn = Conn()
+    monkeypatch.setattr(imap_client, "_PinnedIMAP4_SSL", lambda *args: conn)
+    monkeypatch.setattr(imap_client, "public_addresses", lambda host, *_: (host, ["192.0.2.10"]))
+    account = _account("refresh-1")
+    assert isinstance(imap_client.open_mailbox(account), ImapClient)
+    assert conn.answers == ["XOAUTH2", b"user=sales@gmail.com\x01auth=Bearer access-1\x01\x01", b""]
+
+    google.refresh_error = "invalid_grant"
+    account.credentials_encrypted = crypto.encrypt("revoked")
+    with pytest.raises(ImapAuthError, match="no longer accepts.*Reconnect the mailbox"):
+        imap_client.open_mailbox(account)
+
+
+def test_replies_from_google_mailboxes_go_through_gmail(google: FakeGoogle) -> None:
+    account = _account("refresh-1")
+    raw = (
+        b"From: sales@gmail.com\r\nTo: ann@client.example\r\nSubject: Re: Hi\r\n"
+        b"In-Reply-To:\r\n <parent@client.example>\r\n\r\nThanks\r\n"  # long ids are folded
+    )
+    assert send.send(account, ["ann@client.example"], raw) == []
+    assert google.sent == [{"raw": base64.urlsafe_b64encode(raw).decode(), "threadId": "thread-9"}]
+
+    google.send_status = [401, 200]  # the token ended early: again with a new one
+    assert send.send(account, ["ann@client.example"], b"To: ann@client.example\r\n\r\nHi\r\n") == []
+    assert google.refreshes == 2 and "threadId" not in google.sent[-1]
+
+    for status, error, text in (
+        ([400], SmtpRefusedError, r"Gmail refused the reply \(Invalid To header\)"),
+        ([500], SmtpError, "Gmail didn't take the reply"),
+        ([401, 401], SmtpAuthError, "Google refused the mailbox's sign-in"),
+    ):
+        google.send_status = status
+        with pytest.raises(error, match=text):
+            send.send(account, [], raw)
+    google.down = True
+    with pytest.raises(SmtpError, match="Couldn't reach Gmail"):
+        send.send(account, [], raw)
+    google.down, google.refresh_error = False, "invalid_grant"
+    account.credentials_encrypted = crypto.encrypt("revoked")
+    with pytest.raises(SmtpAuthError, match="no longer accepts this sign-in"):
+        send.send(account, [], raw)
