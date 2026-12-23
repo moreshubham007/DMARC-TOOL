@@ -46,6 +46,10 @@ def create_celery() -> Celery:
                 "task": "app.workers.tasks.schedule_dns_rechecks",
                 "schedule": timedelta(minutes=settings.dns_recheck_interval_minutes),
             },
+            "name-senders": {
+                "task": "app.workers.tasks.name_senders",
+                "schedule": timedelta(minutes=1),
+            },
             "requeue-undispatched-jobs": {
                 "task": "app.workers.tasks.requeue_undispatched_jobs",
                 "schedule": timedelta(minutes=5),

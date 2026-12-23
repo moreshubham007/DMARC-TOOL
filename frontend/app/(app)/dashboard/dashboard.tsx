@@ -476,6 +476,7 @@ function DashboardBody({
                   {overview.top_sources.map((src) => (
                     <TableRow key={src.source_ip}>
                       <TableCell className="font-mono text-sm">
+                        {src.sender.name && <div className="font-sans font-medium">{src.sender.name}</div>}
                         <Link href={`/sources/${encodeURIComponent(src.source_ip)}${qs}`} className="hover:underline">
                           {src.source_ip}
                         </Link>

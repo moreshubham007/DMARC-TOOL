@@ -43,6 +43,7 @@ from app.database.models import (
     EmailIngestion,
     ProcessingJob,
     ReportingEndpoint,
+    SenderName,
     TlsReport,
 )
 from app.database.models.enums import (
@@ -66,6 +67,7 @@ from app.schemas.analytics import (
     RecordOut,
     ReportDetail,
     ReportListItem,
+    SenderOut,
     SourceDetail,
     SourceRecordOut,
     SourceSummary,
@@ -505,11 +507,16 @@ def list_sources(
     sub = grouped.subquery()
     total = db.scalar(select(func.count()).select_from(sub)) or 0
     rows = db.execute(
-        select(sub).order_by(sub.c.messages.desc(), sub.c.source_ip).limit(limit).offset(offset)
+        select(sub, SenderName.name, SenderName.category, SenderName.hostname)
+        .outerjoin(SenderName, SenderName.ip == sub.c.source_ip)
+        .order_by(sub.c.messages.desc(), sub.c.source_ip)
+        .limit(limit)
+        .offset(offset)
     )
     items = [
         SourceSummary(
             source_ip=str(row.source_ip),
+            sender=SenderOut(name=row.name, category=row.category, hostname=row.hostname),
             messages=int(row.messages),
             dmarc_pass=int(row.dmarc_pass),
             dmarc_fail=int(row.messages) - int(row.dmarc_pass),
@@ -590,8 +597,14 @@ def get_source(
         )
         for record, report_id, reporter_org, date_begin, date_end, domain_name in rows
     ]
+    named = db.scalar(select(SenderName).where(SenderName.ip == ip))
     return SourceDetail(
         source_ip=str(ip),
+        sender=SenderOut(
+            name=named.name if named else None,
+            category=named.category if named else None,
+            hostname=named.hostname if named else None,
+        ),
         period=scope.period,
         summary=source_summary,
         header_from=by_header_from,

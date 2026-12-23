@@ -1,6 +1,7 @@
 """DMARC and external-reporting-authorization checks (pure: resolver in, outcome out)."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 from app.database.models.enums import DnsCheckStatus, DnsCheckType
 from app.services.dns.dmarc_record import (
@@ -15,6 +16,14 @@ TRANSIENT_STATUSES = frozenset({DnsCheckStatus.TIMEOUT, DnsCheckStatus.ERROR})
 
 
 @dataclass(frozen=True)
+class Finding:
+    """A problem worth telling the customer about. error: mail fails or is at risk now."""
+
+    level: Literal["error", "warning"]
+    message: str
+
+
+@dataclass(frozen=True)
 class DnsCheckOutcome:
     check_type: DnsCheckType
     queried_name: str
@@ -22,6 +31,7 @@ class DnsCheckOutcome:
     value: str | None = None
     detail: str | None = None
     record: DmarcRecord | None = None
+    findings: tuple[Finding, ...] = ()
 
     @property
     def is_transient(self) -> bool:

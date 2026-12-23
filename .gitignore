@@ -17,6 +17,7 @@ venv/
 .ruff_cache/
 .coverage
 htmlcov/
+celerybeat-schedule*
 
 # Node / Next.js
 node_modules/

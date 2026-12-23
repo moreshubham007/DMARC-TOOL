@@ -9,10 +9,10 @@ transaction.
 """
 
 import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -30,6 +30,7 @@ from app.database.models import (
     TlsReport,
 )
 from app.database.models.enums import (
+    AuthMethod,
     DnsCheckStatus,
     DnsCheckType,
     DomainStatus,
@@ -44,6 +45,7 @@ from app.services.dns.checks import (
     check_dmarc,
     check_report_authorization,
 )
+from app.services.dns.dkim import check_dkim, is_valid_selector
 from app.services.dns.dmarc_record import parse_dmarc_record
 from app.services.dns.instructions import (
     DnsInstruction,
@@ -52,6 +54,7 @@ from app.services.dns.instructions import (
     build_tls_rpt_instruction,
 )
 from app.services.dns.resolver import TxtResolver
+from app.services.dns.spf import check_spf
 from app.services.domain_names import normalize_domain
 from app.services.errors import ConflictError, NotFoundError
 
@@ -71,6 +74,14 @@ class DnsCheckSummary:
     authorization: DnsCheckOutcome
     address_published: bool
     verified: bool
+
+
+@dataclass(frozen=True)
+class EmailHealth:
+    """The latest SPF check and the DKIM checks made with it (same checked_at)."""
+
+    spf: DnsCheck | None
+    dkim: list[DnsCheck]
 
 
 @dataclass(frozen=True)
@@ -377,7 +388,13 @@ def run_dns_check(
         resolver, domain.domain_name, reporting_addresses.domain_of(published or accepted[0])
     )
     now = datetime.now(UTC)
-    for outcome in (dmarc, authorization):
+    # Informational: SPF and DKIM never change whether a domain is verified.
+    spf = check_spf(resolver, domain.domain_name)
+    dkim = [
+        check_dkim(resolver, selector, signer)
+        for selector, signer in dkim_selectors_seen(db, organization_id, domain, now)
+    ]
+    for outcome in (dmarc, authorization, spf, *dkim):
         db.add(
             DnsCheck(
                 organization_id=organization_id,
@@ -387,6 +404,7 @@ def run_dns_check(
                 value=outcome.value,
                 status=outcome.status,
                 detail=outcome.detail,
+                findings=[asdict(f) for f in outcome.findings] or None,
                 checked_at=now,
             )
         )
@@ -409,6 +427,52 @@ def run_dns_check(
             domain.status = DomainStatus.PENDING
     db.flush()
     return DnsCheckSummary(dmarc, authorization, address_published, verified)
+
+
+DKIM_SELECTOR_WINDOW = timedelta(days=30)
+MAX_DKIM_SELECTORS = 10
+
+
+def dkim_selectors_seen(
+    db: Session, organization_id: uuid.UUID, domain: Domain, now: datetime
+) -> list[tuple[str, str]]:
+    """(selector, signing domain) pairs in this domain's recent reports, busiest first.
+
+    Only signatures by the domain itself or its subdomains: a key at a sending service's
+    own domain (d=sendgrid.net) is not the customer's to fix.
+    """
+    name = domain.domain_name
+    signer = func.lower(AuthResult.domain)
+    rows = db.execute(
+        select(func.lower(AuthResult.selector), signer)
+        .join(
+            DmarcRecord,
+            and_(
+                DmarcRecord.organization_id == AuthResult.organization_id,
+                DmarcRecord.id == AuthResult.record_id,
+            ),
+        )
+        .join(
+            DmarcReport,
+            and_(
+                DmarcReport.organization_id == DmarcRecord.organization_id,
+                DmarcReport.id == DmarcRecord.report_id,
+            ),
+        )
+        .where(
+            AuthResult.organization_id == organization_id,
+            AuthResult.method == AuthMethod.DKIM,
+            AuthResult.selector.is_not(None),
+            DmarcReport.domain_id == domain.id,
+            DmarcReport.date_begin >= now - DKIM_SELECTOR_WINDOW,
+            or_(signer == name, signer.endswith(f".{name}", autoescape=True)),
+        )
+        .group_by(func.lower(AuthResult.selector), signer)
+        .order_by(func.sum(DmarcRecord.message_count).desc())
+        .limit(MAX_DKIM_SELECTORS * 2)  # room for selectors that fail validation
+    ).all()
+    valid = [(sel, d.rstrip(".")) for sel, d in rows if sel and is_valid_selector(sel)]
+    return valid[:MAX_DKIM_SELECTORS]
 
 
 # --------------------------------------------------------------------------- queries
@@ -452,6 +516,24 @@ def _stored_outcome(check: DnsCheck | None) -> DnsCheckOutcome | None:
     return DnsCheckOutcome(
         check.check_type, check.queried_name, check.status, check.value, check.detail, record
     )
+
+
+def get_email_health(db: Session, organization_id: uuid.UUID, domain_id: uuid.UUID) -> EmailHealth:
+    get_domain(db, organization_id, domain_id)
+    spf = _latest_check(db, organization_id, domain_id, DnsCheckType.SPF)
+    if spf is None:
+        return EmailHealth(None, [])
+    dkim = db.scalars(
+        select(DnsCheck)
+        .where(
+            DnsCheck.organization_id == organization_id,
+            DnsCheck.domain_id == domain_id,
+            DnsCheck.check_type == DnsCheckType.DKIM,
+            DnsCheck.checked_at == spf.checked_at,
+        )
+        .order_by(DnsCheck.queried_name)
+    ).all()
+    return EmailHealth(spf, list(dkim))
 
 
 def get_reporting_setup(

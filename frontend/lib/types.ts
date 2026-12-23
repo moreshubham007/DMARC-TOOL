@@ -163,13 +163,53 @@ export interface ReportingSetup {
   last_checked_at: string | null;
 }
 
+export interface Finding {
+  level: "error" | "warning";
+  message: string;
+}
+
 export interface DnsCheck {
-  check_type: "dmarc" | "report_authorization";
+  check_type: "dmarc" | "report_authorization" | "spf" | "dkim";
   queried_name: string;
   status: DnsCheckStatus;
   value: string | null;
   detail: string | null;
+  findings: Finding[]; // SPF and DKIM only
   checked_at: string;
+}
+
+/** The latest SPF check and the DKIM keys checked with it. */
+export interface EmailHealth {
+  spf: DnsCheck | null;
+  dkim: DnsCheck[];
+}
+
+export interface SenderStat {
+  name: string; // sender name, or the IP when it has none
+  messages: number;
+  passed: number;
+}
+
+/** Where a domain is on the way to p=reject, and whether it can take the next step. */
+export interface PolicyGuide {
+  step: "setup" | "monitor" | "quarantine" | "reject" | "protected";
+  policy: DmarcPolicy | null;
+  subdomain_policy: DmarcPolicy | null;
+  pct: number | null;
+  policy_since: string | null;
+  window_days: number;
+  min_days: number;
+  pass_target: number;
+  days_with_data: number;
+  messages: number;
+  own_messages: number;
+  own_passed: number;
+  other_failing: number;
+  to_fix: SenderStat[];
+  ready: boolean;
+  next_step: string | null;
+  next_record: string | null;
+  message: string;
 }
 
 // --- analytics
@@ -248,8 +288,16 @@ export interface ReportListItem {
   dmarc_fail: number;
 }
 
+/** Who sends from an IP, from forward-confirmed reverse DNS; all null until named. */
+export interface Sender {
+  name: string | null;
+  category: string | null;
+  hostname: string | null;
+}
+
 export interface SourceSummary {
   source_ip: string;
+  sender: Sender;
   messages: number;
   dmarc_pass: number;
   dmarc_fail: number;
@@ -351,6 +399,7 @@ export interface Breakdown {
 
 export interface SourceDetail {
   source_ip: string;
+  sender: Sender;
   period: Period;
   summary: MessageSummary;
   header_from: Breakdown[];

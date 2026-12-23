@@ -172,12 +172,12 @@ class Seeder:
                     eval_spf=spf,
                     derived_dmarc_pass=P in (dkim, spf),
                     # As the parser sets them: any raw pass among the auth results.
-                    dkim_raw_pass=any(m == "dkim" and r == "pass" for m, _, r, _ in auth),
-                    spf_raw_pass=any(m == "spf" and r == "pass" for m, _, r, _ in auth),
+                    dkim_raw_pass=any(m == "dkim" and r == "pass" for m, _, r, *_ in auth),
+                    spf_raw_pass=any(m == "spf" and r == "pass" for m, _, r, *_ in auth),
                 )
                 db.add(record)
                 db.flush()
-                for method, domain, result, aligned in auth:
+                for method, domain, result, aligned, *selector in auth:  # optional DKIM selector
                     db.add(
                         AuthResult(
                             organization_id=org_id,
@@ -186,6 +186,7 @@ class Seeder:
                             domain=domain,
                             result=AuthResultValue(result),
                             aligned=aligned,
+                            selector=selector[0] if selector else None,
                         )
                     )
             db.commit()

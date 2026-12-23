@@ -30,6 +30,8 @@ GLOBAL_TABLES = {
     "support_messages",
     # The shared reporting address every customer publishes, set by a platform admin.
     "reporting_addresses",
+    # Names of public sending IPs from reverse DNS: facts about the IP, shared by everyone.
+    "sender_names",
 }
 # Tenant is unknown/optional for some rows (unmatched mail, account-level audit events).
 NULLABLE_TENANT_TABLES = {"email_ingestion", "audit_logs"}

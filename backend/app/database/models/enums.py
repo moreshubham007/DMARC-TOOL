@@ -44,6 +44,8 @@ class EndpointStatus(StrEnum):
 class DnsCheckType(StrEnum):
     DMARC = "dmarc"  # _dmarc.<domain> TXT
     REPORT_AUTHORIZATION = "report_authorization"  # <domain>._report._dmarc.<reporting domain>
+    SPF = "spf"  # <domain> TXT v=spf1, with its include: chain
+    DKIM = "dkim"  # <selector>._domainkey.<domain>, for selectors seen in reports
 
 
 class DnsCheckStatus(StrEnum):

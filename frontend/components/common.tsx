@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { formatExact } from "@/lib/format";
+import type { Sender } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** The product's logo mark. Size it with a size-* class; the icon scales with it. */
@@ -38,6 +39,19 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
       {copied ? <Check /> : <Copy />}
       {copied ? "Copied" : label}
     </Button>
+  );
+}
+
+/** A sending service's name and kind; its reverse-DNS hostname shows on hover. */
+export function SenderName({ sender }: { sender: Sender }) {
+  if (!sender.name) return <span className="text-sm text-muted-foreground">Not identified</span>;
+  return (
+    <div className="min-w-0">
+      <div className="truncate font-medium" title={sender.hostname ?? undefined}>
+        {sender.name}
+      </div>
+      {sender.category && <div className="truncate text-xs text-muted-foreground">{sender.category}</div>}
+    </div>
   );
 }
 

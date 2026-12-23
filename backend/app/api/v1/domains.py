@@ -6,6 +6,7 @@ DNS is only ever read; nothing here changes DNS.
 """
 
 import uuid
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -20,9 +21,12 @@ from app.schemas.domains import (
     DnsRecordInstruction,
     DomainCreatedOut,
     DomainOut,
+    EmailHealthOut,
+    FindingOut,
+    PolicyGuideOut,
     ReportingSetupOut,
 )
-from app.services import domain_service
+from app.services import domain_service, policy_guide
 from app.services.dns.instructions import DnsInstruction
 from app.services.dns.resolver import DnsPythonResolver, TxtResolver
 from app.services.domain_service import ReportingSetup
@@ -36,6 +40,7 @@ Viewer = Annotated[OrgContext, Depends(require(Permission.DOMAINS_VIEW))]
 Manager = Annotated[OrgContext, Depends(require(Permission.DOMAINS_MANAGE))]
 Owner = Annotated[OrgContext, Depends(require(Permission.DOMAINS_DELETE))]
 Checker = Annotated[OrgContext, Depends(require(Permission.DNS_CHECK_RUN))]
+Reader = Annotated[OrgContext, Depends(require(Permission.REPORTS_VIEW))]  # report data
 
 
 def get_resolver() -> TxtResolver:
@@ -91,6 +96,7 @@ def _check_out(check: DnsCheck) -> DnsCheckOut:
         status=check.status,
         value=check.value,
         detail=check.detail,
+        findings=[FindingOut.model_validate(f) for f in check.findings or []],
         checked_at=check.checked_at,
     )
 
@@ -188,6 +194,26 @@ def list_dns_checks(
 ) -> list[DnsCheckOut]:
     checks = domain_service.list_dns_checks(db, ctx.organization.id, domain_id, limit=limit)
     return [_check_out(c) for c in checks]
+
+
+@router.get("/{domain_id}/email-health", response_model=EmailHealthOut)
+def email_health(domain_id: uuid.UUID, ctx: Viewer, db: DbSession) -> EmailHealthOut:
+    health = domain_service.get_email_health(db, ctx.organization.id, domain_id)
+    return EmailHealthOut(
+        spf=_check_out(health.spf) if health.spf else None,
+        dkim=[_check_out(c) for c in health.dkim],
+    )
+
+
+@router.get("/{domain_id}/policy-guide", response_model=PolicyGuideOut)
+def get_policy_guide(domain_id: uuid.UUID, ctx: Reader, db: DbSession) -> PolicyGuideOut:
+    guide = policy_guide.build(db, ctx.organization.id, domain_id)
+    return PolicyGuideOut(
+        **asdict(guide),
+        window_days=policy_guide.WINDOW_DAYS,
+        min_days=policy_guide.MIN_DAYS,
+        pass_target=policy_guide.PASS_TARGET,
+    )
 
 
 @router.get("/{domain_id}/reporting-setup", response_model=ReportingSetupOut)

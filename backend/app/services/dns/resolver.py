@@ -6,6 +6,7 @@ from typing import Protocol
 
 import dns.exception
 import dns.resolver
+import dns.reversename
 
 
 class LookupStatus(StrEnum):
@@ -24,6 +25,12 @@ class TxtLookup:
 
 class TxtResolver(Protocol):
     def lookup_txt(self, name: str) -> TxtLookup: ...
+
+
+class HostResolver(Protocol):
+    def lookup_ptr(self, ip: str) -> str | None: ...
+
+    def lookup_addresses(self, hostname: str) -> set[str]: ...
 
 
 class DnsPythonResolver:
@@ -52,3 +59,23 @@ class DnsPythonResolver:
             b"".join(rdata.strings).decode("utf-8", errors="replace") for rdata in answer
         )
         return TxtLookup(LookupStatus.FOUND, records)
+
+    def lookup_ptr(self, ip: str) -> str | None:
+        """The IP's reverse-DNS hostname, without the trailing dot; None on any failure."""
+        try:
+            answer = self._resolver.resolve(dns.reversename.from_address(ip), "PTR", search=False)
+        except dns.exception.DNSException:
+            return None
+        return str(answer[0].target).rstrip(".").lower() or None
+
+    def lookup_addresses(self, hostname: str) -> set[str]:
+        """The hostname's A and AAAA addresses; empty on any failure."""
+        found: set[str] = set()
+        for rdtype in ("A", "AAAA"):
+            try:
+                found.update(
+                    r.address for r in self._resolver.resolve(hostname, rdtype, search=False)
+                )
+            except dns.exception.DNSException:
+                continue
+        return found

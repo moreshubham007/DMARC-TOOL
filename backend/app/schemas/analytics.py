@@ -80,8 +80,18 @@ class ReportListItem(BaseModel):
     dmarc_fail: int
 
 
+class SenderOut(BaseModel):
+    """Who sends from an IP, from forward-confirmed reverse DNS. All null until looked up
+    (usually within minutes) or when the IP has no trustworthy hostname."""
+
+    name: str | None  # "Twilio SendGrid", or the hostname's base domain
+    category: str | None  # "Marketing", "Email Provider", "ISP", ...
+    hostname: str | None
+
+
 class SourceSummary(BaseModel):
     source_ip: str
+    sender: SenderOut
     messages: int
     dmarc_pass: int
     dmarc_fail: int
@@ -190,6 +200,7 @@ class Breakdown(BaseModel):
 
 class SourceDetail(BaseModel):
     source_ip: str
+    sender: SenderOut
     period: Period
     summary: MessageSummary
     header_from: list[Breakdown]

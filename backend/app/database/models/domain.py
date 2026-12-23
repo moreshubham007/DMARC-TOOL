@@ -12,6 +12,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.models.base import (
@@ -147,4 +148,6 @@ class DnsCheck(UUIDPrimaryKeyMixin, TenantMixin, Base):
     value: Mapped[str | None] = mapped_column(Text)
     status: Mapped[DnsCheckStatus] = mapped_column(str_enum(DnsCheckStatus, "status"))
     detail: Mapped[str | None] = mapped_column(Text)
+    # SPF/DKIM problems found: [{"level": "error" | "warning", "message": ...}].
+    findings: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)
     checked_at: Mapped[datetime] = mapped_column(server_default=func.now())

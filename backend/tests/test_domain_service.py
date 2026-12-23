@@ -130,7 +130,7 @@ def test_dns_check_verifies_domain_when_fully_configured(db: Session) -> None:
         50,
     )
     assert domain.dns_checked_at is not None
-    assert db.scalar(select(func.count()).select_from(DnsCheck)) == 2
+    assert db.scalar(select(func.count()).select_from(DnsCheck)) == 3  # DMARC, auth, SPF
 
     setup = svc.get_reporting_setup(
         db, organization_id=org.id, domain_id=domain.id, settings=SETTINGS

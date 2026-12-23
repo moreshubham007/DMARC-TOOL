@@ -3,7 +3,7 @@
 import Link from "next/link";
 
 import { RequireOrg } from "@/components/app-shell";
-import { Pagination } from "@/components/common";
+import { Pagination, SenderName } from "@/components/common";
 import { FilterBar, useFilters } from "@/components/filter-bar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ function SourcesPage() {
     <>
       <PageHeader
         title="Sending sources"
-        description="IP addresses that sent mail using your domains, as seen by receivers."
+        description="Who sent mail using your domains, as seen by receivers. Senders are named from their servers' reverse DNS."
       />
       <FilterBar>
         <Button
@@ -61,6 +61,7 @@ function SourcesPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Sender</TableHead>
                   <TableHead>Source IP</TableHead>
                   <TableHead className="text-right">Messages</TableHead>
                   <TableHead className="text-right">DMARC pass</TableHead>
@@ -72,6 +73,9 @@ function SourcesPage() {
               <TableBody>
                 {sources.data.items.map((s) => (
                   <TableRow key={s.source_ip}>
+                    <TableCell className="max-w-64">
+                      <SenderName sender={s.sender} />
+                    </TableCell>
                     <TableCell className="font-mono text-sm">
                       <Link href={`/sources/${encodeURIComponent(s.source_ip)}${qs}`} className="hover:underline">
                         {s.source_ip}

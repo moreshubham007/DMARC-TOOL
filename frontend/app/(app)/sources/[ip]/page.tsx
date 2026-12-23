@@ -59,7 +59,11 @@ function SourceDetailPage() {
     <>
       <PageHeader
         title={ip}
-        description="Everything receivers reported about mail from this IP address."
+        description={
+          source.data?.sender.name
+            ? `${source.data.sender.name}${source.data.sender.hostname ? ` (${source.data.sender.hostname})` : ""}. Everything receivers reported about mail from this IP address.`
+            : "Everything receivers reported about mail from this IP address."
+        }
       />
       <FilterBar />
       {source.error ? (

@@ -13,6 +13,7 @@ from app.database.models.ingestion import (
     ProcessingJob,
 )
 from app.database.models.report import AuthResult, DmarcRecord, DmarcReport, TlsReport
+from app.database.models.sender import SenderName
 from app.database.models.support import SupportMessage, SupportTicket
 from app.database.models.tenancy import Organization, OrganizationMember, User
 
@@ -38,6 +39,7 @@ __all__ = [
     "ProcessingJob",
     "ReportingAddress",
     "ReportingEndpoint",
+    "SenderName",
     "Subscription",
     "SupportMessage",
     "SupportTicket",

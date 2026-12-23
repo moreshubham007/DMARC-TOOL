@@ -64,6 +64,7 @@ export function overview(partial: Partial<Overview> = {}): Overview {
     top_sources: [
       {
         source_ip: "192.0.2.1",
+        sender: { name: "Twilio SendGrid", category: "Marketing", hostname: "o1.ptr1.sendgrid.net" },
         messages: 10,
         dmarc_pass: 10,
         dmarc_fail: 0,

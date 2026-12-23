@@ -12,7 +12,7 @@ from app.database.session import get_sessionmaker, session_scope
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
-from app.services import billing_service, support_service
+from app.services import billing_service, sender_names, support_service
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
@@ -70,6 +70,14 @@ def schedule_dns_rechecks() -> int:
     for organization_id, domain_id in pairs:
         dns_check_domain.delay(str(organization_id), str(domain_id))
     return len(pairs)
+
+
+@celery_app.task(name="app.workers.tasks.name_senders")  # type: ignore[untyped-decorator]
+def name_senders() -> int:
+    """Reverse-DNS names for new source IPs. Short timeout: an unanswered PTR is common."""
+    resolver = DnsPythonResolver(min(get_settings().dns_timeout_seconds, 2.0))
+    with session_scope() as db:
+        return sender_names.name_pending(db, resolver)
 
 
 @celery_app.task(name="app.workers.tasks.requeue_undispatched_jobs")  # type: ignore[untyped-decorator]

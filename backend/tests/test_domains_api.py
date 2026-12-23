@@ -75,8 +75,8 @@ def test_dns_check_verifies_domain(api: ApiHarness, owner: TestClient) -> None:
     assert owner.get(f"{API}/domains/{domain_id}").json()["status"] == "active"
 
     history = owner.get(f"{API}/domains/{domain_id}/dns-checks").json()
-    assert len(history) == 4  # two checks (add + manual), two record types each
-    assert {h["check_type"] for h in history} == {"dmarc", "report_authorization"}
+    assert len(history) == 6  # two checks (add + manual): DMARC, authorization and SPF
+    assert {h["check_type"] for h in history} == {"dmarc", "report_authorization", "spf"}
 
 
 def test_transient_dns_failure_is_reported_not_fatal(api: ApiHarness, owner: TestClient) -> None:
@@ -108,7 +108,7 @@ def test_disable_keeps_history_and_blocks_rotation(owner: TestClient) -> None:
     domain_id = _add(owner)["domain"]["id"]
     assert owner.delete(f"{API}/domains/{domain_id}").status_code == 204
     assert owner.get(f"{API}/domains/{domain_id}").json()["status"] == "disabled"
-    assert len(owner.get(f"{API}/domains/{domain_id}/dns-checks").json()) == 2  # kept
+    assert len(owner.get(f"{API}/domains/{domain_id}/dns-checks").json()) == 3  # kept
     assert owner.post(f"{API}/domains/{domain_id}/reporting-endpoint/rotate").status_code == 409
 
 

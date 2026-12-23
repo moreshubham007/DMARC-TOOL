@@ -24,6 +24,7 @@ dependencies = [
     "parsedmarc>=11.3,<12",
     "defusedxml>=0.7",
     "publicsuffixlist>=1.0",
+    "cryptography>=42",  # DKIM key sizes (app/services/dns/dkim.py)
     "prometheus-client>=0.20",
 ]
 

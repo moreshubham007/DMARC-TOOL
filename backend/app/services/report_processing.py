@@ -40,6 +40,7 @@ from app.database.models import (
     EmailIngestion,
     ProcessingJob,
     ReportingEndpoint,
+    SenderName,
     TlsReport,
 )
 from app.database.models.enums import (
@@ -305,6 +306,14 @@ def _persist(db: Session, ctx: _Context, report: NormalizedReport) -> bool:
             )
     if record_rows:
         db.execute(insert(DmarcRecord), record_rows)
+        # Queue new source IPs for naming (app/services/sender_names.py). Sorted so
+        # concurrent jobs take the unique-index locks in the same order.
+        ips = sorted({r["source_ip"] for r in record_rows}, key=str)
+        db.execute(
+            pg_insert(SenderName)
+            .values([{"ip": ip} for ip in ips])
+            .on_conflict_do_nothing(index_elements=["ip"])
+        )
     if auth_rows:
         db.execute(insert(AuthResult), auth_rows)
     return True

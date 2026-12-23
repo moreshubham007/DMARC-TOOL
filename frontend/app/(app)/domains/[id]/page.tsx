@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmButton } from "@/components/confirm-button";
+import { dkimLabel, EmailHealthCard, PolicyGuideCard } from "@/components/domain-health";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { DnsStatusBadge, DomainStatusBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,14 @@ import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { can } from "@/lib/permissions";
-import type { DnsCheck, Domain } from "@/lib/types";
+import type { DnsCheck, Domain, EmailHealth, PolicyGuide } from "@/lib/types";
+
+const CHECK_LABELS: Record<DnsCheck["check_type"], string> = {
+  dmarc: "DMARC",
+  report_authorization: "Authorization",
+  spf: "SPF",
+  dkim: "DKIM",
+};
 
 function DomainDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -33,6 +41,8 @@ function DomainDetailPage() {
   const { currentOrg } = useAuth();
   const domain = useApi<Domain>(`/domains/${id}`);
   const checks = useApi<DnsCheck[]>(`/domains/${id}/dns-checks`, { limit: 20 });
+  const guide = useApi<PolicyGuide>(`/domains/${id}/policy-guide`);
+  const health = useApi<EmailHealth>(`/domains/${id}/email-health`);
   const [checking, setChecking] = useState(false);
   const role = currentOrg?.role;
 
@@ -46,6 +56,8 @@ function DomainDetailPage() {
       await api(`/domains/${id}/dns-check`, { method: "POST" });
       domain.reload();
       checks.reload();
+      guide.reload();
+      health.reload();
       toast.success("DNS checked.");
     } catch (err) {
       fail(err, "DNS check failed.");
@@ -76,30 +88,8 @@ function DomainDetailPage() {
         }
       />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Published DMARC policy</CardTitle>
-          <CardDescription>
-            As last seen in DNS on {formatDateTime(d.dns_checked_at)}. We never change your DNS.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid grid-cols-3 gap-4 text-sm">
-            <div>
-              <dt className="text-muted-foreground">Policy (p)</dt>
-              <dd className="font-medium">{d.dmarc_policy ?? "None found"}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Subdomains (sp)</dt>
-              <dd className="font-medium">{d.subdomain_policy ?? "Same as p"}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Percentage (pct)</dt>
-              <dd className="font-medium">{d.pct ?? 100}%</dd>
-            </div>
-          </dl>
-        </CardContent>
-      </Card>
+      <PolicyGuideCard state={guide} domainName={d.domain_name} />
+      <EmailHealthCard state={health} />
 
       {disabled && can.manageDomains(role) && (
         <Card>
@@ -245,7 +235,7 @@ function DomainDetailPage() {
                 {checks.data.map((c, i) => (
                   <TableRow key={`${c.checked_at}-${c.check_type}-${i}`}>
                     <TableCell className="whitespace-nowrap">{formatDateTime(c.checked_at)}</TableCell>
-                    <TableCell>{c.check_type === "dmarc" ? "DMARC" : "Authorization"}</TableCell>
+                    <TableCell>{c.check_type === "dkim" ? dkimLabel(c) : CHECK_LABELS[c.check_type]}</TableCell>
                     <TableCell>
                       <DnsStatusBadge status={c.status} />
                     </TableCell>

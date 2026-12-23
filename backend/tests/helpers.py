@@ -91,6 +91,8 @@ def build_email(
 class FakeResolver:
     answers: dict[str, TxtLookup] = field(default_factory=dict)
     queried: list[str] = field(default_factory=list)
+    ptr: dict[str, str] = field(default_factory=dict)  # ip -> hostname
+    addresses: dict[str, set[str]] = field(default_factory=dict)  # hostname -> ips
 
     def set(self, name: str, *records: str) -> None:
         self.answers[name] = TxtLookup(LookupStatus.FOUND, tuple(records))
@@ -98,6 +100,12 @@ class FakeResolver:
     def lookup_txt(self, name: str) -> TxtLookup:
         self.queried.append(name)
         return self.answers.get(name, TxtLookup(LookupStatus.NOT_FOUND))
+
+    def lookup_ptr(self, ip: str) -> str | None:
+        return self.ptr.get(ip)
+
+    def lookup_addresses(self, hostname: str) -> "set[str]":  # quoted: `set` above shadows it
+        return self.addresses.get(hostname, set())
 
 
 def verify_domain(
