@@ -17,7 +17,7 @@ from app.database.models.enums import (
     PolicyEvalResult,
     SpfScope,
 )
-from app.ingestion.safety import SafetyLimits, extract_xml_documents
+from app.ingestion.safety import SafetyLimits, extract_report_documents
 from app.parser.adapter import ParseErrorCode, ReportParseError
 from app.parser.normalizer import is_aligned
 from app.parser.parsedmarc_adapter import ParsedmarcParser
@@ -106,13 +106,13 @@ def test_rfc9990_report_with_strict_alignment() -> None:
 def test_fixtures_parse_from_every_container(name: str, wrap: str) -> None:
     raw = fixture(name)
     data = {"xml": raw, "gzip": gzip_bytes(raw), "zip": zip_bytes({f"{name}.xml": raw})}[wrap]
-    _, documents = extract_xml_documents(data, LIMITS)
+    _, documents = extract_report_documents(data, LIMITS)
     assert parse(documents[0]).policy_domain == "acme.example"
 
 
 def test_zip_with_several_reports_yields_each() -> None:
     data = zip_bytes({"a.xml": fixture("google"), "b.xml": fixture("yahoo")})
-    _, documents = extract_xml_documents(data, LIMITS)
+    _, documents = extract_report_documents(data, LIMITS)
     assert [parse(d).reporter_org for d in documents] == ["google.com", "Yahoo"]
 
 

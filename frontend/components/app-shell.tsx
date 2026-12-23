@@ -52,6 +52,7 @@ const MONITOR_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/reports", label: "Reports", icon: FileText },
   { href: "/sources", label: "Sending sources", icon: Server },
+  { href: "/tls-reports", label: "TLS reports", icon: Lock },
 ];
 
 const MANAGE_NAV = [

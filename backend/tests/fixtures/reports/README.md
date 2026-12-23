@@ -15,4 +15,5 @@ customer data and no personal data.
 | `google.xml`                | Google (zip attachment)    | SPF and DKIM aligned pass, `np` tag, `extra_contact_info` |
 | `microsoft.xml`             | Microsoft Outlook.com      | `xmlns:xsd`/`xsi`, `<version>`, quarantine disposition, unaligned SPF pass, `envelope_to` |
 | `yahoo.xml`                 | Yahoo (gzip attachment)    | Two DKIM results (one aligned, one third-party), forwarded override reason, IPv6 source, `p=reject` |
+| `google-tlsrpt.json`        | Google SMTP TLS report (TLS-RPT, RFC 8460; sent gzipped) | MTA-STS policy, three failure types, one without an MX hostname |
 | `rfc9990.xml`               | Other: RFC 9990 namespace  | `urn:ietf:params:xml:ns:dmarc-2.0`, `generator`, `testing`, `discovery_method`, strict `adkim` |

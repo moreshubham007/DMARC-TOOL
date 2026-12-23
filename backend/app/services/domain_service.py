@@ -27,6 +27,7 @@ from app.database.models import (
     EmailIngestion,
     ProcessingJob,
     ReportingEndpoint,
+    TlsReport,
 )
 from app.database.models.enums import (
     DnsCheckStatus,
@@ -48,6 +49,7 @@ from app.services.dns.instructions import (
     DnsInstruction,
     build_authorization_instruction,
     build_dmarc_instruction,
+    build_tls_rpt_instruction,
 )
 from app.services.dns.resolver import TxtResolver
 from app.services.domain_names import normalize_domain
@@ -79,6 +81,7 @@ class ReportingSetup:
     authorization_status: DnsCheckStatus | None
     dmarc_instruction: DnsInstruction
     authorization_instruction: DnsInstruction
+    tls_rpt_instruction: DnsInstruction
     dns_record_detected: bool  # our address is in the published rua
     verified: bool  # DNS side fully configured
     reports_received: bool  # at least one email for this domain was accepted
@@ -292,8 +295,8 @@ def delete_domain(
     domain_id: uuid.UUID,
     actor_user_id: uuid.UUID | None = None,
 ) -> None:
-    """Permanently delete a disabled domain and everything received for it: reports,
-    records, auth results, emails, attachments, jobs, endpoints and DNS history.
+    """Permanently delete a disabled domain and everything received for it: DMARC and TLS
+    reports, records, auth results, emails, attachments, jobs, endpoints and DNS history.
 
     Disabling first is required, so deletion is always a deliberate second step and the
     collector has already stopped accepting mail for the domain. The audit entry
@@ -327,6 +330,7 @@ def delete_domain(
         ),
         delete(DmarcRecord).where(DmarcRecord.organization_id == org, DmarcRecord.id.in_(records)),
         delete(DmarcReport).where(DmarcReport.organization_id == org, DmarcReport.id.in_(reports)),
+        delete(TlsReport).where(TlsReport.organization_id == org, TlsReport.domain_id == domain_id),
         delete(ProcessingJob).where(
             ProcessingJob.organization_id == org,
             ProcessingJob.attachment_id.in_(attachments)
@@ -505,6 +509,7 @@ def get_reporting_setup(
         authorization_status=auth_check.status if auth_check else None,
         dmarc_instruction=dmarc_instruction,
         authorization_instruction=auth_instruction,
+        tls_rpt_instruction=build_tls_rpt_instruction(domain.domain_name, address),
         dns_record_detected=detected,
         verified=domain.status == DomainStatus.ACTIVE,
         reports_received=reports_received,

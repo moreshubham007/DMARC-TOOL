@@ -46,6 +46,7 @@ class ReportingSetupOut(BaseModel):
     authorization_status: DnsCheckStatus | None
     dmarc_record: DnsRecordInstruction
     authorization_record: DnsRecordInstruction
+    tls_rpt_record: DnsRecordInstruction  # optional: asks senders for SMTP TLS reports
     dns_record_detected: bool  # our address is in the published rua=
     verified: bool  # DNS fully configured
     reports_received: bool  # at least one report email accepted

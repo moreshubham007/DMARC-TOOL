@@ -30,6 +30,7 @@ from sqlalchemy import (
     distinct,
     func,
     select,
+    union_all,
 )
 from sqlalchemy.orm import Session
 
@@ -42,6 +43,7 @@ from app.database.models import (
     EmailIngestion,
     ProcessingJob,
     ReportingEndpoint,
+    TlsReport,
 )
 from app.database.models.enums import (
     AuthMethod,
@@ -644,10 +646,13 @@ def ingestion_logs(
     ingestion_ids = [ingestion.id for ingestion, _ in rows]
     attachments: dict[uuid.UUID, list[IngestionAttachmentOut]] = {i: [] for i in ingestion_ids}
     if ingestion_ids:
+        report_attachments = union_all(
+            select(DmarcReport.attachment_id).where(DmarcReport.organization_id == organization_id),
+            select(TlsReport.attachment_id).where(TlsReport.organization_id == organization_id),
+        ).subquery()
         reports_per_attachment = (
-            select(DmarcReport.attachment_id, func.count().label("reports"))
-            .where(DmarcReport.organization_id == organization_id)
-            .group_by(DmarcReport.attachment_id)
+            select(report_attachments.c.attachment_id, func.count().label("reports"))
+            .group_by(report_attachments.c.attachment_id)
             .subquery()
         )
         attachment_rows = db.execute(

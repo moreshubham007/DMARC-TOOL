@@ -150,6 +150,7 @@ export interface ReportingSetup {
   authorization_status: DnsCheckStatus | null;
   dmarc_record: DnsRecordInstruction;
   authorization_record: DnsRecordInstruction;
+  tls_rpt_record: DnsRecordInstruction; // optional: asks senders for SMTP TLS reports
   dns_record_detected: boolean;
   verified: boolean;
   reports_received: boolean;
@@ -196,6 +197,34 @@ export interface DomainReportingStatus {
   last_report_at: string | null;
   messages: number;
   dmarc_pass: number;
+}
+
+/** SMTP TLS reports (TLS-RPT). Counts are SMTP sessions (connection attempts). */
+export interface TlsFailure {
+  result_type: string; // e.g. certificate-expired, starttls-not-supported
+  receiving_mx_hostname: string | null;
+  sessions: number;
+}
+
+export interface TlsSummary {
+  period: Period;
+  reports: number;
+  successful_sessions: number;
+  failed_sessions: number;
+  failures: TlsFailure[]; // largest first, at most 20
+}
+
+export interface TlsReportListItem {
+  id: string;
+  domain_id: string;
+  domain_name: string;
+  reporter_org: string;
+  external_report_id: string;
+  date_begin: string;
+  date_end: string;
+  policy_types: string[]; // sts, tlsa, no-policy-found
+  successful_sessions: number;
+  failed_sessions: number;
 }
 
 export interface ReportListItem {

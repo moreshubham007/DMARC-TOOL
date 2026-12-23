@@ -114,6 +114,24 @@ def build_dmarc_instruction(
     return DnsInstruction("TXT", name, value, Publisher.CUSTOMER, note), configured
 
 
+def build_tls_rpt_instruction(domain_name: str, reporting_address: str) -> DnsInstruction:
+    """_smtp._tls record asking senders for SMTP TLS reports (RFC 8460 section 3).
+
+    Not checked in DNS: it is optional, and reports for it are accepted only for domains
+    already verified through their DMARC record (app/ingestion/domain_owner.py).
+    """
+    return DnsInstruction(
+        "TXT",
+        f"_smtp._tls.{domain_name}",
+        f"v=TLSRPTv1; rua=mailto:{reporting_address}",
+        Publisher.CUSTOMER,
+        "Optional. Senders such as Google and Microsoft then send a daily report on whether "
+        "their mail to you was delivered over an encrypted (TLS) connection, and why it "
+        "failed when it was not. If you already have this record, add our address to its "
+        "rua= with a comma instead of replacing it.",
+    )
+
+
 def build_authorization_instruction(
     outcome: DnsCheckOutcome | None, authorization_name: str
 ) -> DnsInstruction:

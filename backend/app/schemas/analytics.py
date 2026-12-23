@@ -217,3 +217,34 @@ class IngestionLogOut(BaseModel):
     status: IngestionStatus
     error_code: str | None
     attachments: list[IngestionAttachmentOut]
+
+
+# --------------------------------------------------------------------------- TLS reports
+# Counts are SMTP sessions (connection attempts), as the sender reported them.
+
+
+class TlsFailure(BaseModel):
+    result_type: str  # RFC 8460 section 4.3, e.g. certificate-expired, starttls-not-supported
+    receiving_mx_hostname: str | None
+    sessions: int
+
+
+class TlsSummary(BaseModel):
+    period: Period
+    reports: int
+    successful_sessions: int
+    failed_sessions: int
+    failures: list[TlsFailure]  # largest first, at most 20 rows
+
+
+class TlsReportListItem(BaseModel):
+    id: uuid.UUID
+    domain_id: uuid.UUID
+    domain_name: str
+    reporter_org: str
+    external_report_id: str
+    date_begin: datetime
+    date_end: datetime
+    policy_types: list[str]  # sts, tlsa, no-policy-found
+    successful_sessions: int
+    failed_sessions: int

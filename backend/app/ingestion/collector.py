@@ -61,7 +61,7 @@ from app.ingestion.recipient import trusted_recipient
 from app.ingestion.safety import (
     AttachmentRejected,
     SafetyLimits,
-    extract_xml_documents,
+    extract_report_documents,
     validate_attachment,
 )
 from app.ingestion.source import MailSource, MessageRef
@@ -423,7 +423,7 @@ class Collector:
         unsafe: str | None = None
         for item in attachments:
             try:
-                _, documents = extract_xml_documents(item.payload, self._limits)
+                _, documents = extract_report_documents(item.payload, self._limits)
             except AttachmentRejected as rejected:
                 if rejected.quarantine and unsafe is None:
                     unsafe = rejected.reason

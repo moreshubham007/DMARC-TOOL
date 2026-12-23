@@ -19,6 +19,8 @@ from app.ingestion.safety import (
 from app.ingestion.storage import LocalFileStorage
 from tests.helpers import REPORT_XML, build_email, gzip_bytes, zip_bytes
 
+TLS_JSON = b'{"organization-name": "r", "report-id": "1", "policies": []}'
+
 LIMITS = SafetyLimits(
     max_attachment_bytes=1_000_000,
     max_decompressed_bytes=2_000_000,
@@ -43,12 +45,14 @@ def _rejected(data: bytes, limits: SafetyLimits = LIMITS) -> AttachmentRejected:
         (b"\xef\xbb\xbf" + REPORT_XML, DetectedType.XML),
         (gzip_bytes(REPORT_XML), DetectedType.GZIP),
         (zip_bytes({"report.xml": REPORT_XML}), DetectedType.ZIP),
+        (TLS_JSON, DetectedType.JSON),
+        (gzip_bytes(TLS_JSON), DetectedType.GZIP),
     ],
 )
 def test_valid_reports_accepted(data: bytes, kind: DetectedType) -> None:
     result = validate_attachment(data, LIMITS)
     assert result.detected_type == kind
-    assert result.xml_bytes >= len(REPORT_XML)
+    assert result.document_bytes >= len(TLS_JSON)
 
 
 # --- rejected / quarantined
@@ -65,6 +69,10 @@ def test_oversized_attachment_rejected() -> None:
 
 def test_non_dmarc_xml_rejected() -> None:
     assert _rejected(b"<html><body>hi</body></html>").reason == "not_dmarc_aggregate_report"
+
+
+def test_json_that_is_not_a_tls_report_rejected() -> None:
+    assert _rejected(gzip_bytes(b'{"hello": "world"}')).reason == "not_tls_report"
 
 
 @pytest.mark.parametrize(

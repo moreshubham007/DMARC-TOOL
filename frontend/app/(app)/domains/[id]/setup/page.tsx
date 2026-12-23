@@ -161,6 +161,19 @@ function DomainSetupPage() {
         description="Receivers check this record before sending reports to an address outside your domain."
         record={s.authorization_record}
       />
+      <RecordCard
+        title="SMTP TLS reporting (optional)"
+        description={
+          <>
+            Shows whether mail sent to you arrives encrypted. Reports appear under{" "}
+            <Link href="/tls-reports" className="underline underline-offset-4">
+              TLS reports
+            </Link>
+            .
+          </>
+        }
+        record={s.tls_rpt_record}
+      />
     </>
   );
 }

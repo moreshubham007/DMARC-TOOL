@@ -119,6 +119,13 @@ export function setup(partial: Partial<ReportingSetup> = {}): ReportingSetup {
       publisher: "platform",
       note: "Authorization record is published.",
     },
+    tls_rpt_record: {
+      record_type: "TXT",
+      name: "_smtp._tls.acme.example",
+      value: `v=TLSRPTv1; rua=mailto:${address}`,
+      publisher: "customer",
+      note: "Optional.",
+    },
     dns_record_detected: false,
     verified: false,
     reports_received: false,

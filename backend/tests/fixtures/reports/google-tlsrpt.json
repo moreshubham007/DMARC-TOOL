@@ -1,0 +1,47 @@
+{
+  "organization-name": "Google Inc.",
+  "date-range": {
+    "start-datetime": "2026-12-02T00:00:00Z",
+    "end-datetime": "2026-12-02T23:59:59Z"
+  },
+  "contact-info": "smtp-tls-reporting@google.example",
+  "report-id": "2026-12-02T00:00:00Z_acme.example",
+  "policies": [
+    {
+      "policy": {
+        "policy-type": "sts",
+        "policy-string": ["version: STSv1", "mode: enforce", "mx: mx1.acme.example", "max_age: 86400"],
+        "policy-domain": "acme.example",
+        "mx-host": ["mx1.acme.example"]
+      },
+      "summary": {
+        "total-successful-session-count": 5326,
+        "total-failure-session-count": 303
+      },
+      "failure-details": [
+        {
+          "result-type": "certificate-expired",
+          "sending-mta-ip": "192.0.2.10",
+          "receiving-mx-hostname": "mx1.acme.example",
+          "receiving-ip": "203.0.113.56",
+          "failed-session-count": 100
+        },
+        {
+          "result-type": "starttls-not-supported",
+          "sending-mta-ip": "192.0.2.11",
+          "receiving-mx-hostname": "mx2.acme.example",
+          "receiving-ip": "203.0.113.57",
+          "failed-session-count": 200,
+          "additional-information": "https://reports.google.example/?id=1"
+        },
+        {
+          "result-type": "validation-failure",
+          "sending-mta-ip": "198.51.100.62",
+          "receiving-ip": "203.0.113.58",
+          "failed-session-count": 3,
+          "failure-reason-code": "X509_V_ERR_PROXY_PATH_LENGTH_EXCEEDED"
+        }
+      ]
+    }
+  ]
+}

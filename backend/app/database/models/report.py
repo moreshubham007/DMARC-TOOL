@@ -4,6 +4,7 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     ForeignKeyConstraint,
     Index,
@@ -160,3 +161,56 @@ class AuthResult(UUIDPrimaryKeyMixin, TenantMixin, Base):
     human_result: Mapped[str | None] = mapped_column(String(255))
     # Application-derived: does `domain` align with the record's header_from?
     aligned: Mapped[bool | None]
+
+
+class TlsReport(UUIDPrimaryKeyMixin, CreatedAtMixin, TenantMixin, Base):
+    """SMTP TLS report (TLS-RPT, RFC 8460): how a sender's TLS connections to the
+    domain's mail servers went over one period. Session counts are summed over the
+    report's policies for querying; `policies` keeps each policy with its failure details
+    as parsed (policy_type, policy_domain, mx_host_patterns, successful/failed_session_count,
+    failure_details: [{result_type, failed_session_count, receiving_mx_hostname, ...}])."""
+
+    __tablename__ = "tls_reports"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "domain_id"],
+            ["domains.organization_id", "domains.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "attachment_id"],
+            ["attachments.organization_id", "attachments.id"],
+            ondelete="RESTRICT",
+        ),
+        # report-id is unique per reporting organization (RFC 8460 section 4.4).
+        UniqueConstraint(
+            "organization_id",
+            "domain_id",
+            "reporter_org",
+            "external_report_id",
+            name="uq_tls_reports_identity",
+        ),
+        Index(
+            "ix_tls_reports_organization_id_domain_id_date_begin",
+            "organization_id",
+            "domain_id",
+            "date_begin",
+        ),
+        Index("ix_tls_reports_organization_id_date_begin", "organization_id", "date_begin"),
+        Index("ix_tls_reports_attachment_id", "attachment_id"),
+        CheckConstraint("date_end >= date_begin", name="date_range"),
+        CheckConstraint(
+            "successful_sessions >= 0 AND failed_sessions >= 0", name="sessions_non_negative"
+        ),
+    )
+
+    domain_id: Mapped[uuid.UUID]
+    attachment_id: Mapped[uuid.UUID]
+    external_report_id: Mapped[str] = mapped_column(String(255))  # "report-id"
+    reporter_org: Mapped[str] = mapped_column(String(255))  # "organization-name"
+    contact_info: Mapped[str | None] = mapped_column(String(512))
+    date_begin: Mapped[datetime]
+    date_end: Mapped[datetime]
+    successful_sessions: Mapped[int] = mapped_column(BigInteger)
+    failed_sessions: Mapped[int] = mapped_column(BigInteger)
+    policies: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)

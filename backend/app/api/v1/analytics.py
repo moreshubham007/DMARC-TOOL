@@ -22,9 +22,12 @@ from app.schemas.analytics import (
     ReportListItem,
     SourceDetail,
     SourceSummary,
+    TlsReportListItem,
+    TlsSummary,
     Trends,
 )
 from app.services import analytics_service as analytics
+from app.services import tls_report_service
 from app.services.analytics_service import Scope
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
@@ -97,6 +100,18 @@ def get_source(
     ip: str, scope: ScopeDep, db: DbSession, page: PageNo = 1, page_size: PageSize = 25
 ) -> SourceDetail:
     return analytics.get_source(db, scope, ip, page=page, page_size=page_size)
+
+
+@router.get("/tls-reports/summary", response_model=TlsSummary)
+def tls_summary(scope: ScopeDep, db: DbSession) -> TlsSummary:
+    return tls_report_service.summary(db, scope)
+
+
+@router.get("/tls-reports", response_model=Page[TlsReportListItem])
+def list_tls_reports(
+    scope: ScopeDep, db: DbSession, page: PageNo = 1, page_size: PageSize = 25
+) -> Page[TlsReportListItem]:
+    return tls_report_service.list_reports(db, scope, page=page, page_size=page_size)
 
 
 @router.get("/ingestion/logs", response_model=Page[IngestionLogOut])

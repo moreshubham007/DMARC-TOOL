@@ -76,6 +76,7 @@ def _setup_out(setup: ReportingSetup) -> ReportingSetupOut:
         authorization_status=setup.authorization_status,
         dmarc_record=_instruction(setup.dmarc_instruction),
         authorization_record=_instruction(setup.authorization_instruction),
+        tls_rpt_record=_instruction(setup.tls_rpt_instruction),
         dns_record_detected=setup.dns_record_detected,
         verified=setup.verified,
         reports_received=setup.reports_received,

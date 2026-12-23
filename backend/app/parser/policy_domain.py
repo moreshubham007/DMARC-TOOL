@@ -1,4 +1,5 @@
-"""Read only <policy_published><domain> from a report, to find its tenant.
+"""Read only the report's domain, to find its tenant: <policy_published><domain> in a
+DMARC report, the first policy's "policy-domain" in a TLS-RPT report.
 
 The collector needs the report's domain before anything is stored, because the
 owning organization is derived from it (see app/ingestion/domain_owner.py) and
@@ -10,10 +11,13 @@ Returns None rather than raising: a report we cannot read is left to the parse
 worker, which records the real error against the stored attachment.
 """
 
+import json
 from xml.etree.ElementTree import ParseError as XmlParseError
 
 from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import DefusedXMLParser
+
+from app.ingestion.safety import is_tls_report
 
 MAX_DOMAIN = 253
 # policy_published sits before the <record> list, so the whole document never has to
@@ -22,12 +26,28 @@ MAX_DOMAIN = 253
 _MAX_SCAN_BYTES = 256 * 1024
 
 
+def _clean(domain: str) -> str | None:
+    domain = domain.strip().lower().rstrip(".")
+    return domain if domain and len(domain) <= MAX_DOMAIN else None
+
+
+def _tls_policy_domain(document: bytes) -> str | None:
+    # A TLS report covers one recipient domain; its policies (sts, tlsa...) all name it.
+    try:
+        domain = json.loads(document)["policies"][0]["policy"]["policy-domain"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    return _clean(domain) if isinstance(domain, str) else None
+
+
 def policy_domain_of(xml: bytes) -> str | None:
     """The report's published policy domain, lowercased without a trailing dot.
 
     Stops reading as soon as the element is closed, so cost does not grow with the
     number of records in the report.
     """
+    if is_tls_report(xml):
+        return _tls_policy_domain(xml)
     found: list[str] = []
     path: list[str] = []
 
@@ -58,5 +78,4 @@ def policy_domain_of(xml: bytes) -> str | None:
     except (DefusedXmlException, XmlParseError, ValueError):
         return None  # malformed or hostile: the parse worker records the real error
 
-    domain = "".join(found).strip().lower().rstrip(".")
-    return domain if domain and len(domain) <= MAX_DOMAIN else None
+    return _clean("".join(found))

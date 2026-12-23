@@ -6,6 +6,8 @@
   but suspicious member names are still quarantined.
 - Nested archives, encrypted members and XML with DTD/ENTITY declarations (XXE) are
   quarantined. Full XML parsing with external entities disabled happens in Phase 5.
+- Two report formats are accepted: DMARC aggregate reports (XML) and SMTP TLS reports
+  (TLS-RPT, RFC 8460: JSON, usually gzipped).
 """
 
 import io
@@ -22,6 +24,7 @@ _CHUNK = 64 * 1024
 
 class DetectedType(StrEnum):
     XML = "xml"
+    JSON = "json"  # SMTP TLS report
     ZIP = "zip"
     GZIP = "gzip"
 
@@ -37,7 +40,7 @@ class SafetyLimits:
 @dataclass(frozen=True)
 class ValidatedAttachment:
     detected_type: DetectedType
-    xml_bytes: int  # total decompressed XML size
+    document_bytes: int  # total decompressed report size
 
 
 class AttachmentRejected(Exception):
@@ -54,18 +57,28 @@ def detect_type(data: bytes) -> DetectedType | None:
         return DetectedType.ZIP
     if data.startswith(GZIP_MAGIC):
         return DetectedType.GZIP
-    if data.removeprefix(UTF8_BOM).lstrip().startswith(b"<"):
+    body = data.removeprefix(UTF8_BOM).lstrip()
+    if body.startswith(b"<"):
         return DetectedType.XML
+    if body.startswith(b"{"):
+        return DetectedType.JSON
     return None
 
 
 def validate_attachment(data: bytes, limits: SafetyLimits) -> ValidatedAttachment:
-    kind, documents = extract_xml_documents(data, limits)
+    kind, documents = extract_report_documents(data, limits)
     return ValidatedAttachment(kind, sum(len(d) for d in documents))
 
 
-def extract_xml_documents(data: bytes, limits: SafetyLimits) -> tuple[DetectedType, list[bytes]]:
-    """Decompress (in memory, capped) and safety-check; return the XML document(s).
+def is_tls_report(document: bytes) -> bool:
+    """True for a TLS-RPT JSON document, False for DMARC XML (as extract_report_documents
+    returns them)."""
+    return detect_type(document) == DetectedType.JSON
+
+
+def extract_report_documents(data: bytes, limits: SafetyLimits) -> tuple[DetectedType, list[bytes]]:
+    """Decompress (in memory, capped) and safety-check; return the report document(s),
+    each DMARC XML or TLS-RPT JSON.
 
     Used at ingestion (Phase 4) and again by the parser (Phase 5), so stored
     attachments are re-checked under the current limits before parsing.
@@ -76,17 +89,17 @@ def extract_xml_documents(data: bytes, limits: SafetyLimits) -> tuple[DetectedTy
     if kind is None:
         raise AttachmentRejected("unsupported_file_type")
 
-    if kind == DetectedType.XML:
+    if kind in (DetectedType.XML, DetectedType.JSON):
         if len(data) > limits.max_decompressed_bytes:
-            raise AttachmentRejected("xml_too_large")
-        _check_xml(data)
+            raise AttachmentRejected(f"{kind.value}_too_large")
+        _check_document(data)
         return kind, [data]
 
     if kind == DetectedType.GZIP:
-        xml = _gunzip_capped(data, limits)
-        _check_ratio(len(xml), len(data), limits)
-        _check_xml(xml)
-        return kind, [xml]
+        document = _gunzip_capped(data, limits)
+        _check_ratio(len(document), len(data), limits)
+        _check_document(document)
+        return kind, [document]
 
     return kind, _unzip_checked(data, limits)
 
@@ -96,9 +109,15 @@ def _check_ratio(uncompressed: int, compressed: int, limits: SafetyLimits) -> No
         raise AttachmentRejected("compression_ratio_exceeded", quarantine=True)
 
 
-def _check_xml(content: bytes) -> None:
-    if detect_type(content) in (DetectedType.ZIP, DetectedType.GZIP):
+def _check_document(content: bytes) -> None:
+    kind = detect_type(content)
+    if kind in (DetectedType.ZIP, DetectedType.GZIP):
         raise AttachmentRejected("nested_archive", quarantine=True)
+    if kind == DetectedType.JSON:
+        # Field names every TLS-RPT report has (RFC 8460 section 4.4); parsedmarc checks the rest.
+        if b'"policies"' not in content or b'"report-id"' not in content:
+            raise AttachmentRejected("not_tls_report")
+        return
     body = content.removeprefix(UTF8_BOM).lstrip()
     if not body.startswith(b"<"):
         raise AttachmentRejected("not_xml")
@@ -168,7 +187,7 @@ def _unzip_checked(data: bytes, limits: SafetyLimits) -> list[bytes]:
                             raise AttachmentRejected("decompressed_size_exceeded", quarantine=True)
             except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError) as exc:
                 raise AttachmentRejected("corrupt_zip") from exc
-            _check_xml(bytes(content))
+            _check_document(bytes(content))
             total += len(content)
             documents.append(bytes(content))
 

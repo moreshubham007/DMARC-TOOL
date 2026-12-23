@@ -12,7 +12,7 @@ from app.database.models.ingestion import (
     MailboxAccount,
     ProcessingJob,
 )
-from app.database.models.report import AuthResult, DmarcRecord, DmarcReport
+from app.database.models.report import AuthResult, DmarcRecord, DmarcReport, TlsReport
 from app.database.models.support import SupportMessage, SupportTicket
 from app.database.models.tenancy import Organization, OrganizationMember, User
 
@@ -40,6 +40,7 @@ __all__ = [
     "Subscription",
     "SupportMessage",
     "SupportTicket",
+    "TlsReport",
     "User",
     "UserSession",
     "UserToken",

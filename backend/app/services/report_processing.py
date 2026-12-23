@@ -1,5 +1,8 @@
 """Process a parse job: stored attachment -> validated, normalized, deduplicated reports.
 
+An attachment holds DMARC aggregate reports (XML) or SMTP TLS reports (TLS-RPT JSON);
+each document goes to its own parser and table, under the same guarantees.
+
 Guarantees (plan §5.4, §8, Phase 5):
 - Idempotent / replay-safe: a job is claimed with an atomic queued->running update; a
   duplicate or late queue message for the same job does nothing.
@@ -37,6 +40,7 @@ from app.database.models import (
     EmailIngestion,
     ProcessingJob,
     ReportingEndpoint,
+    TlsReport,
 )
 from app.database.models.enums import (
     AttachmentStatus,
@@ -45,10 +49,16 @@ from app.database.models.enums import (
     JobStatus,
     JobTaskType,
 )
-from app.ingestion.safety import AttachmentRejected, SafetyLimits, extract_xml_documents
+from app.ingestion.safety import (
+    AttachmentRejected,
+    SafetyLimits,
+    extract_report_documents,
+    is_tls_report,
+)
 from app.ingestion.storage import AttachmentStorage
 from app.parser.adapter import ParseErrorCode, ReportParseError, ReportParser
 from app.parser.schemas import NormalizedRecord, NormalizedReport
+from app.parser.tls_report import NormalizedTlsReport, parse_tls_report
 from app.parser.validator import validate_report
 
 logger = logging.getLogger(__name__)
@@ -182,15 +192,45 @@ def _read(storage: AttachmentStorage, ctx: _Context) -> bytes:
 
 def _parse(
     data: bytes, parser: ReportParser, ctx: _Context, settings: Settings
-) -> list[NormalizedReport]:
+) -> tuple[list[NormalizedReport], list[NormalizedTlsReport]]:
     try:
-        _, documents = extract_xml_documents(data, _limits(settings))
+        _, documents = extract_report_documents(data, _limits(settings))
     except AttachmentRejected as exc:
         raise ReportParseError(ParseErrorCode.ATTACHMENT_REJECTED, exc.reason) from exc
-    reports = [parser.parse(document) for document in documents]
-    for report in reports:
-        validate_report(report, registered_domain=ctx.domain_name)
-    return reports
+    reports: list[NormalizedReport] = []
+    tls_reports: list[NormalizedTlsReport] = []
+    for document in documents:
+        if is_tls_report(document):
+            tls_reports.append(parse_tls_report(document, registered_domain=ctx.domain_name))
+        else:
+            report = parser.parse(document)
+            validate_report(report, registered_domain=ctx.domain_name)
+            reports.append(report)
+    return reports, tls_reports
+
+
+def _persist_tls(db: Session, ctx: _Context, report: NormalizedTlsReport) -> bool:
+    """Insert one TLS report. Returns False if it was a duplicate."""
+    report_id = db.scalar(
+        pg_insert(TlsReport)
+        .values(
+            id=uuid.uuid4(),
+            organization_id=ctx.organization_id,
+            domain_id=ctx.domain_id,
+            attachment_id=ctx.attachment_id,
+            external_report_id=report.external_report_id,
+            reporter_org=report.reporter_org,
+            contact_info=report.contact_info,
+            date_begin=report.date_begin,
+            date_end=report.date_end,
+            successful_sessions=report.successful_sessions,
+            failed_sessions=report.failed_sessions,
+            policies=report.policies,
+        )
+        .on_conflict_do_nothing(constraint="uq_tls_reports_identity")
+        .returning(TlsReport.id)
+    )
+    return report_id is not None
 
 
 def _any_pass(record: NormalizedRecord, method: AuthMethod) -> bool:
@@ -326,8 +366,9 @@ def process_parse_job(
     try:
         with sessions() as db:
             ctx = _load_context(db, job_id)
-            reports = _parse(_read(storage, ctx), parser, ctx, settings)
+            reports, tls_reports = _parse(_read(storage, ctx), parser, ctx, settings)
             created = sum(_persist(db, ctx, report) for report in reports)
+            created += sum(_persist_tls(db, ctx, report) for report in tls_reports)
             db.execute(
                 update(Attachment)
                 .where(
@@ -368,7 +409,7 @@ def process_parse_job(
         _finish_failed(sessions, job_id, code, type(exc).__name__)
         return ProcessResult(JobOutcome.FAILED, error_code=code.value)
 
-    duplicates = len(reports) - created
+    duplicates = len(reports) + len(tls_reports) - created
     logger.info(
         "Report parsed",
         extra={"job_id": str(job_id), "reports": created, "duplicates": duplicates},

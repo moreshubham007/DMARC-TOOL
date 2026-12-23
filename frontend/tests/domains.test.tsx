@@ -76,7 +76,8 @@ describe("DNS setup status", () => {
     renderWithAuth(<DomainSetupPage />);
     expect(await screen.findByText("Multiple records")).toBeInTheDocument();
     expect(screen.getByText(/invalid or duplicated/)).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Copy value" })).toHaveLength(1); // authorization only
+    // Authorization and TLS reporting only: none for the DMARC record.
+    expect(screen.getAllByRole("button", { name: "Copy value" })).toHaveLength(2);
   });
 
   it("runs a DNS check on request and refreshes the status", async () => {

@@ -10,9 +10,12 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 
-# Content types reporters use for aggregate reports (RFC 7489 §7.2.1.1 plus common variants).
+# Content types reporters use for aggregate reports (RFC 7489 §7.2.1.1 plus common variants)
+# and for SMTP TLS reports (RFC 8460 §5.3).
 REPORT_CONTENT_TYPES = frozenset(
     {
+        "application/tlsrpt+gzip",
+        "application/tlsrpt+json",
         "application/zip",
         "application/x-zip-compressed",
         "application/gzip",
