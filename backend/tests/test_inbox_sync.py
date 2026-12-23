@@ -3,11 +3,11 @@
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core import crypto
@@ -246,6 +246,51 @@ def test_first_sync_copies_recent_mail_newest_first_within_the_history(
     assert runner.message("m1").seen is True and runner.message("m2").seen is False
     m5 = runner.message("m5")
     assert m5.from_address == "client@example.com" and m5.snippet == "Body of m5"
+
+
+def _start_from(runner: Runner, moment: datetime) -> None:
+    with runner.sessions() as db:
+        db.execute(
+            update(InboxAccount)
+            .where(InboxAccount.id == runner.account.id)
+            .values(sync_from=moment)
+        )
+        db.commit()
+
+
+def test_a_mailbox_set_to_start_later_copies_only_mail_from_its_start(runner: Runner) -> None:
+    _start_from(runner, NOW - timedelta(days=10))
+    inbox = runner.mailbox.folder("INBOX", InboxFolderRole.INBOX)
+    inbox.add("before the start", age=timedelta(days=12))
+    inbox.add("earlier that day", age=timedelta(days=10, hours=1))
+    inbox.add("after the start", age=timedelta(days=9))
+
+    runner.run()
+    assert runner.subjects() == ["after the start"]
+    assert runner.state().status == InboxAccountStatus.ACTIVE  # nothing older left to copy
+
+
+def test_from_now_on_copies_only_mail_that_arrives_after_connecting(runner: Runner) -> None:
+    # Connected at 02:00 UTC: still the day before on a mail server at UTC-8, whose dates
+    # are what SINCE compares.
+    connected = datetime(2026, 6, 2, 2, 0, tzinfo=UTC)
+    server_time = timezone(timedelta(hours=-8))
+    _start_from(runner, connected)
+    inbox = runner.mailbox.folder("INBOX", InboxFolderRole.INBOX)
+
+    def arrives(subject: str, at: datetime) -> None:
+        inbox.messages[inbox.add(subject)].received_at = at.astimezone(server_time)
+
+    arrives("waiting already", connected - timedelta(hours=3))
+    arrives("just arrived", connected + timedelta(minutes=1))
+    runner.now = connected + timedelta(minutes=2)
+    runner.run()
+    assert runner.subjects() == ["just arrived"]
+
+    arrives("later", connected + timedelta(minutes=5))
+    runner.now += timedelta(minutes=5)
+    runner.run()
+    assert runner.subjects() == ["just arrived", "later"]
 
 
 def test_only_new_replies_in_an_inbox_are_queued_for_an_ai_summary(runner: Runner) -> None:

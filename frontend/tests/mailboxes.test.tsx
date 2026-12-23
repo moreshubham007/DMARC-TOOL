@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +34,7 @@ function mailbox(overrides: Partial<Mailbox> = {}): Mailbox {
     last_synced_at: "2026-12-23T10:00:00Z",
     created_at: "2026-12-01T10:00:00Z",
     connected_by: "owner@acme.example",
+    sync_from: null,
     has_access: true,
     can_manage: true,
     ...overrides,
@@ -72,6 +73,7 @@ describe("mailboxes", () => {
       smtp_port: 465,
       username: null,
       password: "app-pass",
+      sync_from: null,
     });
     expect(await screen.findByText("Copying mail")).toBeInTheDocument();
   }, 15_000);
@@ -152,7 +154,7 @@ describe("mailboxes", () => {
   it.each([
     ["Google", "google", "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1"],
     ["Microsoft", "microsoft", "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?x=1"],
-  ])("connects a mailbox by signing in with %s when it's set up", async (label, provider, url) => {
+  ])("connects a mailbox by signing in with %s, copying only new mail", async (label, provider, url) => {
     const server = fakeApi();
     server.on("GET", "/auth/me", { json: me("analyst") });
     server.on("GET", "/inbox/accounts", { json: [] });
@@ -162,9 +164,44 @@ describe("mailboxes", () => {
     const user = userEvent.setup();
 
     await user.click((await screen.findAllByRole("button", { name: `Connect with ${label}` }))[0]);
+    await user.click(await screen.findByRole("combobox", { name: "Mail to copy" }));
+    await user.click(await screen.findByRole("option", { name: "Only new mail, from now on" }));
+    const before = Date.now();
+    await user.click(screen.getByRole("button", { name: `Continue to ${label}` }));
     await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(url));
-    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: null });
-  });
+    const body = server.calls.find((c) => c.method === "POST")?.body;
+    expect(body).toEqual({ account_id: null, sync_from: expect.any(String) });
+    expect(Date.parse((body as { sync_from: string }).sync_from)).toBeGreaterThanOrEqual(before);
+  }, 15_000);
+
+  it("copies mail from a chosen day, counted from midnight where the user is", async () => {
+    const server = fakeApi();
+    let list: Mailbox[] = [];
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", () => ({ json: list }));
+    server.on("GET", "/inbox/oauth/providers", { json: [] });
+    server.on("POST", "/inbox/accounts", () => {
+      list = [mailbox({ sync_from: "2026-12-01T12:00:00Z" })];
+      return { status: 201, json: list[0] };
+    });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.type(await screen.findByLabelText("Email address"), "sales@acme.example");
+    await user.type(screen.getByLabelText("Password"), "app-pass");
+    await user.click(screen.getByRole("combobox", { name: "Mail to copy" }));
+    await user.click(await screen.findByRole("option", { name: "Mail from a date you choose" }));
+    const day = screen.getByLabelText("Start date");
+    const today = String(day.getAttribute("max")); // the input takes days up to today
+    fireEvent.change(day, { target: { value: today } });
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText("Copies mail from 1 Dec 2026")).toBeInTheDocument();
+    expect(server.calls.find((c) => c.method === "POST")?.body).toMatchObject({
+      sync_from: new Date(`${today}T00:00`).toISOString(),
+    });
+  }, 15_000);
 
   it.each([
     ["wrong_account", "You signed in to a different account. Reconnect with the mailbox's own account."],
@@ -195,7 +232,7 @@ describe("mailboxes", () => {
 
     await user.click(await screen.findByRole("button", { name: "Reconnect sales@acme.example" }));
     expect(await screen.findByText("Google sign-in is not set up on this server.")).toBeInTheDocument();
-    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: "m1" });
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: "m1", sync_from: null });
     expect(leaveTo).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

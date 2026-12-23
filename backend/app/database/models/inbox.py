@@ -81,6 +81,8 @@ class InboxAccount(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     last_synced_at: Mapped[datetime | None]
     # A worker holds the mailbox until then; only one sync runs per mailbox at a time.
     sync_lease_until: Mapped[datetime | None]
+    # Mail that arrived earlier is not copied. None: the whole history window.
+    sync_from: Mapped[datetime | None]
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )

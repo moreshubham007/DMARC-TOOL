@@ -42,8 +42,8 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   them.
 - **Master inbox:** connect the organization's own mailboxes (Google or Microsoft sign-in,
   or any IMAP server with an app password) and read, search and reply to all of them in
-  one inbox. The last 90 days of every folder are copied; attachments are fetched when
-  downloaded and never stored. Whoever connects a mailbox, and owners and admins, choose
+  one inbox. The last 90 days of every folder are copied, or only mail from a chosen day or
+  from the moment of connecting; attachments are fetched when downloaded and never stored. Whoever connects a mailbox, and owners and admins, choose
   which members can read it.
 - **AI reply summaries** (off until an owner or admin turns them on under Settings → AI):
   each new reply in an Inbox gets a one or two sentence summary and a label such as

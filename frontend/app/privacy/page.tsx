@@ -100,7 +100,8 @@ export default function PrivacyPage() {
               <li>
                 <strong>Mailboxes you connect to the master inbox.</strong> The mailbox&apos;s address and server
                 settings, and what we need to sign in to it: an app password, or a sign-in token from Google or
-                Microsoft. We keep a copy of the mail in all of its folders from the last 90 days: senders,
+                Microsoft. We keep a copy of the mail in all of its folders from the last 90 days, or from a later
+                start you choose: senders,
                 recipients, subjects, dates, the text of each message, and the names and sizes of attachments. We
                 don&apos;t keep the attachments themselves; we fetch one from your mailbox when you download it.
               </li>

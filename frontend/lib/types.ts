@@ -602,6 +602,7 @@ export interface Mailbox {
   last_synced_at: string | null;
   created_at: string;
   connected_by: string | null;
+  sync_from: string | null; // mail that arrived earlier isn't copied; null: the last 90 days
   has_access: boolean; // may read its mail
   can_manage: boolean; // may pause, reconnect or remove it
 }

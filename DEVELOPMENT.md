@@ -2214,6 +2214,10 @@ phases on `feature/master-inbox`, one commit each.
   all three providers. Beat leases due mailboxes every minute, one sync per mailbox at a
   time, on the new `mailsync` queue. Folders are opened read-only. The last
   `INBOX_HISTORY_DAYS` (90) are copied newest first, 200 messages a run, the Inbox first.
+  When connecting, a mailbox can instead start from a chosen day (midnight in the
+  browser's time zone) or from now (`inbox_accounts.sync_from`). IMAP `SINCE` compares
+  dates in the server's time zone, so the search starts a day early and messages that
+  arrived before the start are dropped by their exact arrival time.
   New mail, flag changes (CONDSTORE where offered), deletions and renumbered folders
   follow the server. Messages are parsed with the standard library, HTML is sanitized with
   `nh3`, and attachments are not stored. Older copies are deleted daily.

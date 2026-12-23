@@ -66,16 +66,95 @@ const SIGN_IN_LABELS: Partial<Record<Mailbox["provider"], string>> = {
 };
 
 /** Sends the browser to the provider's sign-in page; it comes back with ?oauth=<outcome>. */
-async function signIn(provider: Mailbox["provider"], accountId?: string) {
+async function signIn(provider: Mailbox["provider"], accountId?: string, syncFrom: string | null = null) {
   try {
     const { url } = await api<{ url: string }>(`/inbox/oauth/${provider}/start`, {
       method: "POST",
-      body: { account_id: accountId ?? null },
+      body: { account_id: accountId ?? null, sync_from: syncFrom },
     });
     leaveTo(url);
   } catch (err) {
     toast.error(err instanceof ApiError ? err.message : "Could not start the sign-in.");
   }
+}
+
+const HISTORY_DAYS = 90; // the server's INBOX_HISTORY_DAYS: older mail is never copied
+
+/** The day `days` ago in the browser's time zone, as yyyy-mm-dd for a date input. */
+function daysAgo(days: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+}
+
+/** The start chosen in SyncStartField, as the API takes it. Null: the last 90 days. */
+function syncFrom(start: string, form: FormData): string | null {
+  if (start === "now") return new Date().toISOString();
+  if (start === "date") return new Date(`${form.get("sync_from_date")}T00:00`).toISOString(); // midnight here
+  return null;
+}
+
+/** Which mail a new mailbox copies: the last 90 days, only new mail, or mail from a chosen day. */
+function SyncStartField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <>
+      <div className="space-y-1.5">
+        <Label htmlFor="sync-start">Mail to copy</Label>
+        <Select value={value} onValueChange={onChange}>
+          <SelectTrigger id="sync-start" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="history">The last {HISTORY_DAYS} days</SelectItem>
+            <SelectItem value="now">Only new mail, from now on</SelectItem>
+            <SelectItem value="date">Mail from a date you choose</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {value === "date" && (
+        <Field
+          label="Start date"
+          name="sync_from_date"
+          type="date"
+          required
+          min={daysAgo(HISTORY_DAYS)}
+          max={daysAgo(0)}
+          hint="Mail that arrived before this day isn't copied."
+        />
+      )}
+    </>
+  );
+}
+
+/** Asks which mail to copy, then sends the browser to the provider's sign-in page. */
+function SignInForm({ provider }: { provider: Mailbox["provider"] }) {
+  const [start, setStart] = useState("history");
+  const label = SIGN_IN_LABELS[provider];
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void signIn(provider, undefined, syncFrom(start, new FormData(event.currentTarget)));
+      }}
+      className="space-y-4"
+    >
+      <DialogHeader>
+        <DialogTitle>Connect with {label}</DialogTitle>
+        <DialogDescription>
+          Choose which mail to copy, then sign in with {label} and allow access to your mail.
+        </DialogDescription>
+      </DialogHeader>
+      <SyncStartField value={start} onChange={setStart} />
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button type="button" variant="outline">
+            Cancel
+          </Button>
+        </DialogClose>
+        <Button type="submit">Continue to {label}</Button>
+      </DialogFooter>
+    </form>
+  );
 }
 
 // Outlook and Microsoft 365 are left out on purpose: Microsoft turned off password sign-in
@@ -143,6 +222,7 @@ function MailboxForm({
   onSaved: () => void;
 }) {
   const [preset, setPreset] = useState(mailbox ? "other" : "gmail");
+  const [start, setStart] = useState("history");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const chosen = PRESETS[preset];
@@ -160,7 +240,9 @@ function MailboxForm({
           smtp_port: Number(text("smtp_port") ?? 465),
           username: text("username"),
         };
-    const identity = mailbox ? {} : { email_address: text("email_address"), display_name: text("display_name") };
+    const identity = mailbox
+      ? {}
+      : { email_address: text("email_address"), display_name: text("display_name"), sync_from: syncFrom(start, form) };
     setBusy(true);
     setError(null);
     try {
@@ -184,7 +266,7 @@ function MailboxForm({
         <DialogDescription>
           {mailbox
             ? "Enter the mailbox's current password. We check that it signs in before saving it."
-            : `We sign in over IMAP to copy the last 90 days of mail, and over SMTP to send your replies. The password is stored encrypted. ${
+            : `We sign in over IMAP to copy your mail, and over SMTP to send your replies. The password is stored encrypted. ${
                 microsoft
                   ? "For Outlook and Microsoft 365 mailboxes, use Connect with Microsoft instead."
                   : "Outlook and Microsoft 365 mailboxes need Microsoft sign-in, which isn't set up on this server."
@@ -251,6 +333,7 @@ function MailboxForm({
         required
         hint={chosen?.help ?? "The mailbox's password, or an app password if your provider uses them."}
       />
+      {!mailbox && <SyncStartField value={start} onChange={setStart} />}
       <DialogFooter>
         <DialogClose asChild>
           <Button type="button" variant="outline">
@@ -438,9 +521,13 @@ function MailboxesPage() {
       {providers.data?.map(
         (p) =>
           SIGN_IN_LABELS[p] && (
-            <Button key={p} variant="outline" onClick={() => void signIn(p)}>
-              Connect with {SIGN_IN_LABELS[p]}
-            </Button>
+            <FormDialog
+              key={p}
+              trigger={<Button variant="outline">Connect with {SIGN_IN_LABELS[p]}</Button>}
+              onSaved={mailboxes.reload} // not called: the sign-in leaves the page
+            >
+              {() => <SignInForm provider={p} />}
+            </FormDialog>
           ),
       )}
       <FormDialog
@@ -495,6 +582,16 @@ function MailboxesPage() {
                   <TableCell>
                     <div className="font-medium">{m.display_name ?? m.email_address}</div>
                     {m.display_name && <div className="text-xs text-muted-foreground">{m.email_address}</div>}
+                    {m.sync_from && (
+                      <div className="text-xs text-muted-foreground">
+                        Copies mail from{" "}
+                        {new Date(m.sync_from).toLocaleDateString("en-GB", {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className="max-w-xs whitespace-normal">
                     <MailboxStatusBadge status={m.status} />

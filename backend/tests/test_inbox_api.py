@@ -1,7 +1,7 @@
 """Master inbox mailbox endpoints through the HTTP API (real PostgreSQL, fake mail servers)."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from cryptography.fernet import Fernet
@@ -97,6 +97,21 @@ def test_connecting_signs_in_and_never_returns_the_password(
         assert db.scalar(
             select(AuditLog.details).where(AuditLog.action == "inbox.account_connected")
         ) == {"email_address": "sales@acme.example"}
+
+
+def test_a_mailbox_can_start_copying_from_a_date_or_from_now(
+    owner: TestClient, check: FakeCheck
+) -> None:
+    start = datetime(2026, 12, 1, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    dated = _connect(owner, sync_from=start.isoformat())
+    assert datetime.fromisoformat(dated["sync_from"]) == start
+    # "From now on" comes with the browser's clock, which may run fast: never later than now.
+    fast = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    now_on = _connect(owner, email_address="support@acme.example", sync_from=fast)
+    assert datetime.fromisoformat(now_on["sync_from"]) <= datetime.now(UTC)
+    assert _connect(owner, email_address="info@acme.example")["sync_from"] is None
+    naive = BODY | {"email_address": "jobs@acme.example", "sync_from": "2026-12-01T00:00:00"}
+    assert owner.post(f"{API}/accounts", json=naive).status_code == 422  # whose midnight?
 
 
 def test_connecting_refuses_duplicates_failed_sign_ins_and_viewers(

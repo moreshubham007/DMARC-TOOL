@@ -150,7 +150,7 @@ def test_signing_in_with_google_connects_the_mailbox(api: ApiHarness, google: Fa
     owner = api.signup("owner@acme.example", "Acme")
     assert owner.get(f"{API}/oauth/providers").json() == ["google"]
 
-    outcome, params = _sign_in(owner, google)
+    outcome, params = _sign_in(owner, google, sync_from="2026-12-01T00:00:00+00:00")
     assert outcome == "connected"
     assert {k: v for k, v in params.items() if k not in ("state", "code_challenge")} == {
         "client_id": "client-1",
@@ -171,6 +171,8 @@ def test_signing_in_with_google_connects_the_mailbox(api: ApiHarness, google: Fa
         None,
     )
     assert mailbox["status"] == "syncing" and mailbox["has_access"] and mailbox["can_manage"]
+    # Chosen before signing in, carried in the encrypted state.
+    assert datetime.fromisoformat(mailbox["sync_from"]) == datetime(2026, 12, 1, tzinfo=UTC)
     with api.sessions() as db:
         account = db.get(InboxAccount, uuid.UUID(mailbox["id"]))
         assert account is not None

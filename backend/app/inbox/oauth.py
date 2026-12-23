@@ -23,6 +23,7 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -155,6 +156,7 @@ class State:
     organization_id: uuid.UUID
     account_id: uuid.UUID | None  # the mailbox being reconnected, if any
     verifier: str  # PKCE
+    sync_from: datetime | None = None  # a new mailbox's start, chosen before signing in
 
 
 def new_state(
@@ -162,8 +164,11 @@ def new_state(
     user_id: uuid.UUID,
     organization_id: uuid.UUID,
     account_id: uuid.UUID | None,
+    sync_from: datetime | None = None,
 ) -> State:
-    return State(provider.name, user_id, organization_id, account_id, secrets.token_urlsafe(48))
+    return State(
+        provider.name, user_id, organization_id, account_id, secrets.token_urlsafe(48), sync_from
+    )
 
 
 def encode_state(state: State) -> str:
@@ -173,6 +178,7 @@ def encode_state(state: State) -> str:
         "o": str(state.organization_id),
         "a": str(state.account_id) if state.account_id else None,
         "v": state.verifier,
+        "f": state.sync_from.isoformat() if state.sync_from else None,
     }
     return crypto.encrypt(json.dumps(data)).decode("ascii")
 
@@ -187,6 +193,7 @@ def decode_state(value: str) -> State:
             uuid.UUID(data["o"]),
             uuid.UUID(data["a"]) if data["a"] else None,
             str(data["v"]),
+            datetime.fromisoformat(data["f"]) if data.get("f") else None,
         )
     except (crypto.DecryptionError, ValueError, KeyError, TypeError) as exc:
         raise OAuthGrantError("The sign-in expired or was started elsewhere.") from exc

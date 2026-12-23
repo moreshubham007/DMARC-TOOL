@@ -25,6 +25,7 @@ const MAILBOX: Mailbox = {
   last_synced_at: "2026-12-23T10:00:00Z",
   created_at: "2026-12-01T10:00:00Z",
   connected_by: "owner@acme.example",
+  sync_from: null,
   has_access: true,
   can_manage: true,
 };

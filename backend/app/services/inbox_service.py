@@ -12,6 +12,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Literal
 
 from sqlalchemy import select
@@ -153,6 +154,7 @@ def connect_mailbox(
     server: MailServer,
     password: str,
     check: MailServerCheck,
+    sync_from: datetime | None = None,
 ) -> InboxAccount:
     ctx.require(Permission.INBOX_CONNECT)
     email = normalize_email(email_address)
@@ -174,8 +176,14 @@ def connect_mailbox(
             smtp_port=server.smtp_port if server.smtp_host else None,
             username=server.username,
             credentials_encrypted=credentials,
+            sync_from=_sync_start(sync_from),
         ),
     )
+
+
+def _sync_start(value: datetime | None) -> datetime | None:
+    """Never later than now: "from now on" comes with the browser's clock."""
+    return min(value, datetime.now(UTC)) if value else None
 
 
 def _connected(db: Session, ctx: OrgContext, email: str) -> bool:
@@ -289,9 +297,14 @@ SignInOutcome = Literal[
 
 
 def start_sign_in(
-    db: Session, ctx: OrgContext, provider: oauth.Provider, account_id: uuid.UUID | None
+    db: Session,
+    ctx: OrgContext,
+    provider: oauth.Provider,
+    account_id: uuid.UUID | None,
+    sync_from: datetime | None = None,
 ) -> str:
-    """The provider's sign-in page: to connect a new mailbox, or to reconnect `account_id`."""
+    """The provider's sign-in page: to connect a new mailbox (copying mail from `sync_from`),
+    or to reconnect `account_id`."""
     if not oauth.configured(provider):
         raise UnavailableError(f"{provider.label} sign-in is not set up on this server.")
     login_hint = None
@@ -303,7 +316,7 @@ def start_sign_in(
         if account.provider != provider.name:
             raise ValidationError(f"{account.email_address} doesn't sign in with {provider.label}.")
         login_hint = account.email_address
-    state = oauth.new_state(provider, ctx.user.id, ctx.organization.id, account_id)
+    state = oauth.new_state(provider, ctx.user.id, ctx.organization.id, account_id, sync_from)
     return oauth.authorize_url(provider, state, login_hint=login_hint)
 
 
@@ -362,6 +375,7 @@ def finish_sign_in(
             imap_port=993,
             username=grant.email_address,
             credentials_encrypted=credentials,
+            sync_from=_sync_start(flow.sync_from),
         ),
     )
     return "connected"

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr
 
 from app.database.models.enums import (
     AiLabel,
@@ -25,6 +25,8 @@ class MailServerIn(BaseModel):
 class ConnectMailboxRequest(MailServerIn):
     email_address: str = Field(min_length=3, max_length=320)
     display_name: str | None = Field(default=None, max_length=200)
+    # Copy only mail that arrived from then on; empty: the whole history window.
+    sync_from: AwareDatetime | None = None
 
 
 class ReconnectMailboxRequest(MailServerIn):
@@ -38,6 +40,7 @@ class UpdateMailboxRequest(BaseModel):
 
 class SignInRequest(BaseModel):
     account_id: uuid.UUID | None = None  # reconnect this mailbox; empty to connect a new one
+    sync_from: AwareDatetime | None = None  # a new mailbox's start, as in ConnectMailboxRequest
 
 
 class SignInOut(BaseModel):
@@ -57,6 +60,7 @@ class MailboxOut(BaseModel):
     status: InboxAccountStatus
     last_error: str | None
     last_synced_at: datetime | None
+    sync_from: datetime | None  # mail from before this isn't copied
     created_at: datetime
     connected_by: str | None
     has_access: bool  # may read its mail

@@ -111,6 +111,7 @@ def _out(view: MailboxView) -> MailboxOut:
         status=account.status,
         last_error=account.last_error,
         last_synced_at=account.last_synced_at,
+        sync_from=account.sync_from,
         created_at=account.created_at,
         connected_by=view.connected_by,
         has_access=view.has_access,
@@ -140,6 +141,7 @@ def connect_account(
         server=_server(body, body.email_address),
         password=body.password.get_secret_value(),
         check=check,
+        sync_from=body.sync_from,
     )
     db.commit()
     return _out(inbox_service.get_view(db, ctx, account.id))
@@ -204,7 +206,7 @@ def start_sign_in(
 ) -> SignInOut:
     """The provider's sign-in page, for the browser to go to. It comes back to the callback."""
     url = inbox_service.start_sign_in(
-        db, ctx, oauth.PROVIDERS[InboxProvider(provider)], body.account_id
+        db, ctx, oauth.PROVIDERS[InboxProvider(provider)], body.account_id, body.sync_from
     )
     _limit_sign_ins(limiter, ctx)
     return SignInOut(url=url)

@@ -6,7 +6,8 @@ leased mailbox on the `mailsync` queue (app/workers/tasks.py). A run:
 - syncs the Inbox every run and the other folders every 15 minutes: new mail by UID, flag
   changes (CONDSTORE servers, every sync), and every 15 minutes deletions (plus flags on
   servers without CONDSTORE);
-- copies up to BACKFILL_PER_RUN older messages, newest first, back to the history limit.
+- copies up to BACKFILL_PER_RUN older messages, newest first, back to the history limit
+  or the mailbox's own start (`sync_from`), whichever is later.
 
 When the organization has AI on, new replies in an Inbox are marked for a summary and
 queued (app/services/ai_service.py). Copied older mail never is.
@@ -160,6 +161,9 @@ def sync_account(
         if account is None or account.status not in SYNCABLE:
             return  # removed or paused since it was queued
         started = now()
+        cutoff = started - timedelta(days=history_days)
+        if account.sync_from and account.sync_from > cutoff:
+            cutoff = account.sync_from  # set to start later when it was connected
         try:
             client = open_client(account)
             try:
@@ -168,7 +172,7 @@ def sync_account(
                     account,
                     client,
                     started=started,
-                    cutoff=started - timedelta(days=history_days),
+                    cutoff=cutoff,
                     deadline=time.monotonic() + RUN_SECONDS,
                     queue_summaries=queue_summaries,
                 )
@@ -273,7 +277,10 @@ def _sync(
                 client,
                 folder,
                 started=started,
-                since=f"SINCE {imap_date(cutoff)}",
+                # A day early: SINCE compares dates in the server's timezone. Mail before the
+                # cutoff itself is dropped after fetching.
+                since=f"SINCE {imap_date(cutoff - timedelta(days=1))}",
+                cutoff=cutoff,
                 budget=budget,
                 deadline=deadline,
                 queue_summaries=(
@@ -330,12 +337,17 @@ def _sync_folder(
     *,
     started: datetime,
     since: str,
+    cutoff: datetime,
     budget: int,
     deadline: float,
     queue_summaries: Callable[[list[uuid.UUID]], None] | None = None,
 ) -> int:
     """Sync one folder. Returns how many older messages it copied (the backfill budget).
     New replies are summarized when `queue_summaries` is given."""
+
+    def fetch(uids: list[int]) -> list[FetchedMessage]:
+        return [m for m in client.fetch(uids) if m.received_at is None or m.received_at >= cutoff]
+
     status = client.examine(folder.name)
     if folder.uidvalidity != status.uidvalidity:
         # First sync, or the server renumbered the folder: copied mail can't be matched up.
@@ -355,7 +367,7 @@ def _sync_folder(
                     db,
                     account,
                     folder,
-                    client.fetch(batch),
+                    fetch(batch),
                     started,
                     summarize=queue_summaries is not None,
                 )
@@ -388,7 +400,7 @@ def _sync_folder(
         for batch in reversed(list(_batches(take))):  # newest first
             if time.monotonic() > deadline:
                 break
-            _store(db, account, folder, client.fetch(batch), started)
+            _store(db, account, folder, fetch(batch), started)
             copied += len(batch)
             folder.backfill_below_uid = batch[0]
             db.commit()
