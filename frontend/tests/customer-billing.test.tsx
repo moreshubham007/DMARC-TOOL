@@ -20,6 +20,7 @@ const plan = (over: Partial<Plan>): Plan => ({
   max_domains: 2,
   max_members: null,
   max_mailboxes: null,
+  max_ai_summaries_per_month: null,
   max_messages_per_month: null,
   history_retention_days: 90,
   sort_order: 0,

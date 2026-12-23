@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from app.core import crypto
 from app.core.config import Settings
 from app.database.models import (
+    AiSettings,
+    AiUsage,
     InboxAccount,
     InboxAccountAccess,
     InboxFolder,
@@ -144,6 +146,9 @@ def test_who_may_connect_reply_and_manage() -> None:
     assert not has_permission(MemberRole.ANALYST, Permission.INBOX_MANAGE)
     assert has_permission(MemberRole.ADMIN, Permission.INBOX_MANAGE)
     assert has_permission(MemberRole.OWNER, Permission.INBOX_MANAGE)
+    assert not has_permission(MemberRole.ANALYST, Permission.AI_MANAGE)
+    assert has_permission(MemberRole.ADMIN, Permission.AI_MANAGE)
+    assert has_permission(MemberRole.OWNER, Permission.AI_MANAGE)
 
 
 # --------------------------------------------------------------------------- database
@@ -267,11 +272,13 @@ def test_deleting_an_organization_deletes_its_mailboxes_and_their_mail(db: Sessi
     account = _mailbox(db, org)
     db.add(InboxAccountAccess(organization_id=org.id, account_id=account.id, user_id=rep.id))
     _message(db, _folder(db, account))
+    db.add(AiSettings(organization_id=org.id, enabled=True))
+    db.add(AiUsage(organization_id=org.id, month=datetime.now(UTC).date().replace(day=1)))
     operator = User(email="operator@platform.example", password_hash="x", is_platform_admin=True)
     db.add(operator)
     db.flush()
 
     platform_admin_service.delete_organization(db, org.id, operator)
     db.expire_all()
-    for model in (InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage):
+    for model in (InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage, AiSettings, AiUsage):
         assert db.scalar(select(func.count()).select_from(model)) == 0, model.__name__

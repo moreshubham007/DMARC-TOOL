@@ -35,6 +35,14 @@ describe("app shell", () => {
     expect(within(screen.getByRole("banner")).getByText("Analyst")).toBeInTheDocument();
     // Owner-only nav item hidden for everyone else (cosmetic; the backend enforces it).
     expect(screen.queryByRole("link", { name: "Danger zone" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "AI" })).not.toBeInTheDocument();
+  });
+
+  it("shows AI settings in the nav to admins", async () => {
+    fakeApi().on("GET", "/auth/me", { json: me("admin") });
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
+    expect(await screen.findByRole("link", { name: "AI" })).toHaveAttribute("href", "/settings/ai");
+    expect(screen.queryByRole("link", { name: "Danger zone" })).not.toBeInTheDocument();
   });
 
   it("collapses the side navigation to icons, and remembers the choice", async () => {

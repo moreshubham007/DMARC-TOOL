@@ -49,6 +49,7 @@ function summary(overrides: Partial<MailSummary> = {}): MailSummary {
     flagged: false,
     answered: false,
     has_attachments: true,
+    ai_label: null,
     ...overrides,
   };
 }
@@ -68,6 +69,8 @@ function message(overrides: Partial<MailMessage> = {}): MailMessage {
     body_text: "Please find the invoice attached.",
     body_html: '<p>Please find the invoice attached.</p><img src="https://track.example/open.gif">',
     attachments: [{ part: "2", filename: "invoice.pdf", content_type: "application/pdf", size: 2048 }],
+    ai_status: null,
+    ai_summary: null,
     ...overrides,
   };
 }
@@ -133,6 +136,46 @@ describe("master inbox", () => {
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?unread=1", { scroll: false });
     await user.click(rows[1]);
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
+    // No reply has an AI label, so there is nothing to filter by.
+    expect(screen.queryByRole("combobox", { name: "AI label" })).not.toBeInTheDocument();
+  });
+
+  it("shows a reply's AI label and summary, and filters by label", async () => {
+    resetNavigation("/inbox", "label=meeting_request&message=msg1");
+    const server = inboxApi(
+      "analyst",
+      message({
+        seen: true,
+        ai_label: "meeting_request",
+        ai_status: "done",
+        ai_summary: "Priya asks for a 20-minute call on Tuesday.",
+      }),
+    );
+    server.on("GET", "/inbox/messages", {
+      json: { items: [summary({ seen: true, ai_label: "meeting_request" })], total: 1, page: 1, page_size: 50 },
+    });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    const rows = within(await screen.findByRole("list", { name: "Messages" })).getAllByRole("button");
+    expect(rows[0]).toHaveTextContent("Meeting request");
+    expect(server.calls.find((c) => c.path === "/inbox/messages")?.query.get("label")).toBe("meeting_request");
+    const box = await screen.findByRole("region", { name: "AI summary" });
+    expect(box).toHaveTextContent("AI summary, may be inaccurate");
+    expect(box).toHaveTextContent("Priya asks for a 20-minute call on Tuesday.");
+
+    await user.click(screen.getByRole("combobox", { name: "AI label" }));
+    await user.click(await screen.findByRole("option", { name: "Interested" }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?label=interested", { scroll: false });
+  }, 15_000);
+
+  it("says why a reply has no AI summary when the month's summaries ran out", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    inboxApi("viewer", message({ seen: true, ai_status: "over_quota" }));
+    renderWithAuth(<InboxPage />);
+
+    expect(await screen.findByText(/this month's summaries were used up/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "AI summary" })).not.toBeInTheDocument();
   });
 
   it("asks the API for the folder, search and filters in the URL", async () => {

@@ -449,6 +449,7 @@ export interface Plan {
   max_domains: number | null;
   max_members: number | null;
   max_mailboxes: number | null;
+  max_ai_summaries_per_month: number | null;
   max_messages_per_month: number | null;
   history_retention_days: number | null;
   sort_order: number;
@@ -651,6 +652,7 @@ export interface MailSummary {
   flagged: boolean;
   answered: boolean;
   has_attachments: boolean;
+  ai_label: AiLabel | null;
 }
 
 export interface MailRecipients {
@@ -669,4 +671,36 @@ export interface MailMessage extends MailSummary {
   body_text: string | null;
   body_html: string | null; // sanitized by the server
   attachments: MailAttachment[];
+  ai_status: AiStatus | null;
+  ai_summary: string | null; // model output: show as plain text, possibly inaccurate
+}
+
+export type AiLabel =
+  | "interested"
+  | "not_interested"
+  | "meeting_request"
+  | "question"
+  | "out_of_office"
+  | "unsubscribe"
+  | "auto_reply"
+  | "other";
+export type AiStatus = "pending" | "done" | "skipped" | "over_quota" | "failed";
+export type AiMode = "platform" | "own";
+export type AiProvider = "anthropic" | "openai" | "xai" | "groq";
+
+export interface AiSettings {
+  enabled: boolean;
+  mode: AiMode;
+  provider: AiProvider | null; // own key only
+  model: string | null;
+  has_key: boolean; // the key itself is never sent back
+  platform_available: boolean; // Inbox Fairy AI is set up on this server
+  used_this_month: number;
+  monthly_limit: number | null; // null = unlimited
+  resets_at: string;
+}
+
+export interface AiTestResult {
+  summary: string;
+  label: AiLabel;
 }

@@ -11,6 +11,7 @@ export const can = {
   connectMailbox: (role?: Role) => !!role && RANK[role] >= RANK.analyst,
   replyInInbox: (role?: Role) => !!role && RANK[role] >= RANK.analyst,
   manageInbox: (role?: Role) => !!role && RANK[role] >= RANK.admin,
+  manageAi: (role?: Role) => !!role && RANK[role] >= RANK.admin,
   updateOrganization: (role?: Role) => role === "owner",
   deleteDomains: (role?: Role) => role === "owner",
   manageBilling: (role?: Role) => role === "owner",

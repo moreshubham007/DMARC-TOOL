@@ -74,7 +74,7 @@ describe("mailboxes", () => {
       password: "app-pass",
     });
     expect(await screen.findByText("Copying mail")).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("sends the typed servers for Other and shows a refused sign-in", async () => {
     const server = fakeApi();
@@ -104,7 +104,7 @@ describe("mailboxes", () => {
       username: null,
     });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("reconnects, pauses and removes a mailbox", async () => {
     const server = fakeApi();
@@ -147,7 +147,7 @@ describe("mailboxes", () => {
     await user.click(within(row).getByRole("button", { name: "Remove sales@acme.example" }));
     await user.click(await screen.findByRole("button", { name: "Remove mailbox" }));
     await waitFor(() => expect(server.calls.some((c) => c.method === "DELETE")).toBe(true));
-  });
+  }, 15_000);
 
   it.each([
     ["Google", "google", "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1"],

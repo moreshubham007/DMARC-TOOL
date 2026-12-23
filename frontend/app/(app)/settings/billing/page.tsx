@@ -361,6 +361,7 @@ function BillingPage() {
                         limitLine(p.max_domains, "domains"),
                         limitLine(p.max_members, "members"),
                         limitLine(p.max_mailboxes, "mailboxes"),
+                        limitLine(p.max_ai_summaries_per_month, "AI reply summaries a month"),
                         p.history_retention_days === null
                           ? "Unlimited report history"
                           : `${formatLimit(p.history_retention_days, "days")} of report history`,

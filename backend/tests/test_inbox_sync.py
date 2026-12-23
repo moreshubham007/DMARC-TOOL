@@ -1,5 +1,6 @@
 """Mailbox sync for the master inbox (app/inbox/sync.py), against a fake IMAP mailbox."""
 
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -10,8 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core import crypto
-from app.database.models import InboxAccount, InboxFolder, InboxMessage, Organization
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole, OrganizationStatus
+from app.database.models import AiSettings, InboxAccount, InboxFolder, InboxMessage, Organization
+from app.database.models.enums import (
+    AiStatus,
+    InboxAccountStatus,
+    InboxFolderRole,
+    OrganizationStatus,
+)
 from app.inbox import sync
 from app.inbox.imap_client import (
     FetchedMessage,
@@ -46,11 +52,19 @@ class FakeFolder:
     messages: dict[int, FakeMessage] = field(default_factory=dict)
 
     def add(
-        self, subject: str, *, age: timedelta = timedelta(0), flags: set[str] | None = None
+        self,
+        subject: str,
+        *,
+        age: timedelta = timedelta(0),
+        flags: set[str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> int:
         msg = EmailMessage()
         msg["From"] = "Client <client@example.com>"
         msg["Subject"] = subject
+        for name, value in (headers or {}).items():
+            del msg[name]
+            msg[name] = value
         msg.set_content(f"Body of {subject}")
         uid, self.uidnext, self.modseq = self.uidnext, self.uidnext + 1, self.modseq + 1
         self.messages[uid] = FakeMessage(msg.as_bytes(), NOW - age, flags or set(), self.modseq)
@@ -161,6 +175,7 @@ class Runner:
         self.sessions, self.account = sessions, account
         self.mailbox = FakeMailbox()
         self.now = NOW
+        self.queued: list[uuid.UUID] = []  # replies queued for an AI summary
 
     def run(self, mailbox: object = None) -> None:
         def opener(_: InboxAccount) -> object:
@@ -174,6 +189,7 @@ class Runner:
             opener,  # type: ignore[arg-type]
             history_days=90,
             now=lambda: self.now,
+            queue_summaries=self.queued.extend,
         )
 
     def subjects(self, folder: str = "INBOX") -> list[str]:
@@ -230,6 +246,38 @@ def test_first_sync_copies_recent_mail_newest_first_within_the_history(
     assert runner.message("m1").seen is True and runner.message("m2").seen is False
     m5 = runner.message("m5")
     assert m5.from_address == "client@example.com" and m5.snippet == "Body of m5"
+
+
+def test_only_new_replies_in_an_inbox_are_queued_for_an_ai_summary(runner: Runner) -> None:
+    reply = {"In-Reply-To": "<offer@acme.example>"}
+    inbox = runner.mailbox.folder("INBOX", InboxFolderRole.INBOX)
+    archive = runner.mailbox.folder("Archive", InboxFolderRole.ARCHIVE)
+    inbox.add("Re: copied", headers=reply)
+    runner.run()
+    inbox.add("Re: while off", headers=reply)
+    runner.now += timedelta(minutes=1)
+    runner.run()
+    assert runner.queued == []  # AI is off
+
+    with runner.sessions() as db:
+        db.add(AiSettings(organization_id=runner.account.organization_id, enabled=True))
+        db.commit()
+    inbox.add("Re: pricing", headers=reply)
+    inbox.add("Re: threaded", headers={"References": "<a@x.example> <offer@acme.example>"})
+    inbox.add("Newsletter")
+    inbox.add("Re: from us", headers=reply | {"From": "Sales <Sales@acme.example>"})
+    archive.add("Re: archived", headers=reply)
+    runner.now += timedelta(minutes=16)  # the archive is due again too
+    runner.run()
+
+    assert runner.subjects("Archive") == ["Re: archived"]
+    assert runner.queued == [runner.message(s).id for s in ("Re: pricing", "Re: threaded")]
+    statuses = {
+        s: runner.message(s).ai_status
+        for s in ("Re: copied", "Re: while off", "Newsletter", "Re: from us", "Re: archived")
+    }
+    assert statuses == dict.fromkeys(statuses)  # never summarized
+    assert runner.message("Re: pricing").ai_status == AiStatus.PENDING
 
 
 def test_new_mail_flags_and_deletions_follow_the_server(runner: Runner) -> None:

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Download, Paperclip, Reply, ReplyAll, Send, Star } from "lucide-react";
+import { ArrowLeft, Download, Paperclip, Reply, ReplyAll, Send, Sparkles, Star } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import { useFilters } from "@/components/filter-bar";
 import { hasRemoteImages, MailBody } from "@/components/mail-body";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -24,9 +25,10 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useApi, usePolling } from "@/hooks/use-api";
 import { api, API_BASE, ApiError } from "@/lib/api";
-import { formatBytes } from "@/lib/format";
+import { AI_LABELS, formatBytes } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import type {
+  AiLabel,
   MailAddress,
   MailAttachment,
   MailFolder,
@@ -293,6 +295,21 @@ function MessageView({
             {m.mailbox} · {m.folder}
           </dd>
         </dl>
+        {m.ai_summary && m.ai_label && (
+          <section aria-label="AI summary" className="space-y-1 rounded-md border bg-muted/50 p-3 text-sm">
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Sparkles className="size-3.5" aria-hidden />
+              AI summary, may be inaccurate
+              <Badge variant="secondary">{AI_LABELS[m.ai_label]}</Badge>
+            </p>
+            <p>{m.ai_summary}</p>
+          </section>
+        )}
+        {m.ai_status === "over_quota" && (
+          <p className="text-xs text-muted-foreground">
+            No AI summary: this month&apos;s summaries were used up when this reply arrived.
+          </p>
+        )}
         {m.attachments.length > 0 && (
           <ul aria-label="Attachments" className="flex flex-wrap gap-2">
             {m.attachments.map((a) => (
@@ -365,6 +382,8 @@ function InboxPage() {
   const q = params.get("q") ?? "";
   const unread = params.get("unread") === "1";
   const flagged = params.get("flagged") === "1";
+  const labelParam = params.get("label") ?? "";
+  const label = Object.hasOwn(AI_LABELS, labelParam) ? (labelParam as AiLabel) : null;
   const selected = params.get("message");
   const canChange = can.replyInInbox(currentOrg?.role);
 
@@ -375,6 +394,7 @@ function InboxPage() {
     q: q || null,
     unread: unread || null,
     flagged: flagged || null,
+    label,
     page: page > 1 ? page : null,
   });
   const reloadFolders = folders.reload;
@@ -505,6 +525,22 @@ function InboxPage() {
               <Button size="sm" variant={flagged ? "secondary" : "ghost"} aria-pressed={flagged} onClick={() => view({ flagged: flagged ? null : "1" })}>
                 Flagged
               </Button>
+              {/* Only once replies have AI labels (AI is on for the organization). */}
+              {(label || items.some((m) => m.ai_label)) && (
+                <Select value={label ?? ALL} onValueChange={(v) => view({ label: v === ALL ? null : v })}>
+                  <SelectTrigger size="sm" aria-label="AI label" className="ml-auto w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All labels</SelectItem>
+                    {(Object.keys(AI_LABELS) as AiLabel[]).map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {AI_LABELS[key]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -514,7 +550,7 @@ function InboxPage() {
               <LoadingState />
             ) : items.length === 0 ? (
               <p className="p-6 text-center text-sm text-muted-foreground">
-                {q || unread || flagged ? "No messages match." : "No messages here."}
+                {q || unread || flagged || label ? "No messages match." : "No messages here."}
               </p>
             ) : (
               <ul aria-label="Messages" className="divide-y">
@@ -547,8 +583,15 @@ function InboxPage() {
                           {listDate(m.received_at)}
                         </time>
                       </span>
-                      <span className={cn("block truncate text-sm", !m.seen && "font-semibold")}>
-                        {m.subject || "(no subject)"}
+                      <span className="flex items-center gap-1.5">
+                        <span className={cn("min-w-0 flex-1 truncate text-sm", !m.seen && "font-semibold")}>
+                          {m.subject || "(no subject)"}
+                        </span>
+                        {m.ai_label && (
+                          <Badge variant="secondary" className="shrink-0">
+                            {AI_LABELS[m.ai_label]}
+                          </Badge>
+                        )}
                       </span>
                       <span className="block truncate text-xs text-muted-foreground">
                         {!folderId && readable.length > 1 && `${m.mailbox} · `}

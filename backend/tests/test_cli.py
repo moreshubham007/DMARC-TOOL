@@ -103,7 +103,8 @@ def test_rotate_mailbox_keys_re_encrypts_with_the_first_key(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from app.core import crypto
-    from app.database.models import InboxAccount
+    from app.database.models import AiSettings, InboxAccount
+    from app.database.models.enums import AiMode, AiProvider
     from tests.test_inbox_foundations import KEY_A, KEY_B, _mailbox, _org, keys
 
     with session_factory() as db:
@@ -112,13 +113,25 @@ def test_rotate_mailbox_keys_re_encrypts_with_the_first_key(
             "pw", keys(KEY_A)
         )
         _mailbox(db, org, "lost@example.com").credentials_encrypted = b"not-a-token"
+        db.add(
+            AiSettings(
+                organization_id=org.id,
+                mode=AiMode.OWN,
+                provider=AiProvider.OPENAI,
+                model="gpt-x",
+                api_key_encrypted=crypto.encrypt("sk-own", keys(KEY_A)),
+            )
+        )
         db.commit()
 
     monkeypatch.setattr(crypto, "get_settings", lambda: keys(KEY_B, KEY_A))
     assert cli.main(["rotate-mailbox-keys"]) == 1  # one mailbox matches no key
     out = capsys.readouterr()
-    assert "Re-encrypted 1 mailbox(es)" in out.out
+    assert "Re-encrypted 1 mailbox(es) and 1 AI key(s)" in out.out
     assert "lost@example.com" in out.err
+    with session_factory() as db:
+        ai_key = db.scalars(select(AiSettings.api_key_encrypted)).one()
+    assert ai_key is not None and crypto.decrypt(ai_key, keys(KEY_B)) == "sk-own"
 
     with session_factory() as db:
         token = db.scalars(

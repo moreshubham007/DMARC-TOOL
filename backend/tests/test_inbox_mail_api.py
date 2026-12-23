@@ -23,7 +23,13 @@ from app.api.v1.inbox import (
 )
 from app.core import crypto
 from app.database.models import AuditLog, InboxAccount, InboxFolder, InboxMessage
-from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
+from app.database.models.enums import (
+    AiLabel,
+    AiStatus,
+    InboxAccountStatus,
+    InboxFolderRole,
+    InboxProvider,
+)
 from app.inbox import sync
 from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError
 from app.inbox.reply import Reply
@@ -220,6 +226,37 @@ def test_folders_lists_search_and_filters(setup: Setup) -> None:
     assert page["total"] == 3 and [m["subject"] for m in page["items"]] == ["Invoice 42"]
     missing = setup.owner.get(f"{API}/messages", params={"folder_id": str(uuid.uuid4())})
     assert missing.status_code == 404
+
+
+def test_ai_labels_show_in_the_list_and_filter_it_and_the_summary_when_read(
+    setup: Setup,
+) -> None:
+    with setup.api.sessions() as db:
+        db.execute(
+            update(InboxMessage)
+            .where(InboxMessage.id == uuid.UUID(setup.ids["meeting"]))
+            .values(
+                ai_status=AiStatus.DONE,
+                ai_label=AiLabel.MEETING_REQUEST,
+                ai_summary="Wants to meet on Monday.",
+            )
+        )
+        db.commit()
+    items = setup.owner.get(f"{API}/messages").json()["items"]
+    assert {m["subject"]: m["ai_label"] for m in items} == {
+        "Hello again": None,
+        "Meeting on Monday": "meeting_request",
+        "Invoice 42": None,
+    }
+    assert "ai_summary" not in items[0]  # only when the message is read
+    assert setup.subjects(label="meeting_request") == ["Meeting on Monday"]
+    assert setup.subjects(label="question") == []
+    assert setup.owner.get(f"{API}/messages", params={"label": "spam"}).status_code == 422
+
+    meeting = setup.owner.get(f"{API}/messages/{setup.ids['meeting']}").json()
+    assert meeting["ai_summary"] == "Wants to meet on Monday." and meeting["ai_status"] == "done"
+    hello = setup.owner.get(f"{API}/messages/{setup.ids['hello']}").json()
+    assert hello["ai_summary"] is None and hello["ai_status"] is None
 
 
 def test_reading_and_marks_and_the_unread_badge(setup: Setup) -> None:

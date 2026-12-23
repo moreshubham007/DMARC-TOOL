@@ -1,4 +1,4 @@
-import type { Currency } from "@/lib/types";
+import type { AiLabel, Currency } from "@/lib/types";
 
 const integer = new Intl.NumberFormat("en-US");
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -83,3 +83,14 @@ export function formatPrices(prices: Partial<Record<Currency, number>>): string 
 export function formatLimit(value: number | null, unit = ""): string {
   return value === null ? "Unlimited" : `${formatCount(value)}${unit ? ` ${unit}` : ""}`;
 }
+
+export const AI_LABELS: Record<AiLabel, string> = {
+  interested: "Interested",
+  not_interested: "Not interested",
+  meeting_request: "Meeting request",
+  question: "Question",
+  out_of_office: "Out of office",
+  unsubscribe: "Unsubscribe",
+  auto_reply: "Auto-reply / bounce",
+  other: "Other",
+};

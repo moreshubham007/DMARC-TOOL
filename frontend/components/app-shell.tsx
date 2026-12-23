@@ -18,6 +18,7 @@ import {
   Server,
   Settings,
   ShieldAlert,
+  Sparkles,
   User,
   Users,
 } from "lucide-react";
@@ -45,7 +46,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
-import { ROLE_LABELS } from "@/lib/permissions";
+import { can, ROLE_LABELS } from "@/lib/permissions";
 import type { Announcement, AnnouncementKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -68,6 +69,9 @@ const SETTINGS_NAV = [
   { href: "/settings/members", label: "Members", icon: Users },
   { href: "/settings/billing", label: "Billing", icon: CreditCard },
 ];
+
+// AI reply summaries send mail content to an AI provider, so owners and admins decide.
+const ADMIN_NAV = [{ href: "/settings/ai", label: "AI", icon: Sparkles }];
 
 // Hidden here for owners only (cosmetic); the backend is what actually enforces it,
 // so an admin hitting the URL directly still gets a 403 from every call it makes.
@@ -606,6 +610,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {SETTINGS_NAV.map((item) => (
                 <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
               ))}
+              {can.manageAi(currentOrg.role) &&
+                ADMIN_NAV.map((item) => (
+                  <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
+                ))}
               {currentOrg.role === "owner" &&
                 OWNER_NAV.map((item) => (
                   <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
