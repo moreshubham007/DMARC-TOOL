@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
@@ -87,42 +87,42 @@ function NavLink({
   /** Shown as a pill after the label (a dot on the icon when collapsed) when above zero. */
   count?: number;
 }) {
-  const link = (
-    <Link
-      href={href}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        "relative flex items-center gap-2.5 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors",
-        collapsed && "justify-center px-2",
-        active
-          ? "bg-accent font-medium text-accent-foreground md:before:absolute md:before:inset-y-1.5 md:before:left-0 md:before:w-0.5 md:before:rounded-full md:before:bg-primary"
-          : "text-muted-foreground hover:bg-muted hover:text-foreground",
-      )}
-    >
-      <span className="relative">
-        <Icon className="size-4" aria-hidden />
-        {collapsed && count > 0 && (
-          <span className="absolute -top-1 -right-1 size-2 rounded-full bg-primary ring-2 ring-sidebar" aria-hidden />
-        )}
-      </span>
-      <span className={cn(collapsed && "sr-only")}>{label}</span>
-      {count > 0 && (
-        <span
+  // Always wrapped (tooltip only opens when collapsed) so collapsing doesn't remount the link
+  // and the label can fade instead of snapping away.
+  const [tip, setTip] = useState(false);
+  return (
+    <Tooltip open={collapsed && tip} onOpenChange={setTip}>
+      <TooltipTrigger asChild>
+        <Link
+          href={href}
+          aria-current={active ? "page" : undefined}
           className={cn(
-            "ml-auto rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground",
-            collapsed && "sr-only",
+            // Same padding expanded and collapsed, so the icon never moves; the highlight
+            // behind the active link is the sliding indicator in AppShell.
+            "relative flex items-center gap-2.5 overflow-hidden whitespace-nowrap rounded-md px-3 py-1.5 text-sm transition-colors duration-150",
+            active ? "font-medium text-accent-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
           )}
         >
-          {count}
-          <span className="sr-only"> new</span>
-        </span>
-      )}
-    </Link>
-  );
-  if (!collapsed) return link;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{link}</TooltipTrigger>
+          <span className="relative">
+            <Icon className={cn("size-4 transition-colors", active && "text-primary")} aria-hidden />
+            {collapsed && count > 0 && (
+              <span className="absolute -top-1 -right-1 size-2 rounded-full bg-primary ring-2 ring-sidebar" aria-hidden />
+            )}
+          </span>
+          <span className={cn("transition-opacity duration-200", collapsed && "max-md:sr-only md:opacity-0")}>{label}</span>
+          {count > 0 && (
+            <span
+              className={cn(
+                "ml-auto rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground transition-opacity duration-200",
+                collapsed && "max-md:sr-only md:opacity-0",
+              )}
+            >
+              {count}
+              <span className="sr-only"> new</span>
+            </span>
+          )}
+        </Link>
+      </TooltipTrigger>
       <TooltipContent side="right">
         {label}
         {count > 0 && ` (${count} new)`}
@@ -133,16 +133,16 @@ function NavLink({
 
 function NavSection({ title, collapsed, children }: { title: string; collapsed: boolean; children: React.ReactNode }) {
   return (
-    <div className="flex gap-1 md:flex-col">
+    <div className="flex gap-1 md:flex-col md:gap-0.5">
+      {/* Fades rather than disappearing when collapsed, so the links below don't jump. */}
       <p
         className={cn(
-          "hidden px-3 pt-4 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase md:block",
-          collapsed && "md:hidden",
+          "hidden px-3 pt-4 pb-1 text-[11px] font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase transition-opacity duration-200 md:block",
+          collapsed && "md:opacity-0",
         )}
       >
         {title}
       </p>
-      {collapsed && <div className="mx-2 my-2 hidden border-t md:block" aria-hidden />}
       {children}
     </div>
   );
@@ -234,20 +234,28 @@ function OrgSwitcher({ collapsed = false }: { collapsed?: boolean }) {
       <DropdownMenuTrigger asChild>
         <Button
           variant="outline"
-          className={cn("h-auto w-full justify-between gap-2 px-2 py-1.5", collapsed && "justify-center px-1")}
+          // One layout for both widths: the avatar stays put and the rest fades and is clipped.
+          className="h-auto w-full justify-between gap-2 overflow-hidden px-1.5 py-1.5"
           title={collapsed ? currentOrg?.name : undefined}
         >
           <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold text-foreground uppercase ring-1 ring-border">
             {currentOrg?.name.charAt(0) ?? "?"}
           </span>
-          <span className={cn("min-w-0 flex-1 text-left", collapsed && "sr-only")}>
+          <span
+            className={cn(
+              "min-w-0 flex-1 text-left transition-opacity duration-200",
+              collapsed && "max-md:sr-only md:opacity-0",
+            )}
+          >
             <span className="block truncate text-sm">{currentOrg?.name ?? "Select organization"}</span>
             {currentOrg && (
               <span className="block text-xs font-normal text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
             )}
           </span>
           <span className="sr-only">(switch organization)</span>
-          {!collapsed && <ChevronsUpDown className="opacity-60" />}
+          <ChevronsUpDown
+            className={cn("opacity-60 transition-opacity duration-200", collapsed && "max-md:hidden md:opacity-0")}
+          />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
@@ -483,6 +491,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleSidebar]);
+
+  // One highlight that glides to the current page's link. Styled directly (no state) so it
+  // can follow the nav as it resizes during collapse without re-rendering.
+  const navRef = useRef<HTMLElement>(null);
+  const pillRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const pill = pillRef.current;
+    if (!nav || !pill) return;
+    const place = () => {
+      const link = nav.querySelector<HTMLElement>('a[aria-current="page"]');
+      pill.style.opacity = link ? "1" : "0";
+      if (!link) return;
+      pill.style.top = `${link.offsetTop}px`;
+      pill.style.left = `${link.offsetLeft}px`;
+      pill.style.width = `${link.offsetWidth}px`;
+      pill.style.height = `${link.offsetHeight}px`;
+    };
+    place();
+    // On phones the nav is a scrolling row: bring the current page's link into view.
+    nav.querySelector('a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const observer = new ResizeObserver(place);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [pathname, currentOrg]);
+
   if (!me?.user.email_verified || !currentOrg) return children;
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
@@ -522,16 +556,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             collapsed ? "md:w-16" : "md:w-60",
           )}
         >
-          <div className={cn("px-3 py-3", collapsed && "md:px-2")}>
+          <div className="px-3 py-3">
             <OrgSwitcher collapsed={collapsed} />
           </div>
           <nav
+            ref={navRef}
             aria-label="Main"
-            className={cn(
-              "flex gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-visible",
-              collapsed && "md:px-2",
-            )}
+            className="relative flex gap-1 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-visible"
           >
+            {/* Slides along the row on mobile and the column on desktop; on desktop its width
+                tracks the collapsing nav frame by frame, so only top/height animate there. */}
+            <span
+              ref={pillRef}
+              aria-hidden
+              className="pointer-events-none absolute rounded-md bg-accent opacity-0 transition-[left,width,opacity] duration-300 ease-out md:transition-[top,height,opacity] md:before:absolute md:before:inset-y-1.5 md:before:left-0 md:before:w-0.5 md:before:rounded-full md:before:bg-primary"
+            />
             <NavSection title="Monitor" collapsed={collapsed}>
               {MONITOR_NAV.map((item) => (
                 <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />

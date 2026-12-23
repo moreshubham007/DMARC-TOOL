@@ -43,11 +43,11 @@ describe("app shell", () => {
     const { unmount } = renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     const user = userEvent.setup();
 
-    expect(await screen.findByText("Reports")).not.toHaveClass("sr-only");
+    expect(await screen.findByText("Reports")).not.toHaveClass("md:opacity-0");
     await user.click(screen.getByRole("button", { name: "Collapse navigation" }));
-    // Labels stay for screen readers (and as tooltips), so links keep their names.
+    // Labels fade out but stay in the DOM (and as tooltips), so links keep their names.
     expect(screen.getByRole("link", { name: "Reports" })).toBeInTheDocument();
-    expect(screen.getByText("Reports")).toHaveClass("sr-only");
+    expect(screen.getByText("Reports")).toHaveClass("md:opacity-0");
     expect(screen.getByText("secret page content")).toBeInTheDocument();
     unmount();
 
