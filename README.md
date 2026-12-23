@@ -269,6 +269,9 @@ celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo i
 # Celery worker: report parsing (separate queue so parsing can be scaled on its own)
 celery -A app.workers.celery_app worker -Q parsing -l info -P solo
 
+# Celery worker: master inbox mailbox sync (production runs it with -P threads -c 8)
+celery -A app.workers.celery_app worker -Q mailsync -l info -P solo
+
 # Celery beat: the schedule (DNS rechecks, sender naming, job re-dispatch, support
 # replies and reminders, raw file retention)
 celery -A app.workers.celery_app beat -l info

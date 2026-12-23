@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronLeft, MessageCircle, Plus, Send, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/states";
@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useApi } from "@/hooks/use-api";
+import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { SUPPORT_REPLY_HOURS, SUPPORT_TOPICS, TOPIC_LABEL } from "@/lib/support";
@@ -19,15 +19,6 @@ import { cn } from "@/lib/utils";
 
 const LIST_POLL_MS = 60_000;
 const OPEN_POLL_MS = 20_000; // replies arrive by email, read every minute on the server
-
-/** Reload `reload` every `ms` while `active`. */
-function usePolling(active: boolean, reload: () => void, ms: number) {
-  useEffect(() => {
-    if (!active) return;
-    const id = window.setInterval(reload, ms);
-    return () => window.clearInterval(id);
-  }, [active, reload, ms]);
-}
 
 function MessageBox({
   label,

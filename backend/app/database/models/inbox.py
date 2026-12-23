@@ -120,6 +120,8 @@ class InboxFolder(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     # Backfill walks down from the newest mail; None once it reached the history limit.
     backfill_below_uid: Mapped[int | None] = mapped_column(BigInteger)
     last_synced_at: Mapped[datetime | None]
+    # Last full comparison with the server (deletions, and flags without CONDSTORE).
+    reconciled_at: Mapped[datetime | None]
 
 
 class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):

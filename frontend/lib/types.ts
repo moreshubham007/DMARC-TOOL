@@ -581,3 +581,25 @@ export interface PlatformSupportTicket extends SupportTicket {
 export interface PlatformSupportTicketDetail extends PlatformSupportTicket {
   messages: SupportMessage[];
 }
+
+export type MailboxStatus = "syncing" | "active" | "auth_failed" | "error" | "paused";
+
+/** A customer mailbox connected to the master inbox (GET /inbox/accounts). */
+export interface Mailbox {
+  id: string;
+  provider: "imap" | "google" | "microsoft";
+  email_address: string;
+  display_name: string | null;
+  imap_host: string;
+  imap_port: number;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  username: string;
+  status: MailboxStatus;
+  last_error: string | null;
+  last_synced_at: string | null;
+  created_at: string;
+  connected_by: string | null;
+  has_access: boolean; // may read its mail
+  can_manage: boolean; // may pause, reconnect or remove it
+}

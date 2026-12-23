@@ -58,6 +58,7 @@ const MONITOR_NAV = [
 const MANAGE_NAV = [
   { href: "/domains", label: "Domains", icon: Globe },
   { href: "/ingestion", label: "Ingestion", icon: Inbox },
+  { href: "/inbox/accounts", label: "Mailboxes", icon: Mail },
 ];
 
 const SETTINGS_NAV = [

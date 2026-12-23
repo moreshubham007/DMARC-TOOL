@@ -14,7 +14,13 @@ import {
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import type { AnnouncementKind, DnsCheckStatus, DomainStatus, SupportTicket } from "@/lib/types";
+import type {
+  AnnouncementKind,
+  DnsCheckStatus,
+  DomainStatus,
+  MailboxStatus,
+  SupportTicket,
+} from "@/lib/types";
 
 type Tone = "good" | "warning" | "critical" | "neutral";
 
@@ -50,6 +56,23 @@ const DOMAIN_STATUS: Record<DomainStatus, [Tone, LucideIcon, string]> = {
 
 export function DomainStatusBadge({ status }: { status: DomainStatus }) {
   const [tone, icon, label] = DOMAIN_STATUS[status];
+  return (
+    <StatusBadge tone={tone} icon={icon}>
+      {label}
+    </StatusBadge>
+  );
+}
+
+const MAILBOX_STATUS: Record<MailboxStatus, [Tone, LucideIcon, string]> = {
+  syncing: ["neutral", Clock, "Copying mail"],
+  active: ["good", CheckCircle2, "Connected"],
+  auth_failed: ["critical", XCircle, "Sign-in failed"],
+  error: ["warning", AlertTriangle, "Sync error"],
+  paused: ["neutral", CircleSlash, "Paused"],
+};
+
+export function MailboxStatusBadge({ status }: { status: MailboxStatus }) {
+  const [tone, icon, label] = MAILBOX_STATUS[status];
   return (
     <StatusBadge tone={tone} icon={icon}>
       {label}

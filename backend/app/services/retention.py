@@ -6,15 +6,18 @@ analytics), and each attachment's row with its SHA-256, size and status, so a de
 is still accounted for. Full emails are never stored (only their attachments).
 
 Files not parsed yet, or with a job queued or running, are never deleted.
+
+Mail copied from connected mailboxes (the master inbox) is kept INBOX_HISTORY_DAYS.
 """
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.database.models import Attachment, ProcessingJob
+from app.database.models import Attachment, InboxAccount, InboxMessage, ProcessingJob
 from app.database.models.enums import AttachmentStatus, JobStatus
 from app.ingestion.storage import AttachmentStorage
 
@@ -80,4 +83,26 @@ def purge_raw_files(
             "Deleted expired raw report files",
             extra={"files": deleted, "retention_days": retention_days},
         )
+    return deleted
+
+
+def purge_old_inbox_mail(
+    sessions: sessionmaker[Session], *, history_days: int, now: datetime | None = None
+) -> int:
+    """Delete copied mail older than the inbox history. Returns the number of messages."""
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=history_days)
+    with sessions() as db:
+        account_ids = list(db.scalars(select(InboxAccount.id)))
+    deleted = 0
+    for account_id in account_ids:  # one mailbox at a time, along (account_id, received_at)
+        with sessions() as db:
+            result = db.execute(
+                delete(InboxMessage).where(
+                    InboxMessage.account_id == account_id, InboxMessage.received_at < cutoff
+                )
+            )
+            db.commit()
+        deleted += cast("CursorResult[Any]", result).rowcount
+    if deleted:
+        logger.info("Deleted old inbox mail", extra={"messages": deleted, "days": history_days})
     return deleted

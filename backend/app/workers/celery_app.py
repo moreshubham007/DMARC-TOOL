@@ -5,6 +5,9 @@ Run (from backend/):
     celery -A app.workers.celery_app beat -l info                  # schedules
 
 Parse jobs go to the separate `parsing` queue, consumed by the Phase 5 parser worker.
+Mailbox syncs (master inbox) go to the `mailsync` queue, so slow mail servers never hold up
+the rest. They wait on the network, so that worker runs threads:
+    celery -A app.workers.celery_app worker -Q mailsync -P threads -c 8 -l info
 """
 
 from datetime import timedelta
@@ -19,6 +22,8 @@ from app.core.logging import configure_logging
 DEFAULT_QUEUE = "default"
 PARSE_QUEUE = "parsing"
 PARSE_TASK_NAME = "app.workers.tasks.parse_attachment"
+MAILSYNC_QUEUE = "mailsync"
+SYNC_MAILBOX_TASK_NAME = "app.workers.tasks.sync_mailbox"
 
 
 @setup_logging.connect  # type: ignore[untyped-decorator]
@@ -38,7 +43,10 @@ def create_celery() -> Celery:
         task_reject_on_worker_lost=True,
         worker_prefetch_multiplier=1,
         task_default_queue=DEFAULT_QUEUE,
-        task_routes={PARSE_TASK_NAME: {"queue": PARSE_QUEUE}},
+        task_routes={
+            PARSE_TASK_NAME: {"queue": PARSE_QUEUE},
+            SYNC_MAILBOX_TASK_NAME: {"queue": MAILSYNC_QUEUE},
+        },
         timezone="UTC",
         broker_connection_retry_on_startup=True,
         beat_schedule={
@@ -69,6 +77,14 @@ def create_celery() -> Celery:
             "remind-overdue-support": {
                 "task": "app.workers.tasks.remind_overdue_support",
                 "schedule": timedelta(minutes=5),
+            },
+            "schedule-mailbox-syncs": {
+                "task": "app.workers.tasks.schedule_mailbox_syncs",
+                "schedule": timedelta(minutes=1),
+            },
+            "purge-old-inbox-mail": {
+                "task": "app.workers.tasks.purge_old_inbox_mail",
+                "schedule": timedelta(days=1),
             },
         },
     )

@@ -84,3 +84,12 @@ export function useApi<T>(path: string | null, query?: Query): ApiState<T> {
     reload,
   };
 }
+
+/** Reload `reload` every `ms` while `active`. */
+export function usePolling(active: boolean, reload: () => void, ms: number) {
+  useEffect(() => {
+    if (!active) return;
+    const id = window.setInterval(reload, ms);
+    return () => window.clearInterval(id);
+  }, [active, reload, ms]);
+}

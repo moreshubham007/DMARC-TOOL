@@ -26,6 +26,7 @@ dependencies = [
     "publicsuffixlist>=1.0",
     "cryptography>=42",  # DKIM key sizes (app/services/dns/dkim.py)
     "prometheus-client>=0.20",
+    "nh3>=0.3",  # sanitizes HTML mail (app/inbox/mime.py)
 ]
 
 [project.optional-dependencies]

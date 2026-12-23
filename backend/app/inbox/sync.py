@@ -1,0 +1,451 @@
+"""Copies each connected mailbox's recent mail into the inbox tables.
+
+Celery beat calls claim_due_accounts() every minute and queues one sync_account() run per
+leased mailbox on the `mailsync` queue (app/workers/tasks.py). A run:
+- refreshes the folder list;
+- syncs the Inbox every run and the other folders every 15 minutes: new mail by UID, flag
+  changes (CONDSTORE servers, every sync), and every 15 minutes deletions (plus flags on
+  servers without CONDSTORE);
+- copies up to BACKFILL_PER_RUN older messages, newest first, back to the history limit.
+
+Folders are opened read-only, so a sync never changes anything on the mail server.
+"""
+
+import imaplib
+import logging
+import time
+import uuid
+from collections import defaultdict
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.crypto import DecryptionError
+from app.database.models import InboxAccount, InboxFolder, InboxMessage, Organization
+from app.database.models.enums import InboxAccountStatus, InboxFolderRole, OrganizationStatus
+from app.inbox.imap_client import (
+    FetchedMessage,
+    FolderStatus,
+    ImapAuthError,
+    ImapError,
+    ImapFolderError,
+    RemoteFolder,
+    reason,
+)
+from app.inbox.mime import parse_message
+from app.services.errors import ServiceError
+
+logger = logging.getLogger(__name__)
+
+INBOX_INTERVAL = timedelta(seconds=50)  # just under beat's minute, so no run is skipped
+FOLDER_INTERVAL = timedelta(minutes=15)
+LEASE = timedelta(minutes=10)
+ERROR_BACKOFF = timedelta(minutes=10)
+RUN_SECONDS = 240  # no new batch starts after this; the lease covers the rest
+BACKFILL_PER_RUN = 200
+FETCH_BATCH = 25
+MAX_FOLDERS = 200
+CLAIM_LIMIT = 500
+
+SYNCABLE = (InboxAccountStatus.SYNCING, InboxAccountStatus.ACTIVE, InboxAccountStatus.ERROR)
+_ORDER = {
+    role: n
+    for n, role in enumerate(
+        [
+            InboxFolderRole.INBOX,
+            InboxFolderRole.SENT,
+            InboxFolderRole.ARCHIVE,
+            InboxFolderRole.OTHER,
+            InboxFolderRole.DRAFTS,
+            InboxFolderRole.JUNK,
+            InboxFolderRole.TRASH,
+        ]
+    )
+}
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+class MailboxClient(Protocol):
+    condstore: bool
+
+    def list_folders(self) -> list[RemoteFolder]: ...
+    def examine(self, name: str) -> FolderStatus: ...
+    def search(self, criteria: str) -> list[int]: ...
+    def fetch(self, uids: list[int]) -> list[FetchedMessage]: ...
+    def flags(
+        self, uid_set: str, changed_since: int | None = None
+    ) -> dict[int, frozenset[str]]: ...
+    def close(self) -> None: ...
+
+
+Opener = Callable[[InboxAccount], MailboxClient]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def imap_date(moment: datetime) -> str:
+    """IMAP's date format ("5-Jan-2026"), without depending on the locale."""
+    return f"{moment.day}-{_MONTHS[moment.month - 1]}-{moment.year}"
+
+
+def _batches(items: list[int], size: int = FETCH_BATCH) -> Iterator[list[int]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+# --------------------------------------------------------------------------- scheduling
+
+
+def claim_due_accounts(db: Session, now: datetime | None = None) -> list[uuid.UUID]:
+    """Lease the mailboxes due for a sync. The caller queues one run for each."""
+    now = now or _now()
+    ids = list(
+        db.scalars(
+            select(InboxAccount.id)
+            .join(Organization, Organization.id == InboxAccount.organization_id)
+            .where(
+                InboxAccount.status.in_(SYNCABLE),
+                Organization.status == OrganizationStatus.ACTIVE,
+                or_(InboxAccount.sync_lease_until.is_(None), InboxAccount.sync_lease_until <= now),
+                or_(
+                    InboxAccount.last_synced_at.is_(None),
+                    InboxAccount.last_synced_at <= now - INBOX_INTERVAL,
+                ),
+            )
+            .order_by(InboxAccount.last_synced_at.asc().nulls_first())
+            .limit(CLAIM_LIMIT)
+            .with_for_update(of=InboxAccount, skip_locked=True)
+        )
+    )
+    if ids:
+        db.execute(
+            update(InboxAccount)
+            .where(InboxAccount.id.in_(ids))
+            .values(sync_lease_until=now + LEASE)
+        )
+    return ids
+
+
+# --------------------------------------------------------------------------- one run
+
+
+def sync_account(
+    sessions: sessionmaker[Session],
+    account_id: uuid.UUID,
+    open_client: Opener,
+    *,
+    history_days: int,
+    now: Callable[[], datetime] = _now,
+) -> None:
+    with sessions() as db:
+        account = db.get(InboxAccount, account_id)
+        if account is None or account.status not in SYNCABLE:
+            return  # removed or paused since it was queued
+        started = now()
+        credentials = account.credentials_encrypted
+        try:
+            client = open_client(account)
+            try:
+                _sync(
+                    db,
+                    account,
+                    client,
+                    started=started,
+                    cutoff=started - timedelta(days=history_days),
+                    deadline=time.monotonic() + RUN_SECONDS,
+                )
+            finally:
+                client.close()
+        except (ImapAuthError, DecryptionError) as exc:
+            db.rollback()
+            message = (
+                "The saved sign-in can't be read anymore. Reconnect the mailbox."
+                if isinstance(exc, DecryptionError)
+                else str(exc)
+            )
+            # Only if nobody reconnected it with new details in the meantime.
+            _finish(
+                db,
+                account_id,
+                InboxAccount.credentials_encrypted == credentials,
+                status=InboxAccountStatus.AUTH_FAILED,
+                last_error=message[:500],
+                sync_lease_until=None,
+            )
+            return
+        except (ImapError, ServiceError) as exc:
+            message = str(exc)
+        except (imaplib.IMAP4.error, OSError) as exc:
+            message = f"Lost the connection to {account.imap_host}: {reason(exc)}"
+        except Exception:
+            logger.exception("Mailbox sync failed", extra={"account_id": str(account_id)})
+            message = "The sync failed unexpectedly. It will be tried again."
+        else:
+            copying = db.scalar(
+                select(InboxFolder.id)
+                .where(
+                    InboxFolder.account_id == account_id,
+                    InboxFolder.backfill_below_uid.is_not(None),
+                )
+                .limit(1)
+            )
+            _finish(
+                db,
+                account_id,
+                status=InboxAccountStatus.SYNCING if copying else InboxAccountStatus.ACTIVE,
+                last_error=None,
+                last_synced_at=started,
+                sync_lease_until=None,
+            )
+            return
+        db.rollback()
+        _finish(
+            db,
+            account_id,
+            status=InboxAccountStatus.ERROR,
+            last_error=message[:500],
+            sync_lease_until=now() + ERROR_BACKOFF,
+        )
+
+
+def _finish(db: Session, account_id: uuid.UUID, *conditions: Any, **values: Any) -> None:
+    """Record the outcome, unless the mailbox was paused or removed during the run."""
+    db.execute(
+        update(InboxAccount)
+        .where(InboxAccount.id == account_id, InboxAccount.status.in_(SYNCABLE), *conditions)
+        .values(**values)
+    )
+    db.commit()
+
+
+def _sync(
+    db: Session,
+    account: InboxAccount,
+    client: MailboxClient,
+    *,
+    started: datetime,
+    cutoff: datetime,
+    deadline: float,
+) -> None:
+    folders = _sync_folder_list(db, account, client.list_folders())
+    db.commit()
+    budget = BACKFILL_PER_RUN
+    for folder in folders:
+        if time.monotonic() > deadline:
+            break
+        due = (
+            folder.role == InboxFolderRole.INBOX
+            or folder.last_synced_at is None
+            or folder.last_synced_at <= started - FOLDER_INTERVAL
+            or (folder.backfill_below_uid is not None and budget > 0)
+        )
+        if not due:
+            continue
+        try:
+            budget -= _sync_folder(
+                db,
+                account,
+                client,
+                folder,
+                started=started,
+                since=f"SINCE {imap_date(cutoff)}",
+                budget=budget,
+                deadline=deadline,
+            )
+        except ImapFolderError:
+            db.rollback()
+            logger.info(
+                "Skipped a folder that can't be opened", extra={"account_id": str(account.id)}
+            )
+            continue
+        db.commit()
+
+
+def _sync_folder_list(
+    db: Session, account: InboxAccount, remote: list[RemoteFolder]
+) -> list[InboxFolder]:
+    unique = {f.name: f for f in remote if len(f.name) <= 1000}
+    wanted = sorted(unique.values(), key=lambda f: (_ORDER[f.role], f.display_name.lower()))
+    wanted = wanted[:MAX_FOLDERS]  # shortcut: the rest are not copied; raise if customers need it
+    local = {
+        f.name: f
+        for f in db.scalars(select(InboxFolder).where(InboxFolder.account_id == account.id))
+    }
+    names = {f.name for f in wanted}
+    for name, gone in local.items():
+        if name not in names:
+            db.delete(gone)  # gone from the server; its copied mail goes with it
+    folders = []
+    for item in wanted:
+        folder = local.get(item.name)
+        if folder is None:
+            folder = InboxFolder(
+                organization_id=account.organization_id,
+                account_id=account.id,
+                name=item.name,
+                display_name=item.display_name,
+                role=item.role,
+            )
+            db.add(folder)
+        else:
+            folder.display_name, folder.role = item.display_name, item.role
+        folders.append(folder)
+    db.flush()
+    return folders
+
+
+def _sync_folder(
+    db: Session,
+    account: InboxAccount,
+    client: MailboxClient,
+    folder: InboxFolder,
+    *,
+    started: datetime,
+    since: str,
+    budget: int,
+    deadline: float,
+) -> int:
+    """Sync one folder. Returns how many older messages it copied (the backfill budget)."""
+    status = client.examine(folder.name)
+    if folder.uidvalidity != status.uidvalidity:
+        # First sync, or the server renumbered the folder: copied mail can't be matched up.
+        db.execute(delete(InboxMessage).where(InboxMessage.folder_id == folder.id))
+        folder.uidvalidity = status.uidvalidity
+        folder.uidnext = folder.backfill_below_uid = status.uidnext
+        folder.highestmodseq = status.highestmodseq
+        folder.reconciled_at = started
+    else:
+        start = folder.uidnext or 1
+        if status.uidnext > start:  # new mail
+            new = [uid for uid in client.search(f"UID {start}:* {since}") if uid >= start]
+            for batch in _batches(new):
+                if time.monotonic() > deadline:
+                    break
+                _store(db, account, folder, client.fetch(batch), started)
+                folder.uidnext = batch[-1] + 1
+                db.commit()
+            else:
+                folder.uidnext = status.uidnext
+        if (
+            status.highestmodseq
+            and folder.highestmodseq
+            and status.highestmodseq > folder.highestmodseq
+        ):
+            _apply_flags(db, folder, client.flags("1:*", changed_since=folder.highestmodseq))
+        if folder.reconciled_at is None or folder.reconciled_at <= started - FOLDER_INTERVAL:
+            _reconcile(db, folder, client, since)
+            folder.reconciled_at = started
+        folder.highestmodseq = status.highestmodseq
+
+    copied = 0
+    below = folder.backfill_below_uid
+    if below is not None and budget > 0:
+        older = (
+            [uid for uid in client.search(f"UID 1:{below - 1} {since}") if uid < below]
+            if below > 1
+            else []
+        )
+        take = older[-budget:]
+        for batch in reversed(list(_batches(take))):  # newest first
+            if time.monotonic() > deadline:
+                break
+            _store(db, account, folder, client.fetch(batch), started)
+            copied += len(batch)
+            folder.backfill_below_uid = batch[0]
+            db.commit()
+        else:
+            if len(take) == len(older):
+                folder.backfill_below_uid = None  # reached the history limit
+    folder.last_synced_at = started
+    return copied
+
+
+def _reconcile(db: Session, folder: InboxFolder, client: MailboxClient, since: str) -> None:
+    """Drop what was deleted on the server; without CONDSTORE, also refresh every flag."""
+    on_server = set(client.search(since))
+    local = set(db.scalars(select(InboxMessage.uid).where(InboxMessage.folder_id == folder.id)))
+    for batch in _batches(sorted(local - on_server), 1000):
+        db.execute(
+            delete(InboxMessage).where(
+                InboxMessage.folder_id == folder.id, InboxMessage.uid.in_(batch)
+            )
+        )
+    if not client.condstore and local:
+        _apply_flags(db, folder, client.flags(f"{min(local)}:*"))
+
+
+def _flag_values(flags: frozenset[str]) -> tuple[bool, bool, bool]:
+    return "\\seen" in flags, "\\flagged" in flags, "\\answered" in flags
+
+
+def _apply_flags(db: Session, folder: InboxFolder, flags: dict[int, frozenset[str]]) -> None:
+    groups: dict[tuple[bool, bool, bool], list[int]] = defaultdict(list)
+    for uid, values in flags.items():
+        groups[_flag_values(values)].append(uid)
+    for (seen, flagged, answered), uids in groups.items():
+        for batch in _batches(uids, 1000):
+            db.execute(
+                update(InboxMessage)
+                .where(
+                    InboxMessage.folder_id == folder.id,
+                    InboxMessage.uid.in_(batch),
+                    or_(
+                        InboxMessage.seen != seen,
+                        InboxMessage.flagged != flagged,
+                        InboxMessage.answered != answered,
+                    ),
+                )
+                .values(seen=seen, flagged=flagged, answered=answered)
+            )
+
+
+def _store(
+    db: Session,
+    account: InboxAccount,
+    folder: InboxFolder,
+    messages: list[FetchedMessage],
+    now: datetime,
+) -> None:
+    rows = []
+    for message in messages:
+        parsed = parse_message(message.raw)
+        seen, flagged, answered = _flag_values(message.flags)
+        rows.append(
+            {
+                "organization_id": account.organization_id,
+                "account_id": account.id,
+                "folder_id": folder.id,
+                "uid": message.uid,
+                "message_id": parsed.message_id,
+                "in_reply_to": parsed.in_reply_to,
+                "references_header": parsed.references,
+                "from_name": parsed.from_name,
+                "from_address": parsed.from_address,
+                "to_addresses": parsed.to,
+                "cc_addresses": parsed.cc,
+                "reply_to_addresses": parsed.reply_to,
+                "subject": parsed.subject,
+                "sent_at": parsed.sent_at,
+                "received_at": message.received_at or parsed.sent_at or now,
+                "seen": seen,
+                "flagged": flagged,
+                "answered": answered,
+                "size": message.size,
+                "snippet": parsed.snippet,
+                "body_text": parsed.body_text,
+                "body_html": parsed.body_html,
+                "attachments": parsed.attachments,
+            }
+        )
+    if rows:
+        db.execute(
+            insert(InboxMessage)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["folder_id", "uid"])
+        )

@@ -9,6 +9,8 @@ from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
 from app.database.session import get_sessionmaker, session_scope
+from app.inbox import sync
+from app.inbox.imap_client import open_mailbox
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
@@ -18,8 +20,8 @@ from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
 from app.services.errors import NotFoundError
 from app.services.report_processing import JobOutcome, process_parse_job
-from app.services.retention import purge_raw_files
-from app.workers.celery_app import PARSE_TASK_NAME, celery_app
+from app.services.retention import purge_old_inbox_mail, purge_raw_files
+from app.workers.celery_app import PARSE_TASK_NAME, SYNC_MAILBOX_TASK_NAME, celery_app
 from app.workers.jobs import (
     CeleryDispatcher,
     dispatch_jobs,
@@ -166,3 +168,28 @@ def purge_expired_raw_files() -> int:
         LocalFileStorage(settings.storage_dir),
         retention_days=settings.raw_report_retention_days,
     )
+
+
+@celery_app.task(name="app.workers.tasks.schedule_mailbox_syncs")  # type: ignore[untyped-decorator]
+def schedule_mailbox_syncs() -> int:
+    """Lease the mailboxes due for a sync and queue one run each (master inbox)."""
+    with session_scope() as db:
+        account_ids = sync.claim_due_accounts(db)
+    for account_id in account_ids:
+        sync_mailbox.delay(str(account_id))
+    return len(account_ids)
+
+
+@celery_app.task(name=SYNC_MAILBOX_TASK_NAME)  # type: ignore[untyped-decorator]
+def sync_mailbox(account_id: str) -> None:
+    sync.sync_account(
+        get_sessionmaker(),
+        uuid.UUID(account_id),
+        open_mailbox,
+        history_days=get_settings().inbox_history_days,
+    )
+
+
+@celery_app.task(name="app.workers.tasks.purge_old_inbox_mail")  # type: ignore[untyped-decorator]
+def purge_old_inbox_mail_task() -> int:
+    return purge_old_inbox_mail(get_sessionmaker(), history_days=get_settings().inbox_history_days)

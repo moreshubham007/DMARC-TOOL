@@ -7,6 +7,7 @@ from app.api.v1 import (
     billing,
     domains,
     health,
+    inbox,
     metrics,
     organizations,
     platform,
@@ -24,3 +25,4 @@ api_router.include_router(platform.router)
 api_router.include_router(billing.router)
 api_router.include_router(announcements.router)
 api_router.include_router(support.router)
+api_router.include_router(inbox.router)

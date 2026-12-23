@@ -14,7 +14,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from app.database.models import InboxAccount, User
+from app.database.models.enums import InboxProvider
 from tests.conftest import ApiHarness
 from tests.test_analytics_api import MAIN_RECORDS, Seeder
 
@@ -46,6 +49,11 @@ NOT_TENANT_READS = {"/api/v1/billing/quote"}
 BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("PATCH", "/api/v1/organizations/current/members/{member_id}"): {"role": "viewer"},
     ("POST", "/api/v1/support/tickets/{ticket_id}/messages"): {"message": "hello"},
+    ("PATCH", "/api/v1/inbox/accounts/{account_id}"): {"paused": True},
+    ("POST", "/api/v1/inbox/accounts/{account_id}/reconnect"): {
+        "imap_host": "imap.example.com",
+        "password": "attacker-password",
+    },
 }
 
 
@@ -84,12 +92,26 @@ def victim(api: ApiHarness) -> Victim:
     )
     assert invite.status_code == 202, invite.text
     (invitation,) = client.get(f"{API}/organizations/current/invitations").json()
+    with api.sessions() as db:
+        owner_id = db.scalar(select(User.id).where(User.email == "owner@acme.example"))
+        mailbox = InboxAccount(
+            organization_id=seeder.org_id("acme"),
+            provider=InboxProvider.IMAP,
+            email_address="sales@acme.example",
+            imap_host="imap.acme.example",
+            username="sales@acme.example",
+            credentials_encrypted=b"encrypted",
+            created_by_user_id=owner_id,
+        )
+        db.add(mailbox)
+        db.commit()
     ids = {
         "domain_id": domain_id,
         "report_id": str(report_id),
         "ticket_id": ticket.json()["id"],
         "member_id": member["id"],
         "invitation_id": invitation["id"],
+        "account_id": str(mailbox.id),
         "ip": "192.0.2.1",
     }
     return Victim(
@@ -146,6 +168,8 @@ def test_other_tenant_cannot_reach_objects_by_id(victim: Victim, attacker: TestC
     assert member["role"] == "owner"
     (invitation,) = victim.client.get(f"{API}/organizations/current/invitations").json()
     assert invitation["id"] == victim.ids["invitation_id"]
+    (mailbox,) = victim.client.get(f"{API}/inbox/accounts").json()
+    assert mailbox["status"] == "syncing" and mailbox["imap_host"] == "imap.acme.example"
 
 
 def test_other_tenant_lists_never_mention_the_victim(victim: Victim, attacker: TestClient) -> None:

@@ -1,0 +1,370 @@
+"use client";
+
+import { Plus } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import { RequireOrg } from "@/components/app-shell";
+import { useAuth } from "@/components/auth-provider";
+import { ConfirmButton } from "@/components/confirm-button";
+import { Field, FormMessage } from "@/components/form";
+import { FormDialog } from "@/components/form-dialog";
+import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
+import { MailboxStatusBadge } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import {
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { useApi, usePolling } from "@/hooks/use-api";
+import { api, ApiError } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
+import { can } from "@/lib/permissions";
+import type { Mailbox } from "@/lib/types";
+
+const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
+
+// Outlook and Microsoft 365 are left out on purpose: Microsoft turned off password sign-in
+// for IMAP, so they need Microsoft sign-in.
+const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpPort: number; help: string }> = {
+  gmail: {
+    label: "Gmail",
+    imap: "imap.gmail.com",
+    smtp: "smtp.gmail.com",
+    smtpPort: 465,
+    help: "Use an app password: turn on 2-Step Verification, then create one under App passwords in your Google Account.",
+  },
+  yahoo: {
+    label: "Yahoo Mail",
+    imap: "imap.mail.yahoo.com",
+    smtp: "smtp.mail.yahoo.com",
+    smtpPort: 465,
+    help: "Use an app password, created in the security settings of your Yahoo account.",
+  },
+  zoho: {
+    label: "Zoho Mail",
+    imap: "imappro.zoho.com",
+    smtp: "smtppro.zoho.com",
+    smtpPort: 465,
+    help: "Turn on IMAP access in Zoho Mail's settings. With two-factor sign-in, use an app-specific password. For a personal Zoho account, choose Other with imap.zoho.com and smtp.zoho.com.",
+  },
+  zoho_in: {
+    label: "Zoho Mail (India data centre)",
+    imap: "imappro.zoho.in",
+    smtp: "smtppro.zoho.in",
+    smtpPort: 465,
+    help: "Turn on IMAP access in Zoho Mail's settings. With two-factor sign-in, use an app-specific password.",
+  },
+  godaddy: {
+    label: "GoDaddy Workspace Email",
+    imap: "imap.secureserver.net",
+    smtp: "smtpout.secureserver.net",
+    smtpPort: 465,
+    help: "Use the mailbox's password.",
+  },
+  icloud: {
+    label: "iCloud Mail",
+    imap: "imap.mail.me.com",
+    smtp: "smtp.mail.me.com",
+    smtpPort: 587,
+    help: "Use an app-specific password, created at account.apple.com.",
+  },
+  fastmail: {
+    label: "Fastmail",
+    imap: "imap.fastmail.com",
+    smtp: "smtp.fastmail.com",
+    smtpPort: 465,
+    help: "Use an app password, created in Fastmail's settings.",
+  },
+};
+
+/** Connects a mailbox, or signs `mailbox` in again with a new password when given. */
+function MailboxForm({ mailbox, onSaved }: { mailbox?: Mailbox; onSaved: () => void }) {
+  const [preset, setPreset] = useState(mailbox ? "other" : "gmail");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const chosen = PRESETS[preset];
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? "").trim() || null;
+    const server = chosen
+      ? { imap_host: chosen.imap, imap_port: 993, smtp_host: chosen.smtp, smtp_port: chosen.smtpPort, username: null }
+      : {
+          imap_host: text("imap_host"),
+          imap_port: Number(text("imap_port") ?? 993),
+          smtp_host: text("smtp_host"),
+          smtp_port: Number(text("smtp_port") ?? 465),
+          username: text("username"),
+        };
+    const identity = mailbox ? {} : { email_address: text("email_address"), display_name: text("display_name") };
+    setBusy(true);
+    setError(null);
+    try {
+      await api(mailbox ? `/inbox/accounts/${mailbox.id}/reconnect` : "/inbox/accounts", {
+        method: "POST",
+        body: { ...identity, ...server, password: form.get("password") },
+      });
+      toast.success(mailbox ? "Mailbox reconnected." : "Mailbox connected. Its mail is being copied now.");
+      onSaved();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not connect the mailbox.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <DialogHeader>
+        <DialogTitle>{mailbox ? `Reconnect ${mailbox.email_address}` : "Connect a mailbox"}</DialogTitle>
+        <DialogDescription>
+          {mailbox
+            ? "Enter the mailbox's current password. We check that it signs in before saving it."
+            : "We sign in over IMAP to copy the last 90 days of mail, and over SMTP to send your replies. The password is stored encrypted. Outlook and Microsoft 365 mailboxes need Microsoft sign-in, which is not available yet."}
+        </DialogDescription>
+      </DialogHeader>
+      <FormMessage error={error} />
+      {!mailbox && (
+        <>
+          <Field label="Email address" name="email_address" type="email" autoComplete="off" required />
+          <Field
+            label="Name (optional)"
+            name="display_name"
+            autoComplete="off"
+            hint="Shown in the inbox instead of the address, such as Sales."
+          />
+          <div className="space-y-1.5">
+            <Label htmlFor="mailbox-provider">Provider</Label>
+            <Select value={preset} onValueChange={setPreset}>
+              <SelectTrigger id="mailbox-provider" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(PRESETS).map(([key, p]) => (
+                  <SelectItem key={key} value={key}>
+                    {p.label}
+                  </SelectItem>
+                ))}
+                <SelectItem value="other">Other (IMAP)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </>
+      )}
+      {!chosen && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-[1fr_7rem]">
+            <Field label="IMAP server" name="imap_host" required defaultValue={mailbox?.imap_host} />
+            <Field label="IMAP port" name="imap_port" type="number" defaultValue={mailbox?.imap_port ?? 993} />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-[1fr_7rem]">
+            <Field
+              label="SMTP server"
+              name="smtp_host"
+              defaultValue={mailbox?.smtp_host ?? undefined}
+              hint="Needed to send replies. Leave it empty to only read mail."
+            />
+            <Field label="SMTP port" name="smtp_port" type="number" defaultValue={mailbox?.smtp_port ?? 465} />
+          </div>
+          <Field
+            label="Username (optional)"
+            name="username"
+            autoComplete="off"
+            defaultValue={mailbox?.username}
+            hint="Leave it empty to sign in with the email address. Only encrypted connections are used: IMAP on port 993, SMTP on 465 or 587."
+          />
+        </>
+      )}
+      <Field
+        label="Password"
+        name="password"
+        type="password"
+        autoComplete="new-password"
+        required
+        hint={chosen?.help ?? "The mailbox's password, or an app password if your provider uses them."}
+      />
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button type="button" variant="outline">
+            Cancel
+          </Button>
+        </DialogClose>
+        <Button type="submit" disabled={busy}>
+          {busy ? "Checking sign-in…" : mailbox ? "Reconnect" : "Connect"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: () => void }) {
+  const paused = mailbox.status === "paused";
+
+  async function setPaused(value: boolean) {
+    try {
+      await api(`/inbox/accounts/${mailbox.id}`, { method: "PATCH", body: { paused: value } });
+      toast.success(value ? "Mailbox paused." : "Mailbox resumed.");
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not change the mailbox.");
+    }
+  }
+
+  return (
+    <div className="flex justify-end gap-1">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`${paused ? "Resume" : "Pause"} ${mailbox.email_address}`}
+        onClick={() => void setPaused(!paused)}
+      >
+        {paused ? "Resume" : "Pause"}
+      </Button>
+      <FormDialog
+        trigger={
+          <Button
+            variant={mailbox.status === "auth_failed" ? "outline" : "ghost"}
+            size="sm"
+            aria-label={`Reconnect ${mailbox.email_address}`}
+          >
+            Reconnect
+          </Button>
+        }
+        onSaved={onChanged}
+      >
+        {(saved) => <MailboxForm mailbox={mailbox} onSaved={saved} />}
+      </FormDialog>
+      <ConfirmButton
+        label={
+          <>
+            Remove<span className="sr-only"> {mailbox.email_address}</span>
+          </>
+        }
+        variant="ghost"
+        destructive
+        title={`Remove ${mailbox.email_address}?`}
+        description={
+          <p>
+            The mail we copied from it is deleted from Inbox Fairy. Nothing changes in the mailbox
+            itself.
+          </p>
+        }
+        confirmLabel="Remove mailbox"
+        onConfirm={async () => {
+          try {
+            await api(`/inbox/accounts/${mailbox.id}`, { method: "DELETE" });
+            toast.success("Mailbox removed.");
+            onChanged();
+          } catch (err) {
+            toast.error(err instanceof ApiError ? err.message : "Could not remove the mailbox.");
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+function MailboxesPage() {
+  const { currentOrg } = useAuth();
+  const mailboxes = useApi<Mailbox[]>("/inbox/accounts");
+  usePolling(mailboxes.data?.some((m) => m.status === "syncing") ?? false, mailboxes.reload, POLL_MS);
+  const connect = can.connectMailbox(currentOrg?.role) && (
+    <FormDialog
+      trigger={
+        <Button>
+          <Plus /> Connect mailbox
+        </Button>
+      }
+      onSaved={mailboxes.reload}
+    >
+      {(saved) => <MailboxForm onSaved={saved} />}
+    </FormDialog>
+  );
+
+  return (
+    <>
+      <PageHeader
+        title="Mailboxes"
+        description="Your team's mailboxes, read and answered together in the master inbox."
+        actions={connect}
+      />
+      {mailboxes.error ? (
+        <ErrorState error={mailboxes.error} onRetry={mailboxes.reload} />
+      ) : !mailboxes.data ? (
+        <LoadingState />
+      ) : mailboxes.data.length === 0 ? (
+        <EmptyState
+          title="No mailboxes yet"
+          description={
+            connect
+              ? "Connect a mailbox to read and answer its mail here."
+              : "An analyst, admin or owner can connect mailboxes."
+          }
+          action={connect}
+        />
+      ) : (
+        <div className="rounded-xl border bg-card shadow-xs">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Mailbox</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Last synced</TableHead>
+                <TableHead>Connected by</TableHead>
+                <TableHead className="sr-only">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {mailboxes.data.map((m) => (
+                <TableRow key={m.id}>
+                  <TableCell>
+                    <div className="font-medium">{m.display_name ?? m.email_address}</div>
+                    {m.display_name && <div className="text-xs text-muted-foreground">{m.email_address}</div>}
+                  </TableCell>
+                  <TableCell className="max-w-xs whitespace-normal">
+                    <MailboxStatusBadge status={m.status} />
+                    {m.last_error && (m.status === "auth_failed" || m.status === "error") && (
+                      <p className="mt-1 text-xs text-muted-foreground">{m.last_error}</p>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">{formatDateTime(m.last_synced_at)}</TableCell>
+                  <TableCell className="text-muted-foreground">{m.connected_by ?? "–"}</TableCell>
+                  <TableCell>{m.can_manage && <MailboxActions mailbox={m} onChanged={mailboxes.reload} />}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequireOrg>
+      <MailboxesPage />
+    </RequireOrg>
+  );
+}

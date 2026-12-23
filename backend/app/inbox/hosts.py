@@ -57,3 +57,14 @@ def public_addresses(
             f"{name} points to a private or reserved network address, which is not allowed."
         )
     return name, addresses
+
+
+def connect_any(addresses: list[str], port: int, timeout: float | None) -> socket.socket:
+    """A TCP connection to the first reachable address that public_addresses() returned."""
+    error = OSError("no address to connect to")
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout)
+        except OSError as exc:
+            error = exc
+    raise error
