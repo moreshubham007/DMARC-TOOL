@@ -414,6 +414,15 @@ def open_mailbox(account: InboxAccount) -> ImapClient:
         raise ImapAuthError(f"{exc} Reconnect the mailbox.") from exc
     except oauth.OAuthError as exc:
         raise ImapError(str(exc)) from exc
-    return ImapClient.open(
-        host, addresses, account.imap_port, username=account.username, access_token=token
-    )
+    try:
+        return ImapClient.open(
+            host, addresses, account.imap_port, username=account.username, access_token=token
+        )
+    except ImapAuthError as exc:
+        if account.provider != InboxProvider.MICROSOFT:
+            raise
+        # Microsoft 365 admins can turn IMAP off for a mailbox: signing in again won't help.
+        raise ImapAuthError(
+            f"{exc} If that doesn't help, ask your Microsoft 365 admin to turn on IMAP for "
+            "this mailbox."
+        ) from exc

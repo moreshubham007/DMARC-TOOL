@@ -27,19 +27,19 @@ def send(account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
     del recipients
     message = {"raw": base64.urlsafe_b64encode(raw).decode("ascii")}
     try:
-        token = oauth.access_token(account)
+        token = oauth.access_token(account, api=True)
         if thread := _thread_id(token, raw):
             message["threadId"] = thread
         resp = _post(token, message)
         if resp.status_code == 401:  # the token ended early: once more with a new one
-            resp = _post(oauth.access_token(account, fresh=True), message)
+            resp = _post(oauth.access_token(account, api=True, fresh=True), message)
     except oauth.OAuthGrantError as exc:
         raise SmtpAuthError(str(exc)) from exc
     except oauth.OAuthError as exc:
         raise SmtpError(str(exc)) from exc
     if resp.status_code == 200:
         return []
-    why = oauth.google_error(resp)
+    why = oauth.api_error(resp)
     if resp.status_code == 401:
         raise SmtpAuthError(f"Google refused the mailbox's sign-in ({why}).")
     if resp.status_code in (400, 403):  # a header Gmail won't send, a sending limit…

@@ -185,7 +185,7 @@ def reconnect_account(
     return _out(inbox_service.get_view(db, ctx, account_id))
 
 
-SignInProvider = Literal["google"]
+SignInProvider = Literal["google", "microsoft"]
 
 
 @router.get("/oauth/providers", response_model=list[InboxProvider])

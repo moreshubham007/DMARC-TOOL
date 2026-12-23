@@ -155,7 +155,6 @@ def sync_account(
         if account is None or account.status not in SYNCABLE:
             return  # removed or paused since it was queued
         started = now()
-        credentials = account.credentials_encrypted
         try:
             client = open_client(account)
             try:
@@ -170,6 +169,9 @@ def sync_account(
             finally:
                 client.close()
         except (ImapAuthError, DecryptionError) as exc:
+            # As signing in left it (Microsoft replaces the refresh token), before rollback
+            # reloads it: a reconnect saved since must not be marked failed.
+            credentials = account.credentials_encrypted
             db.rollback()
             message = (
                 "The saved sign-in can't be read anymore. Reconnect the mailbox."
@@ -515,7 +517,7 @@ def file_reply(
     open_client: Callable[[InboxAccount], ReplyClient],
 ) -> None:
     """Finish a reply sent from the inbox: a copy in Sent, unless the server kept one when
-    it sent it (Gmail's SMTP server and the Gmail API do), and the answered mark on the
+    it sent it (Gmail's SMTP server, the Gmail API and Graph do), and the answered mark on the
     message it answers.
 
     Safe to run again: a copy already in Sent is found by its Message-ID.
@@ -540,7 +542,7 @@ def file_reply(
         )
         client = open_client(account)
         try:
-            # A reply sent through the Gmail API is always filed, under an id Gmail chooses.
+            # The Gmail API and Graph always file what they send, under ids of their own.
             if sent is not None and account.provider == InboxProvider.IMAP:
                 client.examine(sent.name)
                 if not client.search(f'HEADER Message-ID "{reply_message_id}"'):

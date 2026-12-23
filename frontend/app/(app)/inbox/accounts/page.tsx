@@ -45,19 +45,24 @@ import { leaveTo } from "@/lib/utils";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
 
-// How a Google sign-in ended: the API sends the browser back here with ?oauth=<outcome>.
-// Only these texts are shown, since anyone can make a link with any outcome.
+// How a sign-in with Google or Microsoft ended: the API sends the browser back here with
+// ?oauth=<outcome>. Only these texts are shown, since anyone can make a link with any outcome.
 const OUTCOMES: Record<string, string> = {
   connected: "Mailbox connected. Its mail is being copied now.",
   reconnected: "Mailbox reconnected.",
-  denied: "Google sign-in was cancelled.",
-  blocked: "Your Google Workspace admin hasn't allowed Inbox Fairy to read mail. Ask them to allow it.",
+  denied: "The sign-in was cancelled.",
+  blocked: "Your organization's admin hasn't allowed Inbox Fairy to read mail. Ask them to allow it.",
   expired: "The sign-in expired or was started in another session. Try again.",
-  scope: "Allow access to Gmail when Google asks: Inbox Fairy needs it to copy and answer your mail.",
-  wrong_account: "You signed in to a different Google account. Reconnect with the mailbox's own account.",
+  scope: "Allow access to your mail when you sign in: Inbox Fairy needs it to copy and answer your mail.",
+  wrong_account: "You signed in to a different account. Reconnect with the mailbox's own account.",
   exists: "That mailbox is already connected.",
   limit: "Your plan's mailbox limit is reached. Upgrade your plan to connect more.",
   failed: "Could not connect the mailbox. Try again in a minute.",
+};
+
+const SIGN_IN_LABELS: Partial<Record<Mailbox["provider"], string>> = {
+  google: "Google",
+  microsoft: "Microsoft",
 };
 
 /** Sends the browser to the provider's sign-in page; it comes back with ?oauth=<outcome>. */
@@ -128,7 +133,15 @@ const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpP
 };
 
 /** Connects a mailbox, or signs `mailbox` in again with a new password when given. */
-function MailboxForm({ mailbox, onSaved }: { mailbox?: Mailbox; onSaved: () => void }) {
+function MailboxForm({
+  mailbox,
+  microsoft = false,
+  onSaved,
+}: {
+  mailbox?: Mailbox;
+  microsoft?: boolean; // Microsoft sign-in is set up
+  onSaved: () => void;
+}) {
   const [preset, setPreset] = useState(mailbox ? "other" : "gmail");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -171,7 +184,11 @@ function MailboxForm({ mailbox, onSaved }: { mailbox?: Mailbox; onSaved: () => v
         <DialogDescription>
           {mailbox
             ? "Enter the mailbox's current password. We check that it signs in before saving it."
-            : "We sign in over IMAP to copy the last 90 days of mail, and over SMTP to send your replies. The password is stored encrypted. Outlook and Microsoft 365 mailboxes need Microsoft sign-in, which is not available yet."}
+            : `We sign in over IMAP to copy the last 90 days of mail, and over SMTP to send your replies. The password is stored encrypted. ${
+                microsoft
+                  ? "For Outlook and Microsoft 365 mailboxes, use Connect with Microsoft instead."
+                  : "Outlook and Microsoft 365 mailboxes need Microsoft sign-in, which isn't set up on this server."
+              }`}
         </DialogDescription>
       </DialogHeader>
       <FormMessage error={error} />
@@ -418,10 +435,13 @@ function MailboxesPage() {
 
   const connect = canConnect && (
     <div className="flex flex-wrap justify-center gap-2">
-      {providers.data?.includes("google") && (
-        <Button variant="outline" onClick={() => void signIn("google")}>
-          Connect with Google
-        </Button>
+      {providers.data?.map(
+        (p) =>
+          SIGN_IN_LABELS[p] && (
+            <Button key={p} variant="outline" onClick={() => void signIn(p)}>
+              Connect with {SIGN_IN_LABELS[p]}
+            </Button>
+          ),
       )}
       <FormDialog
         trigger={
@@ -431,7 +451,7 @@ function MailboxesPage() {
         }
         onSaved={mailboxes.reload}
       >
-        {(saved) => <MailboxForm onSaved={saved} />}
+        {(saved) => <MailboxForm onSaved={saved} microsoft={providers.data?.includes("microsoft")} />}
       </FormDialog>
     </div>
   );

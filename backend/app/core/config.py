@@ -133,6 +133,13 @@ class Settings(BaseSettings):
     # Empty = the "Connect with Google" button is hidden.
     google_oauth_client_id: str = ""
     google_oauth_client_secret: SecretStr = SecretStr("")
+    # Microsoft sign-in for Microsoft 365 mailboxes: an app registered in Microsoft Entra for
+    # accounts in any organizational directory, with a client secret, the delegated
+    # permissions offline_access, IMAP.AccessAsUser.All, Mail.Send and User.Read, and the
+    # redirect URI (type Web) {FRONTEND_BASE_URL}/api/v1/inbox/oauth/microsoft/callback.
+    # Empty = the "Connect with Microsoft" button is hidden.
+    microsoft_oauth_client_id: str = ""
+    microsoft_oauth_client_secret: SecretStr = SecretStr("")
 
     # --- Razorpay (billing) ---
     # Empty = online payments off: free plans and manual assignment still work, and

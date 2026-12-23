@@ -103,6 +103,7 @@ def google(monkeypatch: pytest.MonkeyPatch) -> FakeGoogle:
         mailbox_encryption_keys=SecretStr(Fernet.generate_key().decode()),
         google_oauth_client_id="client-1",
         google_oauth_client_secret=SecretStr("secret-1"),
+        microsoft_oauth_client_id="",  # whatever .env says
     )
     monkeypatch.setattr(crypto, "get_settings", lambda: settings)
     monkeypatch.setattr(oauth, "get_settings", lambda: settings)
@@ -157,7 +158,7 @@ def test_signing_in_with_google_connects_the_mailbox(api: ApiHarness, google: Fa
         "response_type": "code",
         "scope": "https://mail.google.com/",
         "access_type": "offline",
-        "prompt": "consent",
+        "prompt": "consent select_account",
         "code_challenge_method": "S256",
     }
     assert "client-1" not in params["state"]  # encrypted, and holds the PKCE verifier
@@ -268,7 +269,7 @@ def test_without_keys_there_is_no_google_button(
     api: ApiHarness, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = api.signup("owner@acme.example", "Acme")
-    unset = make_settings(google_oauth_client_id="", google_oauth_client_secret=SecretStr(""))
+    unset = make_settings(google_oauth_client_id="", microsoft_oauth_client_id="")
     monkeypatch.setattr(oauth, "get_settings", lambda: unset)
     assert owner.get(f"{API}/oauth/providers").json() == []
     assert owner.post(f"{API}/oauth/google/start", json={}).status_code == 503

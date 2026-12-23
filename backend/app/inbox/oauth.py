@@ -1,15 +1,19 @@
-"""Google sign-in for connected mailboxes (Microsoft follows in the same shape).
+"""Google and Microsoft sign-in for connected mailboxes.
 
 The authorization code flow with PKCE (RFC 7636):
-1. authorize_url(): the browser goes to Google with a `state` encrypted with the mailbox
-   keys. It names the member, organization and mailbox the sign-in is for, holds the PKCE
-   verifier and expires after STATE_TTL_SECONDS, so nothing is stored in between.
-2. Google sends the browser back to our callback with a code. exchange() trades it, with
-   the verifier, for tokens, and asks Gmail which address signed in.
+1. authorize_url(): the browser goes to the provider with a `state` encrypted with the
+   mailbox keys. It names the member, organization and mailbox the sign-in is for, holds the
+   PKCE verifier and expires after STATE_TTL_SECONDS, so nothing is stored in between.
+2. The provider sends the browser back to our callback with a code. exchange() trades it,
+   with the verifier, for tokens, and asks the provider which address signed in.
 
-The refresh token is stored encrypted on the mailbox and never changes. Access tokens last
-an hour: each process keeps the ones it got in memory until shortly before they expire, so
-the database is never written while a mailbox syncs.
+The refresh token is stored encrypted on the mailbox. Google's never changes. Microsoft sends
+a new one with every access token: it replaces the stored one, unless the mailbox was
+reconnected meanwhile. Access tokens last about an hour: each process keeps the ones it got
+in memory until shortly before they expire.
+
+Google's one access token serves both IMAP and the Gmail API. Microsoft gives a token for one
+service at a time: one for its IMAP server, another for Microsoft Graph, which sends replies.
 """
 
 import base64
@@ -23,6 +27,9 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+from sqlalchemy import update
+from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import crypto
 from app.core.config import get_settings
@@ -33,6 +40,7 @@ TIMEOUT_SECONDS = 15.0
 STATE_TTL_SECONDS = 600
 REFRESH_EARLY_SECONDS = 300  # a token that expires sooner than this is replaced first
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
+GRAPH_API = "https://graph.microsoft.com/v1.0/me"
 # Tests put an httpx.MockTransport here.
 transport: httpx.BaseTransport | None = None
 
@@ -43,8 +51,14 @@ class Provider:
     label: str
     authorize_url: str
     token_url: str
-    scope: str
+    scope: str  # everything asked for at sign-in
+    authorize_params: dict[str, str]
+    profile_url: str  # says who signed in
+    profile_fields: tuple[str, ...]  # the first one set is the mailbox's address
     imap_host: str
+    # Microsoft: what its token for IMAP, and its token for Graph, are asked for with.
+    imap_scope: str | None = None
+    api_scope: str | None = None
 
 
 GOOGLE = Provider(
@@ -53,9 +67,36 @@ GOOGLE = Provider(
     authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
     token_url="https://oauth2.googleapis.com/token",  # noqa: S106  # a URL, not a password
     scope="https://mail.google.com/",  # the only Gmail scope that allows IMAP
+    authorize_params={
+        "access_type": "offline",  # a refresh token: the mailbox syncs while nobody is here
+        # Google only sends a refresh token when it asked for consent. Choosing the account
+        # lets a second mailbox be connected from a browser signed in to the first.
+        "prompt": "consent select_account",
+    },
+    profile_url=f"{GMAIL_API}/profile",
+    profile_fields=("emailAddress",),
     imap_host="imap.gmail.com",
 )
-PROVIDERS = {GOOGLE.name: GOOGLE}
+
+# Work and school accounts only: for personal Outlook.com accounts Microsoft's IMAP sign-in
+# and sending through Graph are unreliable.
+_ENTRA = "https://login.microsoftonline.com/organizations/oauth2/v2.0"
+_IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All"
+_GRAPH = "https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read"
+MICROSOFT = Provider(
+    name=InboxProvider.MICROSOFT,
+    label="Microsoft",
+    authorize_url=f"{_ENTRA}/authorize",
+    token_url=f"{_ENTRA}/token",
+    scope=f"offline_access {_IMAP} {_GRAPH}",
+    authorize_params={"prompt": "select_account"},  # so a second mailbox can be connected
+    profile_url=f"{GRAPH_API}?$select=mail,userPrincipalName",
+    profile_fields=("mail", "userPrincipalName"),
+    imap_host="outlook.office365.com",
+    imap_scope=f"offline_access {_IMAP}",
+    api_scope=f"offline_access {_GRAPH}",
+)
+PROVIDERS = {p.name: p for p in (GOOGLE, MICROSOFT)}
 
 
 class OAuthError(Exception):
@@ -76,11 +117,19 @@ def http() -> httpx.Client:
 
 def _client(provider: Provider) -> tuple[str, str]:
     settings = get_settings()
-    client_id = settings.google_oauth_client_id
-    secret = settings.google_oauth_client_secret.get_secret_value()
-    if not (client_id and secret):
+    client_id, secret = {
+        InboxProvider.GOOGLE: (
+            settings.google_oauth_client_id,
+            settings.google_oauth_client_secret,
+        ),
+        InboxProvider.MICROSOFT: (
+            settings.microsoft_oauth_client_id,
+            settings.microsoft_oauth_client_secret,
+        ),
+    }[provider.name]
+    if not (client_id and secret.get_secret_value()):
         raise OAuthError(f"{provider.label} sign-in is not set up on this server.")
-    return client_id, secret
+    return client_id, secret.get_secret_value()
 
 
 def configured(provider: Provider) -> bool:
@@ -151,8 +200,7 @@ def authorize_url(provider: Provider, state: State, *, login_hint: str | None = 
         "redirect_uri": redirect_uri(provider),
         "response_type": "code",
         "scope": provider.scope,
-        "access_type": "offline",  # a refresh token: the mailbox syncs while nobody is here
-        "prompt": "consent",  # Google only sends a refresh token when it asked for consent
+        **provider.authorize_params,
         "state": encode_state(state),
         "code_challenge": challenge.rstrip(b"=").decode("ascii"),
         "code_challenge_method": "S256",
@@ -170,36 +218,54 @@ class Grant:
 
 def exchange(provider: Provider, code: str, verifier: str) -> Grant:
     """Trade the code from the callback for tokens, and find which address signed in."""
-    data = _token(
-        provider,
-        {
-            "grant_type": "authorization_code",
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": redirect_uri(provider),
-        },
-    )
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "code_verifier": verifier,
+        "redirect_uri": redirect_uri(provider),
+    }
+    if provider.api_scope:
+        form["scope"] = provider.api_scope  # Microsoft: Graph's token, which says who it is
+    data = _token(provider, form)
     # Google lets people untick the mail box on its consent screen.
-    if provider.scope not in str(data.get("scope", "")).split():
+    granted = str(data.get("scope", "")).split()
+    if provider.name == InboxProvider.GOOGLE and provider.scope not in granted:
         raise OAuthScopeError("Access to the mail was not allowed.")
-    refresh_token = data.get("refresh_token")
-    if not isinstance(refresh_token, str) or not refresh_token:
+    refresh_token = _refresh_token(data)
+    if refresh_token is None:
         raise OAuthError(f"{provider.label} sent no refresh token.")
-    access_token, _ = _access(data)
-    return Grant(_gmail_address(access_token), refresh_token)
+    address = _address(provider, _access(data)[0])
+    if provider.imap_scope:  # Microsoft: check that its IMAP server's token is given too
+        try:
+            data = _token(
+                provider,
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "scope": provider.imap_scope,
+                },
+            )
+        except OAuthGrantError as exc:
+            raise OAuthScopeError("Access to the mail over IMAP was not allowed.") from exc
+        _access(data)
+        refresh_token = _refresh_token(data) or refresh_token
+    return Grant(address, refresh_token)
 
 
-def _gmail_address(access_token: str) -> str:
+def _address(provider: Provider, access_token: str) -> str:
     try:
         with http() as client:
             resp = client.get(
-                f"{GMAIL_API}/profile", headers={"Authorization": f"Bearer {access_token}"}
+                provider.profile_url, headers={"Authorization": f"Bearer {access_token}"}
             )
-        address = resp.json().get("emailAddress") if resp.status_code == 200 else None
+        profile = resp.json() if resp.status_code == 200 else {}
+        address = next((profile[f] for f in provider.profile_fields if profile.get(f)), None)
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
-        raise OAuthError(f"Couldn't ask Gmail which address signed in: {exc}") from exc
+        raise OAuthError(f"Couldn't ask {provider.label} which address signed in: {exc}") from exc
     if not isinstance(address, str) or "@" not in address:
-        raise OAuthError(f"Gmail didn't say which address signed in ({google_error(resp)}).")
+        raise OAuthError(
+            f"{provider.label} didn't say which address signed in ({api_error(resp)})."
+        )
     return address.strip().lower()
 
 
@@ -223,7 +289,8 @@ def _token(provider: Provider, form: dict[str, str]) -> dict[str, Any]:
         return data
     error = data.get("error") if isinstance(data, dict) else None
     if error == "invalid_grant":
-        why = str(data.get("error_description") or error).rstrip(".")
+        # Microsoft adds trace and correlation ids on further lines.
+        why = str(data.get("error_description") or error).splitlines()[0][:200].rstrip(".")
         raise OAuthGrantError(f"{provider.label} no longer accepts this sign-in ({why}).")
     raise OAuthError(f"{provider.label} refused the sign-in ({error or resp.status_code}).")
 
@@ -239,35 +306,74 @@ def _access(data: dict[str, Any]) -> tuple[str, float]:
     return token, time.time() + lifetime
 
 
-# account id -> (the saved sign-in it came from, access token, when it expires)
-_tokens: dict[uuid.UUID, tuple[bytes, str, float]] = {}
+def _refresh_token(data: dict[str, Any]) -> str | None:
+    token = data.get("refresh_token")
+    return token if isinstance(token, str) and token else None
 
 
-def access_token(account: InboxAccount, *, fresh: bool = False) -> str:
-    """A current access token for a Google mailbox, from memory or from its refresh token.
+# (account id, scope) -> (the saved sign-ins it was made from, access token, when it expires)
+_tokens: dict[tuple[uuid.UUID, str | None], tuple[frozenset[bytes], str, float]] = {}
 
-    Raises OAuthGrantError when Google no longer accepts the saved sign-in, DecryptionError
-    when it can't be read, OAuthError for anything else.
+
+def access_token(account: InboxAccount, *, api: bool = False, fresh: bool = False) -> str:
+    """A current access token for the mailbox's IMAP server, or with `api` for sending (the
+    Gmail API, Microsoft Graph): from memory, or made with its refresh token.
+
+    Raises OAuthGrantError when the provider no longer accepts the saved sign-in,
+    DecryptionError when it can't be read, OAuthError for anything else.
     """
-    cached = _tokens.get(account.id)
+    provider = PROVIDERS[account.provider]
+    scope = provider.api_scope if api else provider.imap_scope
+    cached = _tokens.get((account.id, scope))
     if (
         not fresh
         and cached is not None
-        and cached[0] == account.credentials_encrypted  # not reconnected since
+        and account.credentials_encrypted in cached[0]  # not reconnected since
         and cached[2] - REFRESH_EARLY_SECONDS > time.time()
     ):
         return cached[1]
     refresh_token = crypto.decrypt(account.credentials_encrypted)
-    data = _token(
-        PROVIDERS[account.provider], {"grant_type": "refresh_token", "refresh_token": refresh_token}
-    )
+    form = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+    if scope:
+        form["scope"] = scope
+    data = _token(provider, form)
     token, expires_at = _access(data)
-    _tokens[account.id] = (account.credentials_encrypted, token, expires_at)
+    made_from = {account.credentials_encrypted}
+    replaced = _refresh_token(data)
+    if replaced and replaced != refresh_token:
+        saved = _save_refresh_token(account, crypto.encrypt(replaced))
+        if saved:
+            made_from.add(saved)
+    _tokens[(account.id, scope)] = (frozenset(made_from), token, expires_at)
     return token
 
 
-def google_error(resp: httpx.Response) -> str:
-    """Google APIs' own words for an error answer, or its status code."""
+def _save_refresh_token(account: InboxAccount, credentials: bytes) -> bytes | None:
+    """Store the refresh token the provider replaced, in a transaction of its own, unless
+    the mailbox was reconnected or removed meanwhile. Losing that race costs nothing: Microsoft
+    doesn't revoke the old one when it hands out a new one."""
+    session = object_session(account)
+    if session is None:
+        return None  # not loaded from the database
+    with Session(session.get_bind()) as db, db.begin():
+        saved = db.scalar(
+            update(InboxAccount)
+            .where(
+                InboxAccount.id == account.id,
+                InboxAccount.credentials_encrypted == account.credentials_encrypted,
+            )
+            .values(credentials_encrypted=credentials)
+            .returning(InboxAccount.id)
+        )
+    if not saved:
+        return None
+    # The loaded mailbox shows it too, without its own session writing it again.
+    set_committed_value(account, "credentials_encrypted", credentials)
+    return credentials
+
+
+def api_error(resp: httpx.Response) -> str:
+    """Google's or Microsoft's own words for an error answer, or its status code."""
     try:
         message = resp.json()["error"]["message"]
     except (ValueError, KeyError, TypeError):

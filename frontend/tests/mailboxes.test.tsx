@@ -149,23 +149,25 @@ describe("mailboxes", () => {
     await waitFor(() => expect(server.calls.some((c) => c.method === "DELETE")).toBe(true));
   });
 
-  it("connects a mailbox by signing in with Google when it's set up", async () => {
+  it.each([
+    ["Google", "google", "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1"],
+    ["Microsoft", "microsoft", "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?x=1"],
+  ])("connects a mailbox by signing in with %s when it's set up", async (label, provider, url) => {
     const server = fakeApi();
-    const url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1";
     server.on("GET", "/auth/me", { json: me("analyst") });
     server.on("GET", "/inbox/accounts", { json: [] });
-    server.on("GET", "/inbox/oauth/providers", { json: ["google"] });
-    server.on("POST", "/inbox/oauth/google/start", { json: { url } });
+    server.on("GET", "/inbox/oauth/providers", { json: ["google", "microsoft"] });
+    server.on("POST", `/inbox/oauth/${provider}/start`, { json: { url } });
     renderWithAuth(<MailboxesPage />);
     const user = userEvent.setup();
 
-    await user.click((await screen.findAllByRole("button", { name: "Connect with Google" }))[0]);
+    await user.click((await screen.findAllByRole("button", { name: `Connect with ${label}` }))[0]);
     await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(url));
     expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: null });
   });
 
   it.each([
-    ["wrong_account", "You signed in to a different Google account. Reconnect with the mailbox's own account."],
+    ["wrong_account", "You signed in to a different account. Reconnect with the mailbox's own account."],
     ["constructor", "Could not connect the mailbox. Try again in a minute."], // only our own texts
   ])("says how a Google sign-in ended (%s), then drops it from the address", async (outcome, text) => {
     resetNavigation("/inbox/accounts", `oauth=${outcome}`);
