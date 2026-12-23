@@ -9,13 +9,16 @@ GreenMail's certificate is self-signed, so most tests turn certificate checks of
 first two prove they are on by default.
 """
 
+import email
 import imaplib
 import os
 import socket
 import ssl
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from email import policy
 from email.message import EmailMessage
 
 import pytest
@@ -24,6 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.models import InboxAccount, InboxMessage, Organization
 from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
+from app.inbox import reply as reply_mail
 from app.inbox import sync
 from app.inbox.imap_client import (
     MAX_MESSAGE_BYTES,
@@ -34,7 +38,7 @@ from app.inbox.imap_client import (
     quote,
 )
 from app.inbox.mime import find_attachment, parse_message
-from app.inbox.smtp import SmtpError, check_login, open_smtp
+from app.inbox.smtp import SmtpError, check_login, deliver, open_smtp
 from app.services.inbox_mail_service import DOWNLOAD_LIMIT
 
 HOST = "127.0.0.1"
@@ -83,16 +87,18 @@ def _append(conn: imaplib.IMAP4, subject: str, *, folder: str = "INBOX", flags: 
 
 @pytest.fixture
 def server() -> Iterator[imaplib.IMAP4_SSL]:
-    """A direct connection for arranging the mailbox, emptied first."""
+    """A direct connection for arranging the mailbox, every folder emptied first.
+
+    Emptied, not deleted: GreenMail crashes deleting a folder a signed-out session had open.
+    """
     conn = imaplib.IMAP4_SSL(HOST, IMAPS, ssl_context=_insecure())
     conn.login(USER, PASSWORD)
     for folder in parse_list(conn.list()[1]):
-        if folder.name != "INBOX":
-            conn.delete(quote(folder.name))
+        conn.select(quote(folder.name))
+        if conn.search(None, "ALL")[1][0]:
+            conn.store("1:*", "+FLAGS", "\\Deleted")
+            conn.expunge()
     conn.select("INBOX")
-    if conn.search(None, "ALL")[1][0]:
-        conn.store("1:*", "+FLAGS", "\\Deleted")
-        conn.expunge()
     yield conn
     conn.logout()
 
@@ -169,11 +175,7 @@ def test_flags_are_changed_and_a_download_fetches_the_whole_message(
     assert find_attachment(whole.raw, "2") == (payload, "big.zip", "application/zip")
 
 
-def test_a_full_sync_against_a_real_server(
-    server: imaplib.IMAP4_SSL, session_factory: sessionmaker[Session]
-) -> None:
-    _append(server, "hello")
-    _append(server, "to be deleted")
+def _account(session_factory: sessionmaker[Session]) -> uuid.UUID:
     with session_factory() as db:
         org = Organization(name="Acme", slug="acme")
         db.add(org)
@@ -188,13 +190,26 @@ def test_a_full_sync_against_a_real_server(
         )
         db.add(account)
         db.commit()
+        return account.id
+
+
+def _sync(session_factory: sessionmaker[Session], account_id: uuid.UUID, at: datetime) -> None:
+    sync.sync_account(
+        session_factory, account_id, lambda _: _open(), history_days=90, now=lambda: at
+    )
+
+
+def test_a_full_sync_against_a_real_server(
+    server: imaplib.IMAP4_SSL, session_factory: sessionmaker[Session]
+) -> None:
+    _append(server, "hello")
+    _append(server, "to be deleted")
+    account_id = _account(session_factory)
 
     def run(at: datetime) -> list[tuple[str | None, bool]]:
-        sync.sync_account(
-            session_factory, account.id, lambda _: _open(), history_days=90, now=lambda: at
-        )
+        _sync(session_factory, account_id, at)
         with session_factory() as db:
-            assert db.get(InboxAccount, account.id).status == InboxAccountStatus.ACTIVE  # type: ignore[union-attr]
+            assert db.get(InboxAccount, account_id).status == InboxAccountStatus.ACTIVE  # type: ignore[union-attr]
             rows = db.execute(
                 select(InboxMessage.subject, InboxMessage.seen).order_by(InboxMessage.uid)
             )
@@ -218,3 +233,62 @@ def test_smtp_signs_in_over_tls(server: imaplib.IMAP4_SSL) -> None:
     )
     assert smtp.noop()[0] == 250
     smtp.quit()
+
+
+def test_a_reply_is_sent_filed_in_sent_and_marks_its_message_answered(
+    server: imaplib.IMAP4_SSL, session_factory: sessionmaker[Session]
+) -> None:
+    server.create("Sent")
+    msg = EmailMessage()
+    msg["From"] = "Client <client@example.com>"
+    msg["To"] = USER
+    msg["Subject"] = "Invoice 42"
+    msg["Message-ID"] = "<invoice42@example.com>"
+    msg.set_content("Is it paid?")
+    typ, _ = server.append("INBOX", "", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+    assert typ == "OK"
+    account_id = _account(session_factory)
+    now = datetime.now(UTC)
+    _sync(session_factory, account_id, now)
+    with session_factory() as db:
+        message = db.scalars(select(InboxMessage).where(InboxMessage.subject == "Invoice 42")).one()
+    reply = reply_mail.build(
+        message, own_address=USER, own_name="Sales", text="Paid today.", reply_all=False, now=now
+    )
+
+    smtp = open_smtp(
+        "localhost", [HOST], SMTPS, username=USER, password=PASSWORD, context=_insecure()
+    )
+    try:
+        assert deliver(smtp, "localhost", USER, reply.recipients, reply.raw) == []
+    finally:
+        smtp.quit()
+    for _ in range(2):  # the second run finds the first copy and adds no other
+        sync.file_reply(session_factory, message.id, reply.message_id, reply.raw, lambda _: _open())
+
+    server.select("Sent", readonly=True)
+    assert server.search(None, "ALL")[1][0] == b"1"
+    server.select("INBOX", readonly=True)
+    assert server.search(None, "ANSWERED")[1][0] == b"1"
+    # The next sync copies the reply from Sent and the answered mark (flags every 15 minutes).
+    _sync(session_factory, account_id, now + timedelta(minutes=16))
+    with session_factory() as db:
+        rows = db.execute(
+            select(InboxMessage.subject, InboxMessage.answered).order_by(InboxMessage.subject)
+        )
+        assert [tuple(r) for r in rows] == [("Invoice 42", True), ("Re: Invoice 42", False)]
+
+    # GreenMail delivered it, to a mailbox it makes for each new address.
+    client = imaplib.IMAP4_SSL(HOST, IMAPS, ssl_context=_insecure())
+    try:
+        client.login("client@example.com", "client@example.com")
+        client.select("INBOX", readonly=True)
+        (num,) = client.search(None, f'HEADER Message-ID "{reply.message_id}"')[1][0].split()
+        received = email.message_from_bytes(
+            client.fetch(num, "(RFC822)")[1][0][1], policy=policy.default
+        )
+    finally:
+        client.logout()
+    assert received["In-Reply-To"] == "<invoice42@example.com>"
+    assert received["From"] == "Sales <sales@acme.test>"
+    assert received.get_content().startswith("Paid today.\r\n\r\nOn ")  # mail keeps CRLF

@@ -8,11 +8,13 @@ leased mailbox on the `mailsync` queue (app/workers/tasks.py). A run:
   servers without CONDSTORE);
 - copies up to BACKFILL_PER_RUN older messages, newest first, back to the history limit.
 
-Folders are opened read-only, so a sync never changes anything on the mail server.
+Folders are opened read-only, so a sync never changes anything on the mail server. Only
+push_flags() and file_reply() write to it, for what someone did in the inbox.
 """
 
 import imaplib
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -452,6 +454,8 @@ def _store(
 
 
 FLAGS = {"seen": "\\Seen", "flagged": "\\Flagged"}  # message fields that can be changed
+ANSWERED = "\\Answered"
+_REPLY_ID = re.compile(r"<[\w.+-]+@[\w.-]+>")  # the Message-IDs make_msgid() writes
 
 
 class FlagClient(Protocol):
@@ -490,3 +494,53 @@ def push_flags(
                 client.store(message.uid, FLAGS[name], bool(getattr(message, name)))
         finally:
             client.close()
+
+
+class ReplyClient(FlagClient, Protocol):
+    def examine(self, name: str) -> FolderStatus: ...
+    def search(self, criteria: str) -> list[int]: ...
+    def append(self, name: str, raw: bytes) -> None: ...
+
+
+def file_reply(
+    sessions: sessionmaker[Session],
+    message_id: uuid.UUID,
+    reply_message_id: str,
+    raw: bytes,
+    open_client: Callable[[InboxAccount], ReplyClient],
+) -> None:
+    """Finish a reply sent from the inbox: a copy in Sent, unless the server kept one when
+    it sent it (Gmail does), and the answered mark on the message it answers.
+
+    Safe to run again: a copy already in Sent is found by its Message-ID.
+    """
+    if not _REPLY_ID.fullmatch(reply_message_id):
+        raise ValueError("not a Message-ID")  # it goes into an IMAP command
+    with sessions() as db:
+        row = db.execute(
+            select(InboxMessage, InboxFolder, InboxAccount)
+            .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+            .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
+            .where(InboxMessage.id == message_id)
+        ).first()
+        if row is None:
+            return  # deleted since
+        message, folder, account = row
+        sent = db.scalar(
+            select(InboxFolder)
+            .where(InboxFolder.account_id == account.id, InboxFolder.role == InboxFolderRole.SENT)
+            .order_by(InboxFolder.name)
+            .limit(1)
+        )
+        client = open_client(account)
+        try:
+            if sent is not None:
+                client.examine(sent.name)
+                if not client.search(f'HEADER Message-ID "{reply_message_id}"'):
+                    client.append(sent.name, raw)
+                sent.last_synced_at = None  # copied into the inbox at the next sync
+            if client.select(folder.name).uidvalidity == folder.uidvalidity:
+                client.store(message.uid, ANSWERED, True)
+        finally:
+            client.close()
+        db.commit()

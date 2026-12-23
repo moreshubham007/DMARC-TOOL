@@ -1,9 +1,11 @@
 """Reading the master inbox through the HTTP API: folders, lists, search, flags, attachments
 and who may see a mailbox (real PostgreSQL, fake mail servers)."""
 
+import email
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from email import policy
 from email.message import EmailMessage
 
 import pytest
@@ -12,12 +14,22 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import select, update
 
-from app.api.v1.inbox import get_flag_push, get_mail_server_check, get_source_opener
+from app.api.v1.inbox import (
+    get_flag_push,
+    get_mail_sender,
+    get_mail_server_check,
+    get_reply_filer,
+    get_source_opener,
+)
 from app.core import crypto
 from app.database.models import AuditLog, InboxAccount, InboxFolder, InboxMessage
 from app.database.models.enums import InboxAccountStatus, InboxFolderRole
 from app.inbox import sync
 from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError
+from app.inbox.reply import Reply
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.services import inbox_mail_service
+from app.services.errors import ValidationError
 from app.services.inbox_mail_service import DOWNLOAD_LIMIT, search_query
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
@@ -69,7 +81,21 @@ class Setup:
             lambda message_id, fields: self.pushed.append((message_id, fields))
         )
         api.app.dependency_overrides[get_source_opener] = lambda: lambda a: self.opener(a)
+        self.sent: list[tuple[str, list[str], bytes]] = []
+        self.send_result: list[str] | Exception = []  # refused recipients, or what to raise
+        self.filed: list[tuple[uuid.UUID, str]] = []
+        api.app.dependency_overrides[get_mail_sender] = lambda: self._send
+        api.app.dependency_overrides[get_reply_filer] = lambda: self._file
         self.ids = self._seed()
+
+    def _send(self, account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
+        if isinstance(self.send_result, Exception):
+            raise self.send_result
+        self.sent.append((account.email_address, recipients, raw))
+        return self.send_result
+
+    def _file(self, message_id: uuid.UUID, sent: Reply) -> None:
+        self.filed.append((message_id, sent.message_id))
 
     def _seed(self) -> dict[str, str]:
         with self.api.sessions() as db:
@@ -346,3 +372,162 @@ def test_marks_are_copied_to_the_mail_server(api: ApiHarness, setup: Setup) -> N
     sync.push_flags(api.sessions, message_id, ["seen"], lambda _: server)
     sync.push_flags(api.sessions, uuid.uuid4(), ["seen"], lambda _: server)  # deleted since
     assert server.stored == []
+
+
+def test_replies_go_out_from_the_mailbox_and_mark_the_message_answered(
+    api: ApiHarness, setup: Setup
+) -> None:
+    hello = uuid.UUID(setup.ids["hello"])
+    with api.sessions() as db:
+        db.execute(
+            update(InboxMessage)
+            .where(InboxMessage.id == hello)
+            .values(
+                message_id="<hello@other.example>",
+                to_addresses=[
+                    {"name": "Sales", "address": "sales@acme.example"},
+                    {"name": "Ben", "address": "ben@other.example"},
+                ],
+                cc_addresses=[{"name": None, "address": "carol@other.example"}],
+            )
+        )
+        # How this mailbox signs its mail: from its newest message in Sent.
+        db.execute(
+            update(InboxMessage)
+            .where(InboxMessage.id == uuid.UUID(setup.ids["reply"]))
+            .values(from_name="Sales Team", from_address="Sales@acme.example")
+        )
+        db.commit()
+    url = f"{API}/messages/{hello}"
+    ann = {"name": "Ann", "address": "ann@other.example"}
+    message = setup.owner.get(url).json()
+    assert message["reply_recipients"] == {"to": [ann], "cc": []}
+    assert message["reply_all_recipients"] == {
+        "to": [ann, {"name": "Ben", "address": "ben@other.example"}],
+        "cc": [{"name": None, "address": "carol@other.example"}],
+    }
+
+    resp = setup.owner.post(f"{url}/reply", json={"body": "See you then.", "reply_all": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"refused": []}
+    ((sender, recipients, raw),) = setup.sent
+    assert sender == "sales@acme.example"
+    assert recipients == ["ann@other.example", "ben@other.example", "carol@other.example"]
+    sent = email.message_from_bytes(raw, policy=policy.default)
+    assert sent["From"] == "Sales Team <sales@acme.example>"
+    assert (sent["Subject"], sent["In-Reply-To"]) == ("Re: Hello again", "<hello@other.example>")
+    assert sent.get_content().startswith("See you then.")
+    assert setup.filed == [(hello, sent["Message-ID"])]
+    assert setup.owner.get(url).json()["answered"] is True
+    with api.sessions() as db:
+        audit = db.scalars(
+            select(AuditLog.details).where(AuditLog.action == "inbox.reply_sent")
+        ).one()
+    assert audit == {"email_address": "sales@acme.example", "recipients": recipients}
+
+    setup.send_result = ["ben@other.example"]  # the server took the others
+    again = setup.owner.post(f"{url}/reply", json={"body": "Again.", "reply_all": True})
+    assert again.json() == {"refused": ["ben@other.example"]}
+
+
+def test_replying_needs_access_a_sending_role_and_a_mailbox_that_can_send(
+    api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, invoice = setup.owner, setup.ids["invoice"]
+    url = f"{API}/messages/{invoice}/reply"
+    analyst = _join(api, owner, "analyst@acme.example", "analyst")
+    viewer = _join(api, owner, "viewer@acme.example", "viewer")
+    assert analyst.post(url, json={"body": "hi"}).status_code == 404  # no access
+    access = f"{API}/accounts/{setup.mailbox['id']}/access"
+    everyone = [m["user_id"] for m in owner.get(access).json()]
+    assert owner.put(access, json={"user_ids": everyone}).status_code == 200
+    assert viewer.post(url, json={"body": "hi"}).status_code == 403  # viewers only read
+    assert owner.post(url, json={"body": " \n "}).status_code == 400
+
+    for error, status, text in (
+        (SmtpRefusedError("smtp.example.com refused every recipient (550)."), 400, "refused"),
+        (SmtpAuthError("smtp.example.com refused the sign-in (535)."), 400, "Reconnect"),
+        (SmtpError("Couldn't connect to smtp.example.com: timed out"), 503, "wasn't sent"),
+        (ValidationError("smtp.example.com could not be found."), 400, "found. Your reply wasn't"),
+    ):
+        setup.send_result = error
+        resp = owner.post(url, json={"body": "hi"})
+        assert resp.status_code == status and text in resp.json()["detail"], resp.text
+    assert owner.get(f"{API}/messages/{invoice}").json()["answered"] is False
+    assert setup.filed == []
+
+    setup.send_result = []
+    monkeypatch.setattr(inbox_mail_service, "REPLIES_PER_HOUR", 5)  # 4 counted above
+    assert analyst.post(url, json={"body": "hi"}).status_code == 200
+    assert analyst.post(url, json={"body": "hi"}).status_code == 429  # per mailbox
+
+    with api.sessions() as db:
+        db.execute(update(InboxAccount).values(status=InboxAccountStatus.AUTH_FAILED))
+        db.commit()
+    assert "can't sign in" in owner.post(url, json={"body": "hi"}).json()["detail"]
+    with api.sessions() as db:
+        db.execute(
+            update(InboxAccount).values(
+                status=InboxAccountStatus.ACTIVE, smtp_host=None, smtp_port=None
+            )
+        )
+        db.commit()
+    assert "only read mail" in owner.post(url, json={"body": "hi"}).json()["detail"]
+
+
+class FakeReplyServer(FakeFlagServer):
+    def __init__(self, uidvalidity: int = 7, *, has_copy: bool = False) -> None:
+        super().__init__(uidvalidity)
+        self.has_copy = has_copy
+        self.searched: list[tuple[str, str]] = []
+        self.appended: list[tuple[str, bytes]] = []
+
+    def examine(self, name: str) -> FolderStatus:
+        self.folder = name
+        return FolderStatus(self.uidvalidity, 100, None)
+
+    def search(self, criteria: str) -> list[int]:
+        self.searched.append((self.folder, criteria))
+        return [9] if self.has_copy else []
+
+    def append(self, name: str, raw: bytes) -> None:
+        self.appended.append((name, raw))
+
+
+def test_a_sent_reply_is_filed_in_sent_and_its_message_marked_answered(
+    api: ApiHarness, setup: Setup
+) -> None:
+    invoice, reply_id, sent_id = (
+        uuid.UUID(setup.ids["invoice"]),
+        "<r1.2@acme.example>",
+        setup.ids["sent"],
+    )
+    with api.sessions() as db:
+        db.execute(
+            update(InboxFolder)
+            .where(InboxFolder.id == uuid.UUID(sent_id))
+            .values(last_synced_at=NOW)
+        )
+        db.commit()
+    server = FakeReplyServer()
+    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: server)
+    assert server.searched == [("Sent", 'HEADER Message-ID "<r1.2@acme.example>"')]
+    assert server.appended == [("Sent", b"raw")]
+    assert server.stored == [("INBOX", 11, "\\Answered", True)]
+    with api.sessions() as db:
+        sent = db.get(InboxFolder, uuid.UUID(sent_id))
+        assert sent is not None and sent.last_synced_at is None  # copied at the next sync
+
+    kept = FakeReplyServer(has_copy=True)  # the server kept its own copy (Gmail does)
+    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: kept)
+    assert kept.appended == [] and kept.stored == [("INBOX", 11, "\\Answered", True)]
+
+    renumbered = FakeReplyServer(uidvalidity=8)  # the UID may now name another message
+    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: renumbered)
+    assert renumbered.appended == [("Sent", b"raw")] and renumbered.stored == []
+
+    with pytest.raises(ValueError):  # it goes into an IMAP command
+        sync.file_reply(api.sessions, invoice, '<x@y> OR ALL "', b"raw", lambda _: server)
+    gone = FakeReplyServer()
+    sync.file_reply(api.sessions, uuid.uuid4(), reply_id, b"raw", lambda _: gone)  # deleted since
+    assert gone.appended == [] and gone.stored == []

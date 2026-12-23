@@ -2,8 +2,9 @@
 
 - TLS only (port 993), to an address the SSRF guard checked (app/inbox/hosts.py). The
   certificate is still verified against the server's name.
-- Read-only: folders are opened with EXAMINE and bodies fetched with BODY.PEEK, so a sync
-  never marks mail as read or changes anything else in the customer's mailbox.
+- A sync is read-only: folders are opened with EXAMINE and bodies fetched with BODY.PEEK,
+  so it never marks mail as read or changes anything else in the customer's mailbox. Only
+  what someone does in the inbox writes to it (select, store, append).
 """
 
 import base64
@@ -12,6 +13,7 @@ import imaplib
 import re
 import socket
 import ssl
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -376,6 +378,13 @@ class ImapClient:
             "STORE", str(uid), "+FLAGS.SILENT" if on else "-FLAGS.SILENT", f"({flag})"
         )
         self._ok(typ, data, "to change a flag")
+
+    def append(self, name: str, raw: bytes) -> None:
+        """Save a message we sent into a folder, marked as read."""
+        typ, data = self._conn.append(
+            quote(name), "(\\Seen)", imaplib.Time2Internaldate(time.time()), raw
+        )
+        self._ok(typ, data, "to save the message")
 
     def close(self) -> None:
         _logout(self._conn)

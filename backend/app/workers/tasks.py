@@ -1,6 +1,7 @@
 """Celery tasks. Each task receives only IDs and re-validates tenant relationships
 from the database before doing anything (plan §4.3)."""
 
+import base64
 import imaplib
 import logging
 import uuid
@@ -24,6 +25,7 @@ from app.services.errors import NotFoundError, ServiceError
 from app.services.report_processing import JobOutcome, process_parse_job
 from app.services.retention import purge_old_inbox_mail, purge_raw_files
 from app.workers.celery_app import (
+    FILE_REPLY_TASK_NAME,
     PARSE_TASK_NAME,
     PUSH_FLAGS_TASK_NAME,
     SYNC_MAILBOX_TASK_NAME,
@@ -205,6 +207,23 @@ def push_message_flags(self: Task, message_id: str, fields: list[str]) -> None:
     except (ImapAuthError, ImapFolderError, DecryptionError, ServiceError) as exc:
         # Retrying won't help; the mailbox's own status shows what is wrong.
         logger.info("Could not copy a flag to the mailbox: %s", exc)
+    except (ImapError, imaplib.IMAP4.error, OSError) as exc:
+        raise self.retry(countdown=60, exc=exc) from exc
+
+
+@celery_app.task(name=FILE_REPLY_TASK_NAME, bind=True, max_retries=5)  # type: ignore[untyped-decorator]
+def file_reply(self: Task, message_id: str, reply_message_id: str, raw: str) -> None:
+    """After a reply went out: its copy in Sent and the answered mark, on the mail server."""
+    try:
+        sync.file_reply(
+            get_sessionmaker(),
+            uuid.UUID(message_id),
+            reply_message_id,
+            base64.b64decode(raw),
+            open_mailbox,
+        )
+    except (ImapAuthError, ImapFolderError, DecryptionError, ServiceError) as exc:
+        logger.info("Could not file a reply in the mailbox: %s", exc)
     except (ImapError, imaplib.IMAP4.error, OSError) as exc:
         raise self.retry(countdown=60, exc=exc) from exc
 

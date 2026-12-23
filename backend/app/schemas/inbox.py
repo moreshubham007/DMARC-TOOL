@@ -102,6 +102,11 @@ class MessageSummaryOut(BaseModel):
     has_attachments: bool
 
 
+class RecipientsOut(BaseModel):
+    to: list[AddressOut]
+    cc: list[AddressOut]
+
+
 class MessageOut(MessageSummaryOut):
     folder: str
     to: list[AddressOut]
@@ -111,8 +116,19 @@ class MessageOut(MessageSummaryOut):
     body_text: str | None
     body_html: str | None  # sanitized when the message was copied
     attachments: list[AttachmentOut]
+    reply_recipients: RecipientsOut  # who Reply and Reply all would send to
+    reply_all_recipients: RecipientsOut
 
 
 class UpdateMessageRequest(BaseModel):
     seen: bool | None = None
     flagged: bool | None = None
+
+
+class ReplyRequest(BaseModel):
+    body: str = Field(max_length=100_000)  # plain text; the original is quoted below it
+    reply_all: bool = False
+
+
+class ReplyOut(BaseModel):
+    refused: list[str]  # recipients the mail server refused; everyone else got it

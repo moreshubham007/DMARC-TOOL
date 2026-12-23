@@ -653,11 +653,18 @@ export interface MailSummary {
   has_attachments: boolean;
 }
 
+export interface MailRecipients {
+  to: MailAddress[];
+  cc: MailAddress[];
+}
+
 export interface MailMessage extends MailSummary {
   folder: string;
   to: MailAddress[];
   cc: MailAddress[];
   reply_to: MailAddress[];
+  reply_recipients: MailRecipients; // who Reply and Reply all would send to
+  reply_all_recipients: MailRecipients;
   sent_at: string | null;
   body_text: string | null;
   body_html: string | null; // sanitized by the server

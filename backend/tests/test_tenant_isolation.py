@@ -63,6 +63,7 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     },
     ("PUT", "/api/v1/inbox/accounts/{account_id}/access"): {"user_ids": []},
     ("PATCH", "/api/v1/inbox/messages/{message_id}"): {"seen": True},
+    ("POST", "/api/v1/inbox/messages/{message_id}/reply"): {"body": "hello"},
 }
 
 
@@ -217,6 +218,7 @@ def test_other_tenant_cannot_reach_objects_by_id(victim: Victim, attacker: TestC
     assert mailbox["status"] == "syncing" and mailbox["imap_host"] == "imap.acme.example"
     message = victim.client.get(f"{API}/inbox/messages/{victim.ids['message_id']}").json()
     assert message["seen"] is False  # still readable by its owner, and still unread
+    assert message["answered"] is False
 
 
 def test_other_tenant_lists_never_mention_the_victim(victim: Victim, attacker: TestClient) -> None:

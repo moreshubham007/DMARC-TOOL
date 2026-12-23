@@ -53,6 +53,8 @@ function summary(overrides: Partial<MailSummary> = {}): MailSummary {
   };
 }
 
+const PRIYA = { name: "Priya Patel", address: "priya@client.example" };
+
 function message(overrides: Partial<MailMessage> = {}): MailMessage {
   return {
     ...summary(),
@@ -60,6 +62,8 @@ function message(overrides: Partial<MailMessage> = {}): MailMessage {
     to: [{ name: "Sales", address: "sales@acme.example" }],
     cc: [],
     reply_to: [],
+    reply_recipients: { to: [PRIYA], cc: [] },
+    reply_all_recipients: { to: [PRIYA], cc: [{ name: "Ben", address: "ben@client.example" }] },
     sent_at: "2026-12-20T09:29:00Z",
     body_text: "Please find the invoice attached.",
     body_html: '<p>Please find the invoice attached.</p><img src="https://track.example/open.gif">',
@@ -68,17 +72,17 @@ function message(overrides: Partial<MailMessage> = {}): MailMessage {
   };
 }
 
-/** One readable mailbox; msg1 is `opened`, and PATCH changes it. */
-function inboxApi(role: Role = "analyst", opened: MailMessage = message()) {
+/** One readable mailbox; msg1 is `opened`, PATCH changes it and a reply marks it answered. */
+function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailbox: Mailbox = MAILBOX) {
   const server = fakeApi();
   let current = opened;
   server.on("GET", "/auth/me", { json: { ...me(role), inbox_unread: 5 } });
-  server.on("GET", "/inbox/accounts", { json: [MAILBOX] });
+  server.on("GET", "/inbox/accounts", { json: [mailbox] });
   server.on("GET", "/inbox/folders", { json: FOLDERS });
   server.on("GET", "/inbox/messages", () => ({
     json: {
       items: [
-        summary({ seen: current.seen, flagged: current.flagged }),
+        summary({ seen: current.seen, flagged: current.flagged, answered: current.answered }),
         summary({ id: "msg2", from_name: "Ben", subject: "Lunch?", seen: true, flagged: true, has_attachments: false }),
       ],
       total: 2,
@@ -91,11 +95,17 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message()) {
     current = { ...current, ...(body as Partial<MailMessage>) };
     return { json: current };
   });
+  server.on("POST", "/inbox/messages/msg1/reply", () => {
+    current = { ...current, answered: true };
+    return { json: { refused: [] } };
+  });
   return server;
 }
 
 const patches = (server: ReturnType<typeof fakeApi>) =>
   server.calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+const replies = (server: ReturnType<typeof fakeApi>) =>
+  server.calls.filter((c) => c.method === "POST").map((c) => c.body);
 
 describe("master inbox", () => {
   it("lists every inbox, and searches and filters through the URL", async () => {
@@ -176,7 +186,62 @@ describe("master inbox", () => {
     expect(screen.queryByTitle("Message")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Mark read" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Flag" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
     expect(patches(server)).toEqual([]);
+  });
+
+  it("replies to everyone from the reading pane, then shows the message as replied", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const server = inboxApi("analyst", message({ seen: true }));
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Reply all" }));
+    const form = screen.getByRole("form", { name: "Reply all" });
+    expect(form).toHaveTextContent("ToPriya Patel <priya@client.example>CcBen <ben@client.example>");
+    const send = within(form).getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    await user.type(within(form).getByRole("textbox", { name: "Your reply" }), "Paid, thanks.");
+    await user.click(send);
+
+    expect(await screen.findByText("Reply sent.")).toBeInTheDocument();
+    expect(replies(server)).toEqual([{ body: "Paid, thanks.", reply_all: true }]);
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    const rows = within(screen.getByRole("list", { name: "Messages" })).getAllByRole("button");
+    await waitFor(() => expect(within(rows[0]).getByRole("img", { name: "Replied" })).toBeInTheDocument());
+  });
+
+  it("keeps the reply when sending fails", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const server = inboxApi("analyst", message({ seen: true, reply_all_recipients: { to: [PRIYA], cc: [] } }));
+    server.on("POST", "/inbox/messages/msg1/reply", {
+      status: 503,
+      json: { detail: "Couldn't connect to smtp.acme.example. Your reply wasn't sent; try again." },
+    });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    // Reply all would add no one, so only Reply is offered.
+    await user.click(await screen.findByRole("button", { name: "Reply" }));
+    expect(screen.queryByRole("button", { name: "Reply all" })).not.toBeInTheDocument();
+    const box = screen.getByRole("textbox", { name: "Your reply" });
+    await user.type(box, "Paid.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText(/Your reply wasn't sent; try again/)).toBeInTheDocument();
+    expect(replies(server)).toEqual([{ body: "Paid.", reply_all: false }]);
+    expect(box).toHaveValue("Paid.");
+  });
+
+  it("explains why a mailbox without SMTP can't reply", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    inboxApi("analyst", message({ seen: true }), { ...MAILBOX, smtp_host: null, smtp_port: null });
+    renderWithAuth(<InboxPage />);
+
+    expect(
+      await screen.findByText("Sales was connected without an SMTP server, so it can only read mail."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
   });
 
   it("downloads an attachment, and shows why one can't be", async () => {

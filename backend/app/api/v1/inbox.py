@@ -15,6 +15,7 @@ from app.api.deps import CurrentOrg, DbSession, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import User
 from app.database.models.enums import MemberRole
+from app.inbox import smtp
 from app.inbox.imap_client import open_mailbox
 from app.schemas.analytics import Page
 from app.schemas.inbox import (
@@ -26,12 +27,14 @@ from app.schemas.inbox import (
     MessageOut,
     MessageSummaryOut,
     ReconnectMailboxRequest,
+    ReplyOut,
+    ReplyRequest,
     UpdateAccessRequest,
     UpdateMailboxRequest,
     UpdateMessageRequest,
 )
 from app.services import inbox_mail_service, inbox_service
-from app.services.inbox_mail_service import FlagPush, SourceOpener
+from app.services.inbox_mail_service import FlagPush, MailSender, ReplyFiler, SourceOpener
 from app.services.inbox_service import MailboxView, MailServer, MailServerCheck
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
@@ -55,6 +58,14 @@ def get_flag_push() -> FlagPush:
 
 def get_source_opener() -> SourceOpener:
     return open_mailbox
+
+
+def get_mail_sender() -> MailSender:
+    return smtp.send
+
+
+def get_reply_filer() -> ReplyFiler:
+    return inbox_mail_service.queue_reply_filing
 
 
 PageNo = Annotated[int, Query(ge=1)]
@@ -248,6 +259,24 @@ def update_message(
     if changed:
         push(message_id, changed)
     return message
+
+
+@router.post("/messages/{message_id}/reply", response_model=ReplyOut)
+def reply(
+    message_id: uuid.UUID,
+    body: ReplyRequest,
+    ctx: CurrentOrg,
+    db: DbSession,
+    limiter: Limiter,
+    send: Annotated[MailSender, Depends(get_mail_sender)],
+    file: Annotated[ReplyFiler, Depends(get_reply_filer)],
+) -> ReplyOut:
+    result, sent = inbox_mail_service.reply(
+        db, ctx, message_id, text=body.body, reply_all=body.reply_all, send=send, limiter=limiter
+    )
+    db.commit()
+    file(message_id, sent)
+    return result
 
 
 def _disposition(filename: str) -> str:

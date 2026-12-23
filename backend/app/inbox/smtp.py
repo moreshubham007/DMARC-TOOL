@@ -6,7 +6,9 @@ import smtplib
 import socket
 import ssl
 
-from app.inbox.hosts import connect_any
+from app.core import crypto
+from app.database.models import InboxAccount
+from app.inbox.hosts import SMTP_PORTS, connect_any, public_addresses
 from app.inbox.imap_client import reason
 
 TIMEOUT_SECONDS = 30.0
@@ -18,6 +20,10 @@ class SmtpError(Exception):
 
 class SmtpAuthError(SmtpError):
     """The server refused the sign-in."""
+
+
+class SmtpRefusedError(SmtpError):
+    """The server refused this message (its sender, recipients or content): retrying won't help."""
 
 
 class _PinnedSMTP(smtplib.SMTP):
@@ -81,11 +87,48 @@ def _close(smtp: smtplib.SMTP | None) -> None:
             pass
 
 
-def check_login(
-    host: str, addresses: list[str], port: int, *, username: str, password: str
-) -> None:
-    smtp = open_smtp(host, addresses, port, username=username, password=password)
+def _quit(smtp: smtplib.SMTP) -> None:
     try:
         smtp.quit()
     except (smtplib.SMTPException, OSError):
-        pass
+        _close(smtp)
+
+
+def check_login(
+    host: str, addresses: list[str], port: int, *, username: str, password: str
+) -> None:
+    _quit(open_smtp(host, addresses, port, username=username, password=password))
+
+
+def deliver(
+    smtp: smtplib.SMTP, host: str, sender: str, recipients: list[str], raw: bytes
+) -> list[str]:
+    """Send `raw` over a signed-in connection. Returns the recipients the server refused;
+    everyone else gets it."""
+    try:
+        return sorted(smtp.sendmail(sender, recipients, raw))
+    except smtplib.SMTPRecipientsRefused as exc:
+        why = "; ".join(f"{to}: {reason(err[1])}" for to, err in exc.recipients.items())
+        raise SmtpRefusedError(f"{host} refused every recipient ({why[:300]}).") from exc
+    except smtplib.SMTPSenderRefused as exc:
+        raise SmtpRefusedError(
+            f"{host} refused to send from {sender} ({reason(exc.smtp_error)})."
+        ) from exc
+    except smtplib.SMTPDataError as exc:
+        raise SmtpRefusedError(f"{host} refused the message ({reason(exc.smtp_error)}).") from exc
+    except (smtplib.SMTPNotSupportedError, UnicodeEncodeError) as exc:  # needs SMTPUTF8
+        raise SmtpRefusedError(f"{host} can't send mail with these addresses.") from exc
+    except (smtplib.SMTPException, OSError) as exc:
+        raise SmtpError(f"Lost the connection to {host}: {reason(exc)}") from exc
+
+
+def send(account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
+    """Send `raw` from a connected mailbox. Returns the recipients its server refused."""
+    port = account.smtp_port or 0
+    host, addresses = public_addresses(account.smtp_host or "", port, SMTP_PORTS)
+    password = crypto.decrypt(account.credentials_encrypted)
+    smtp = open_smtp(host, addresses, port, username=account.username, password=password)
+    try:
+        return deliver(smtp, host, account.email_address, recipients, raw)
+    finally:
+        _quit(smtp)

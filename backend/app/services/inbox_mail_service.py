@@ -1,24 +1,28 @@
-"""The master inbox's mail: folders, lists and search, reading, flags and attachments.
+"""The master inbox's mail: folders, lists and search, reading, flags, attachments, replies.
 
 Only members given access to a mailbox see its mail; anyone else gets 404, as for another
-organization's data. Changing a read or flagged mark also needs INBOX_REPLY (analysts and
-above): it changes the mailbox itself, for everyone who uses it.
+organization's data. Changing a read or flagged mark, or replying, also needs INBOX_REPLY
+(analysts and above): it acts on the mailbox itself, for everyone who uses it.
 """
 
+import base64
 import imaplib
 import logging
 import mimetypes
 import re
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.crypto import DecryptionError
+from app.core.rate_limit import RateLimiter
 from app.database.models import InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage
-from app.database.models.enums import InboxFolderRole
+from app.database.models.enums import InboxAccountStatus, InboxFolderRole
+from app.inbox import reply as reply_mail
 from app.inbox.imap_client import (
     MAX_MESSAGE_BYTES,
     FetchedMessage,
@@ -28,6 +32,7 @@ from app.inbox.imap_client import (
     ImapFolderError,
 )
 from app.inbox.mime import find_attachment
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
 from app.inbox.sync import ROLE_ORDER
 from app.schemas.analytics import Page
 from app.schemas.inbox import (
@@ -36,7 +41,10 @@ from app.schemas.inbox import (
     FolderOut,
     MessageOut,
     MessageSummaryOut,
+    RecipientsOut,
+    ReplyOut,
 )
+from app.services.audit import record_audit
 from app.services.errors import ConflictError, NotFoundError, UnavailableError, ValidationError
 from app.services.inbox_service import granted_accounts
 from app.services.org_service import OrgContext
@@ -47,6 +55,7 @@ logger = logging.getLogger(__name__)
 # A download fetches the whole message again (attachments are not stored), up to this size.
 DOWNLOAD_LIMIT = 50 * 1024 * 1024
 MAX_SEARCH_TERMS = 8
+REPLIES_PER_HOUR = 60  # per mailbox
 _TERM = re.compile(r"[\w@.+-]+")
 
 
@@ -58,6 +67,10 @@ class MessageSource(Protocol):
 
 SourceOpener = Callable[[InboxAccount], MessageSource]
 FlagPush = Callable[[uuid.UUID, list[str]], None]  # copies changed marks to the mail server
+# Sends a message from the mailbox; returns the recipients its server refused.
+MailSender = Callable[[InboxAccount, list[str], bytes], list[str]]
+# After a reply went out: its copy in Sent and the answered mark, on the mail server.
+ReplyFiler = Callable[[uuid.UUID, reply_mail.Reply], None]
 
 
 def queue_flag_push(message_id: uuid.UUID, fields: list[str]) -> None:
@@ -69,6 +82,20 @@ def queue_flag_push(message_id: uuid.UUID, fields: list[str]) -> None:
         )
     except Exception:  # the change is saved here; the mail server just won't hear of it
         logger.warning("Could not queue a flag change for the mail server", exc_info=True)
+
+
+def queue_reply_filing(message_id: uuid.UUID, sent: reply_mail.Reply) -> None:
+    from app.workers.celery_app import FILE_REPLY_TASK_NAME, MAILSYNC_QUEUE, celery_app
+
+    try:
+        celery_app.send_task(
+            FILE_REPLY_TASK_NAME,
+            args=[str(message_id), sent.message_id, base64.b64encode(sent.raw).decode()],
+            queue=MAILSYNC_QUEUE,
+            countdown=5,  # a server that keeps its own copy has filed it by then
+        )
+    except Exception:  # the reply went out; only its copy in Sent is missing
+        logger.warning("Could not queue filing a reply in Sent", exc_info=True)
 
 
 def search_query(text: str) -> str | None:
@@ -197,6 +224,13 @@ def _readable(
     return message, folder, account
 
 
+def _recipients(message: InboxMessage, account: InboxAccount, reply_all: bool) -> RecipientsOut:
+    to, cc = reply_mail.recipients(message, account.email_address, reply_all=reply_all)
+    return RecipientsOut(
+        to=[AddressOut.model_validate(c) for c in to], cc=[AddressOut.model_validate(c) for c in cc]
+    )
+
+
 def _out(message: InboxMessage, folder: InboxFolder, account: InboxAccount) -> MessageOut:
     return MessageOut(
         id=message.id,
@@ -220,6 +254,8 @@ def _out(message: InboxMessage, folder: InboxFolder, account: InboxAccount) -> M
         body_text=message.body_text,
         body_html=message.body_html,
         attachments=[AttachmentOut.model_validate(a) for a in message.attachments],
+        reply_recipients=_recipients(message, account, reply_all=False),
+        reply_all_recipients=_recipients(message, account, reply_all=True),
     )
 
 
@@ -245,6 +281,89 @@ def update_message(
             changed.append(name)
     db.flush()
     return _out(message, folder, account), changed
+
+
+def _sender_name(db: Session, account: InboxAccount) -> str | None:
+    """The name this mailbox's own mail goes out under, from its newest message in Sent."""
+    return db.scalar(
+        select(InboxMessage.from_name)
+        .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+        .where(
+            InboxMessage.account_id == account.id,
+            InboxFolder.role == InboxFolderRole.SENT,
+            func.lower(InboxMessage.from_address) == account.email_address.lower(),
+            InboxMessage.from_name.is_not(None),
+        )
+        .order_by(InboxMessage.received_at.desc())
+        .limit(1)
+    )
+
+
+def reply(
+    db: Session,
+    ctx: OrgContext,
+    message_id: uuid.UUID,
+    *,
+    text: str,
+    reply_all: bool,
+    send: MailSender,
+    limiter: RateLimiter,
+    now: datetime | None = None,
+) -> tuple[ReplyOut, reply_mail.Reply]:
+    """Send a plain-text reply from the message's mailbox and mark the message answered.
+
+    Returns the sent reply too, to be filed in Sent (ReplyFiler) once this is committed.
+    """
+    message, _, account = _readable(db, ctx, message_id)
+    ctx.require(Permission.INBOX_REPLY)
+    if not text.strip():
+        raise ValidationError("Write your reply first.")
+    if not account.smtp_host or not account.smtp_port:
+        raise ValidationError(
+            f"{account.email_address} was connected without an SMTP server, so it can only "
+            "read mail. Reconnect it with its SMTP server to reply."
+        )
+    if account.status == InboxAccountStatus.AUTH_FAILED:
+        raise ValidationError(
+            f"{account.email_address} can't sign in, so it can't send. Reconnect the mailbox."
+        )
+    sent = reply_mail.build(
+        message,
+        own_address=account.email_address,
+        own_name=_sender_name(db, account),
+        text=text,
+        reply_all=reply_all,
+        now=now or datetime.now(UTC),
+    )
+    if not sent.to:
+        raise ValidationError("This message has no address to reply to.")
+    limiter.hit("inbox-reply", str(account.id), limit=REPLIES_PER_HOUR, window_seconds=3600)
+    try:
+        refused = send(account, sent.recipients, sent.raw)
+    except SmtpAuthError as exc:
+        raise ValidationError(f"{exc} Reconnect the mailbox if its password changed.") from exc
+    except DecryptionError as exc:
+        raise ValidationError(
+            f"{account.email_address} can't sign in to send mail. Reconnect the mailbox."
+        ) from exc
+    except SmtpRefusedError as exc:
+        raise ValidationError(str(exc)) from exc
+    except SmtpError as exc:
+        raise UnavailableError(f"{exc} Your reply wasn't sent; try again.") from exc
+    except ValidationError as exc:  # the SSRF guard: the SMTP server's name no longer checks out
+        raise ValidationError(f"{exc} Your reply wasn't sent.") from exc
+    message.answered = True
+    record_audit(
+        db,
+        action="inbox.reply_sent",
+        organization_id=ctx.organization.id,
+        actor_user_id=ctx.user.id,
+        target_type="inbox_account",
+        target_id=account.id,
+        details={"email_address": account.email_address, "recipients": sent.recipients},
+    )
+    db.flush()
+    return ReplyOut(refused=refused), sent
 
 
 def download_attachment(

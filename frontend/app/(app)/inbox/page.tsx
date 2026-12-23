@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, Download, Paperclip, Star } from "lucide-react";
+import { ArrowLeft, Download, Paperclip, Reply, ReplyAll, Send, Star } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { RequireOrg } from "@/components/app-shell";
@@ -21,11 +21,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useApi, usePolling } from "@/hooks/use-api";
 import { api, API_BASE, ApiError } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { can } from "@/lib/permissions";
-import type { MailAddress, MailAttachment, MailFolder, Mailbox, MailMessage, MailSummary, Page } from "@/lib/types";
+import type {
+  MailAddress,
+  MailAttachment,
+  MailFolder,
+  Mailbox,
+  MailMessage,
+  MailRecipients,
+  MailSummary,
+  Page,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000; // the server copies new mail every minute
@@ -119,19 +129,96 @@ function FolderButton({
   );
 }
 
+function count(r: MailRecipients): number {
+  return r.to.length + r.cc.length;
+}
+
+function ReplyForm({
+  message,
+  replyAll,
+  onSent,
+  onCancel,
+}: {
+  message: MailMessage;
+  replyAll: boolean;
+  onSent: () => void;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const recipients = replyAll ? message.reply_all_recipients : message.reply_recipients;
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    try {
+      const { refused } = await api<{ refused: string[] }>(`/inbox/messages/${message.id}/reply`, {
+        method: "POST",
+        body: { body: text, reply_all: replyAll },
+      });
+      if (refused.length > 0) toast.warning(`Reply sent, but the mail server refused ${refused.join(", ")}.`);
+      else toast.success("Reply sent.");
+      onSent();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not send the reply.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={send} aria-label={replyAll ? "Reply all" : "Reply"} className="space-y-2 border-b p-4">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
+        <dt className="text-muted-foreground">To</dt>
+        <dd className="break-all">{addresses(recipients.to)}</dd>
+        {recipients.cc.length > 0 && (
+          <>
+            <dt className="text-muted-foreground">Cc</dt>
+            <dd className="break-all">{addresses(recipients.cc)}</dd>
+          </>
+        )}
+      </dl>
+      <Textarea
+        aria-label="Your reply"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        maxLength={100_000}
+        rows={6}
+        autoFocus
+      />
+      <p className="text-xs text-muted-foreground">
+        Sent from {message.mailbox} as plain text, with the message below quoted under your reply.
+      </p>
+      <div className="flex gap-2">
+        <Button type="submit" disabled={busy || !text.trim()}>
+          <Send aria-hidden />
+          {busy ? "Sending…" : "Send"}
+        </Button>
+        <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function MessageView({
   id,
+  mailboxes,
   canChange,
   onChanged,
   onBack,
 }: {
   id: string;
+  mailboxes: Mailbox[];
   canChange: boolean;
   onChanged: () => void;
   onBack: () => void;
 }) {
   const message = useApi<MailMessage>(`/inbox/messages/${id}`);
   const [showImages, setShowImages] = useState(false);
+  const [replying, setReplying] = useState<"reply" | "all" | null>(null);
   const opened = useRef(false);
   const m = message.data;
   const reload = message.reload;
@@ -162,6 +249,12 @@ function MessageView({
 
   if (message.error) return <ErrorState error={message.error} onRetry={reload} />;
   if (!m) return <LoadingState rows={4} label="Loading the message" />;
+  const box = mailboxes.find((b) => b.id === m.account_id);
+  const cantSend = !box?.smtp_host
+    ? "was connected without an SMTP server, so it can only read mail"
+    : box.status === "auth_failed"
+      ? "can't sign in, so it can't send replies until it's reconnected"
+      : null;
   return (
     <>
       <div className="space-y-3 border-b p-4">
@@ -209,7 +302,41 @@ function MessageView({
             ))}
           </ul>
         )}
+        {canChange &&
+          !replying &&
+          (cantSend ? (
+            <p className="text-xs text-muted-foreground">
+              {m.mailbox} {cantSend}.
+            </p>
+          ) : (
+            <div className="flex gap-2">
+              {count(m.reply_recipients) > 0 && (
+                <Button variant="outline" size="sm" onClick={() => setReplying("reply")}>
+                  <Reply aria-hidden />
+                  Reply
+                </Button>
+              )}
+              {count(m.reply_all_recipients) > count(m.reply_recipients) && (
+                <Button variant="outline" size="sm" onClick={() => setReplying("all")}>
+                  <ReplyAll aria-hidden />
+                  Reply all
+                </Button>
+              )}
+            </div>
+          ))}
       </div>
+      {replying && (
+        <ReplyForm
+          message={m}
+          replyAll={replying === "all"}
+          onSent={() => {
+            setReplying(null);
+            reload();
+            onChanged();
+          }}
+          onCancel={() => setReplying(null)}
+        />
+      )}
       <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
         {m.body_html ? (
           <>
@@ -412,6 +539,7 @@ function InboxPage() {
                             className="size-3.5 shrink-0 fill-current text-status-warning"
                           />
                         )}
+                        {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0" />}
                         {m.has_attachments && (
                           <Paperclip role="img" aria-label="Has attachments" className="size-3.5 shrink-0" />
                         )}
@@ -440,7 +568,14 @@ function InboxPage() {
         </section>
         <article aria-label="Message" className={cn("flex min-h-0 flex-col overflow-y-auto", !selected && "max-md:hidden")}>
           {selected ? (
-            <MessageView key={selected} id={selected} canChange={canChange} onChanged={reloadAll} onBack={() => update({ message: null })} />
+            <MessageView
+              key={selected}
+              id={selected}
+              mailboxes={readable}
+              canChange={canChange}
+              onChanged={reloadAll}
+              onBack={() => update({ message: null })}
+            />
           ) : (
             <p className="m-auto p-6 text-sm text-muted-foreground">Choose a message to read it.</p>
           )}
