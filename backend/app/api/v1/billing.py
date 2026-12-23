@@ -19,7 +19,14 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import DbSession, PlatformAdmin, VerifiedAuth, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
-from app.database.models import Domain, Organization, OrganizationMember, Plan, Subscription
+from app.database.models import (
+    Domain,
+    InboxAccount,
+    Organization,
+    OrganizationMember,
+    Plan,
+    Subscription,
+)
 from app.schemas.billing import (
     AssignPlanRequest,
     CheckoutOut,
@@ -60,6 +67,7 @@ def _plan_out(plan: Plan, subscribers: int = 0) -> PlanOut:
         status=plan.status,
         max_domains=plan.max_domains,
         max_members=plan.max_members,
+        max_mailboxes=plan.max_mailboxes,
         max_messages_per_month=plan.max_messages_per_month,
         history_retention_days=plan.history_retention_days,
         sort_order=plan.sort_order,
@@ -300,6 +308,11 @@ def _subscription_out(db: DbSession, organization_id: uuid.UUID) -> Subscription
         .select_from(OrganizationMember)
         .where(OrganizationMember.organization_id == organization_id)
     )
+    mailboxes = db.scalar(
+        select(func.count())
+        .select_from(InboxAccount)
+        .where(InboxAccount.organization_id == organization_id)
+    )
     return SubscriptionOut(
         plan=_plan_out(plan) if plan else None,
         status=subscription.status if subscription else None,
@@ -311,6 +324,8 @@ def _subscription_out(db: DbSession, organization_id: uuid.UUID) -> Subscription
             domains_limit=limits.max_domains,
             members_used=int(members or 0),
             members_limit=limits.max_members,
+            mailboxes_used=int(mailboxes or 0),
+            mailboxes_limit=limits.max_mailboxes,
             max_messages_per_month=limits.max_messages_per_month,
             history_retention_days=limits.history_retention_days,
         ),

@@ -198,3 +198,29 @@ class SupportStatus(StrEnum):
 class SupportAuthor(StrEnum):
     CUSTOMER = "customer"
     SUPPORT = "support"
+
+
+class InboxProvider(StrEnum):
+    IMAP = "imap"  # any provider, logged in with a (app) password
+    GOOGLE = "google"  # OAuth; IMAP with XOAUTH2, replies through the Gmail API
+    MICROSOFT = "microsoft"  # OAuth; IMAP with XOAUTH2, replies through Microsoft Graph
+
+
+class InboxAccountStatus(StrEnum):
+    SYNCING = "syncing"  # first copy of the last INBOX_HISTORY_DAYS still running
+    ACTIVE = "active"
+    AUTH_FAILED = "auth_failed"  # login refused; waits for the user to reconnect
+    ERROR = "error"  # anything else; retried with back-off
+    PAUSED = "paused"  # turned off by the user
+
+
+class InboxFolderRole(StrEnum):
+    """From the folder's SPECIAL-USE flag (RFC 6154), or its name when the server has none."""
+
+    INBOX = "inbox"
+    SENT = "sent"
+    DRAFTS = "drafts"
+    TRASH = "trash"
+    JUNK = "junk"
+    ARCHIVE = "archive"
+    OTHER = "other"

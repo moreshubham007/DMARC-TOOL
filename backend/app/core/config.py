@@ -13,6 +13,23 @@ _MB = 1024 * 1024
 MIN_PRODUCTION_SECRET_LENGTH = 32
 
 
+def fernet_keys(value: str) -> list[str]:
+    return [key.strip() for key in value.split(",") if key.strip()]
+
+
+def valid_fernet_keys(value: str) -> bool:
+    """True when `value` is one or more comma-separated Fernet keys."""
+    from cryptography.fernet import Fernet
+
+    keys = fernet_keys(value)
+    try:
+        for key in keys:
+            Fernet(key)
+    except ValueError:
+        return False
+    return bool(keys)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=_ROOT_ENV,
@@ -103,6 +120,14 @@ class Settings(BaseSettings):
     support_imap_folder: str = "INBOX"
     support_reply_hours: int = Field(default=4, ge=1)
 
+    # --- Master inbox (customers' own mailboxes) ---
+    # Fernet keys, comma-separated, that encrypt mailbox passwords and tokens in the
+    # database (app/core/crypto.py). The first one encrypts; all of them decrypt, so a new
+    # key goes first and `python -m app.cli rotate-mailbox-keys` re-encrypts with it.
+    mailbox_encryption_keys: SecretStr = SecretStr("")
+    # How far back a connected mailbox is copied; older mail ages out of the copy.
+    inbox_history_days: int = Field(default=90, ge=1, le=365)
+
     # --- Razorpay (billing) ---
     # Empty = online payments off: free plans and manual assignment still work, and
     # buying a paid plan answers 503. Test keys start with rzp_test_.
@@ -135,6 +160,12 @@ class Settings(BaseSettings):
             problems.append("SESSION_COOKIE_SECURE must not be false")
         if not self.smtp_host:
             problems.append("SMTP_HOST is required (verification and reset emails)")
+        if not valid_fernet_keys(self.mailbox_encryption_keys.get_secret_value()):
+            problems.append(
+                "MAILBOX_ENCRYPTION_KEYS must hold one or more keys made with "
+                '`python3 -c "import base64, os; '
+                'print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`'
+            )
         if problems:
             raise ValueError("Unsafe production settings: " + "; ".join(problems))
         return self

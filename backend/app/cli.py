@@ -10,6 +10,7 @@ Usage (from backend/, with the venv active):
     python -m app.cli list-platform-admins
     python -m app.cli failed-jobs [--error-code CODE]
     python -m app.cli retry-jobs (--error-code CODE | JOB_ID ...)
+    python -m app.cli rotate-mailbox-keys
 """
 
 import argparse
@@ -18,7 +19,8 @@ import uuid
 
 from sqlalchemy import select
 
-from app.database.models import User
+from app.core import crypto
+from app.database.models import InboxAccount, User
 from app.database.session import get_sessionmaker, session_scope
 from app.services.audit import record_audit
 from app.services.email_address import normalize_email
@@ -126,6 +128,28 @@ def retry_jobs(job_ids: list[uuid.UUID], error_code: str | None) -> int:
     return 0
 
 
+def rotate_mailbox_keys() -> int:
+    """Re-encrypt stored mailbox sign-in details with the first MAILBOX_ENCRYPTION_KEYS key.
+    Restart every service with the new key list first, so none writes with the old key."""
+    rotated = failed = 0
+    with session_scope() as db:
+        for account in db.scalars(select(InboxAccount).with_for_update()):
+            try:
+                account.credentials_encrypted = crypto.rotate(account.credentials_encrypted)
+                rotated += 1
+            except crypto.DecryptionError:
+                failed += 1
+                print(f"Cannot decrypt {account.email_address} ({account.id}).", file=sys.stderr)
+    print(f"Re-encrypted {rotated} mailbox(es) with the first key.")
+    if failed:
+        print(
+            f"{failed} mailbox(es) match no configured key: keep the old key, or reconnect them.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -149,6 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     retry.add_argument("job_ids", nargs="*", type=uuid.UUID, metavar="JOB_ID")
     retry.add_argument("--error-code", help="Every failed job with this error code")
 
+    sub.add_parser(
+        "rotate-mailbox-keys", help="Re-encrypt mailbox sign-in details with the first key"
+    )
+
     args = parser.parse_args(argv)
     if args.command == "grant-platform-admin":
         return grant_platform_admin(args.email)
@@ -162,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.job_ids and args.error_code is None:
             parser.error("retry-jobs needs job ids or --error-code")
         return retry_jobs(args.job_ids, args.error_code)
+    if args.command == "rotate-mailbox-keys":
+        return rotate_mailbox_keys()
     parser.error("unknown command")
     return 2
 

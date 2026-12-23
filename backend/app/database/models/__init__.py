@@ -6,6 +6,7 @@ from app.database.models.auth import OrganizationInvitation, UserSession, UserTo
 from app.database.models.base import Base
 from app.database.models.billing import Discount, Payment, Plan, Subscription
 from app.database.models.domain import DnsCheck, Domain, ReportingAddress, ReportingEndpoint
+from app.database.models.inbox import InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage
 from app.database.models.ingestion import (
     Attachment,
     EmailIngestion,
@@ -30,6 +31,10 @@ __all__ = [
     "DnsCheck",
     "Domain",
     "EmailIngestion",
+    "InboxAccount",
+    "InboxAccountAccess",
+    "InboxFolder",
+    "InboxMessage",
     "MailboxAccount",
     "Organization",
     "OrganizationInvitation",

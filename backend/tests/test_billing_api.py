@@ -111,6 +111,15 @@ def test_a_limit_can_be_set_to_unlimited(admin: TestClient) -> None:
     assert patched.status_code == 200 and patched.json()["max_domains"] is None
 
 
+def test_a_plan_limits_mailboxes(admin: TestClient) -> None:
+    plan = _plan(admin, max_mailboxes=3)
+    assert plan["max_mailboxes"] == 3
+    url = f"{API}/platform/billing/plans/{plan['id']}"
+    assert admin.patch(url, json={"max_mailboxes": 0}).status_code == 422
+    patched = admin.patch(url, json={"max_mailboxes": None})
+    assert patched.status_code == 200 and patched.json()["max_mailboxes"] is None
+
+
 def test_plan_in_use_cannot_be_deleted(
     admin: TestClient, owner: TestClient, api: ApiHarness
 ) -> None:

@@ -1,6 +1,7 @@
 """Production refuses to start with placeholder or weak settings (Phase 8)."""
 
 import pytest
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from app.core.config import Settings
@@ -13,6 +14,7 @@ SAFE = {
     "redis_url": "redis://redis:6379/0",
     "frontend_base_url": "https://app.example.com",
     "smtp_host": "smtp.example.com",
+    "mailbox_encryption_keys": Fernet.generate_key().decode(),
 }
 
 
@@ -34,6 +36,8 @@ def test_safe_production_settings_load() -> None:
         ({"frontend_base_url": "http://app.example.com"}, "FRONTEND_BASE_URL"),
         ({"session_cookie_secure": False}, "SESSION_COOKIE_SECURE"),
         ({"smtp_host": ""}, "SMTP_HOST"),
+        ({"mailbox_encryption_keys": ""}, "MAILBOX_ENCRYPTION_KEYS"),
+        ({"mailbox_encryption_keys": "replace-me"}, "MAILBOX_ENCRYPTION_KEYS"),
     ],
 )
 def test_unsafe_production_settings_are_refused(overrides: dict[str, object], message: str) -> None:

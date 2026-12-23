@@ -1,0 +1,173 @@
+"""Master inbox: an organization's own mailboxes and a copy of their recent mail.
+
+The copy is a cache of the customer's mailbox, not a record we must keep: removing a
+mailbox (or the organization) deletes its folders and messages with it (ON DELETE CASCADE).
+"""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Computed,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database.models.base import (
+    Base,
+    TenantMixin,
+    TimestampMixin,
+    UUIDPrimaryKeyMixin,
+    str_enum,
+)
+from app.database.models.enums import InboxAccountStatus, InboxFolderRole, InboxProvider
+
+
+def _tenant_account_fk() -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(
+        ["organization_id", "account_id"],
+        ["inbox_accounts.organization_id", "inbox_accounts.id"],
+        ondelete="CASCADE",
+    )
+
+
+class InboxAccount(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
+    """A connected mailbox. Credentials are encrypted (app/core/crypto.py), never returned."""
+
+    __tablename__ = "inbox_accounts"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "email_address"),
+        UniqueConstraint("organization_id", "id"),  # target for tenant-safe composite FKs
+        CheckConstraint("email_address = lower(email_address)", name="email_lowercase"),
+        CheckConstraint("imap_port BETWEEN 1 AND 65535", name="imap_port_range"),
+        CheckConstraint("smtp_port IS NULL OR smtp_port BETWEEN 1 AND 65535", name="smtp_port"),
+        Index("ix_inbox_accounts_status_sync_lease_until", "status", "sync_lease_until"),
+    )
+
+    provider: Mapped[InboxProvider] = mapped_column(str_enum(InboxProvider, "provider"))
+    email_address: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str | None] = mapped_column(String(200))
+    imap_host: Mapped[str] = mapped_column(String(253))
+    imap_port: Mapped[int] = mapped_column(default=993, server_default=text("993"))
+    # None for Google and Microsoft: their replies go through an HTTPS API.
+    smtp_host: Mapped[str | None] = mapped_column(String(253))
+    smtp_port: Mapped[int | None]
+    username: Mapped[str] = mapped_column(String(320))
+    credentials_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    status: Mapped[InboxAccountStatus] = mapped_column(
+        str_enum(InboxAccountStatus, "status"),
+        default=InboxAccountStatus.SYNCING,
+        server_default=InboxAccountStatus.SYNCING.value,
+    )
+    last_error: Mapped[str | None] = mapped_column(String(500))  # safe to show the user
+    last_synced_at: Mapped[datetime | None]
+    # A worker holds the mailbox until then; only one sync runs per mailbox at a time.
+    sync_lease_until: Mapped[datetime | None]
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class InboxAccountAccess(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
+    """Who may read a mailbox. Tied to the membership, so it goes when the member does."""
+
+    __tablename__ = "inbox_account_access"
+    __table_args__ = (
+        _tenant_account_fk(),
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_members.organization_id", "organization_members.user_id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("account_id", "user_id"),
+        Index("ix_inbox_account_access_organization_id_user_id", "organization_id", "user_id"),
+    )
+
+    account_id: Mapped[uuid.UUID]
+    user_id: Mapped[uuid.UUID]
+    granted_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class InboxFolder(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
+    __tablename__ = "inbox_folders"
+    __table_args__ = (
+        _tenant_account_fk(),
+        UniqueConstraint("account_id", "name"),
+        UniqueConstraint("organization_id", "id"),
+    )
+
+    account_id: Mapped[uuid.UUID]
+    name: Mapped[str] = mapped_column(String(1000))  # as the server names it (modified UTF-7)
+    display_name: Mapped[str] = mapped_column(String(1000))
+    role: Mapped[InboxFolderRole] = mapped_column(str_enum(InboxFolderRole, "role"))
+    uidvalidity: Mapped[int | None] = mapped_column(BigInteger)
+    uidnext: Mapped[int | None] = mapped_column(BigInteger)  # first UID not yet seen
+    highestmodseq: Mapped[int | None] = mapped_column(BigInteger)  # CONDSTORE servers only
+    # Backfill walks down from the newest mail; None once it reached the history limit.
+    backfill_below_uid: Mapped[int | None] = mapped_column(BigInteger)
+    last_synced_at: Mapped[datetime | None]
+
+
+class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
+    __tablename__ = "inbox_messages"
+    __table_args__ = (
+        _tenant_account_fk(),
+        ForeignKeyConstraint(
+            ["organization_id", "folder_id"],
+            ["inbox_folders.organization_id", "inbox_folders.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("folder_id", "uid"),
+        UniqueConstraint("organization_id", "id"),
+        Index("ix_inbox_messages_account_id_received_at", "account_id", "received_at"),
+        Index("ix_inbox_messages_folder_id_received_at", "folder_id", "received_at"),
+        Index("ix_inbox_messages_search", "search", postgresql_using="gin"),
+    )
+
+    account_id: Mapped[uuid.UUID]
+    folder_id: Mapped[uuid.UUID]
+    uid: Mapped[int] = mapped_column(BigInteger)
+    message_id: Mapped[str | None] = mapped_column(String(998))
+    in_reply_to: Mapped[str | None] = mapped_column(String(998))
+    references_header: Mapped[str | None] = mapped_column(Text)
+    from_name: Mapped[str | None] = mapped_column(String(300))
+    from_address: Mapped[str | None] = mapped_column(String(320))
+    # [{"name": ..., "address": ...}]
+    to_addresses: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    cc_addresses: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    reply_to_addresses: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    subject: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None]  # the Date header, as the sender claims it
+    received_at: Mapped[datetime]  # IMAP INTERNALDATE: when the server got it
+    seen: Mapped[bool] = mapped_column(default=False, server_default=false())
+    flagged: Mapped[bool] = mapped_column(default=False, server_default=false())
+    answered: Mapped[bool] = mapped_column(default=False, server_default=false())
+    size: Mapped[int]
+    snippet: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    body_text: Mapped[str | None] = mapped_column(Text)
+    body_html: Mapped[str | None] = mapped_column(Text)  # sanitized before it is stored
+    # [{"part": "2", "filename": ..., "content_type": ..., "size": ...}]
+    attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    search: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "to_tsvector('simple'::regconfig, coalesce(subject, '') || ' ' || "
+            "coalesce(from_name, '') || ' ' || coalesce(from_address, '') || ' ' || "
+            "coalesce(body_text, ''))",
+            persisted=True,
+        ),
+    )

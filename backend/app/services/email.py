@@ -150,8 +150,8 @@ def trial_ending_email(to: str, organization_name: str, ends_at: datetime) -> Ou
         to,
         f"Your Inbox Fairy trial ends on {ends_at:%d %b %Y}",
         f"The free trial for {organization_name} ends on {ends_at:%d %b %Y}.\n\n"
-        "After that, the free tier allows 1 domain and 1 member. Nothing is deleted: "
-        "your domains and reports stay, but you cannot add more domains or members.\n\n"
+        "After that, the free tier allows 1 domain, 1 member and 1 mailbox. Nothing is "
+        "deleted: your domains, reports and mailboxes stay, but you cannot add more.\n\n"
         f"To keep everything unlimited, choose a plan here:\n\n{billing}\n",
     )
 

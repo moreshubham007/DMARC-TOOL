@@ -95,3 +95,35 @@ def test_grant_records_an_audit_entry_with_no_actor(session_factory: sessionmake
         assert entry.actor_user_id is None  # operator action via shell access, no session
         assert entry.organization_id is None
         assert entry.details == {"email": "admin@example.com"}
+
+
+def test_rotate_mailbox_keys_re_encrypts_with_the_first_key(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app.core import crypto
+    from app.database.models import InboxAccount
+    from tests.test_inbox_foundations import KEY_A, KEY_B, _mailbox, _org, keys
+
+    with session_factory() as db:
+        org = _org(db, "rotating")
+        _mailbox(db, org, "kept@example.com").credentials_encrypted = crypto.encrypt(
+            "pw", keys(KEY_A)
+        )
+        _mailbox(db, org, "lost@example.com").credentials_encrypted = b"not-a-token"
+        db.commit()
+
+    monkeypatch.setattr(crypto, "get_settings", lambda: keys(KEY_B, KEY_A))
+    assert cli.main(["rotate-mailbox-keys"]) == 1  # one mailbox matches no key
+    out = capsys.readouterr()
+    assert "Re-encrypted 1 mailbox(es)" in out.out
+    assert "lost@example.com" in out.err
+
+    with session_factory() as db:
+        token = db.scalars(
+            select(InboxAccount.credentials_encrypted).where(
+                InboxAccount.email_address == "kept@example.com"
+            )
+        ).one()
+    assert crypto.decrypt(token, keys(KEY_B)) == "pw"  # the old key can now be dropped

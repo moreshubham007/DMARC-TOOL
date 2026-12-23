@@ -59,10 +59,10 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
         <CardDescription>
           {!info.plan
             ? info.trial_ends_at
-              ? `Everything is unlimited until ${formatDate(info.trial_ends_at)}. After that the free tier allows 1 domain and 1 member.`
+              ? `Everything is unlimited until ${formatDate(info.trial_ends_at)}. After that the free tier allows 1 domain, 1 member and 1 mailbox.`
               : info.usage.domains_limit === null
                 ? "Nothing is limited."
-                : "The free tier allows 1 domain and 1 member. Choose a plan below for more."
+                : "The free tier allows 1 domain, 1 member and 1 mailbox. Choose a plan below for more."
             : info.current_period_end
               ? expired
                 ? `Your paid period ended on ${formatDate(info.current_period_end)}. Choose a plan below to renew.`
@@ -71,7 +71,7 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <dl className="grid gap-4 text-sm sm:grid-cols-3">
+        <dl className="grid gap-4 text-sm sm:grid-cols-4">
           <div>
             <dt className="text-muted-foreground">Domains</dt>
             <dd>
@@ -82,6 +82,12 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
             <dt className="text-muted-foreground">Members</dt>
             <dd>
               {info.usage.members_used} / {formatLimit(info.usage.members_limit)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">Mailboxes</dt>
+            <dd>
+              {info.usage.mailboxes_used} / {formatLimit(info.usage.mailboxes_limit)}
             </dd>
           </div>
           <div>
@@ -354,6 +360,7 @@ function BillingPage() {
                       {[
                         limitLine(p.max_domains, "domains"),
                         limitLine(p.max_members, "members"),
+                        limitLine(p.max_mailboxes, "mailboxes"),
                         p.history_retention_days === null
                           ? "Unlimited report history"
                           : `${formatLimit(p.history_retention_days, "days")} of report history`,

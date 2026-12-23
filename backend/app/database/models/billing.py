@@ -69,6 +69,9 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("max_domains IS NULL OR max_domains > 0", name="max_domains_positive"),
         CheckConstraint("max_members IS NULL OR max_members > 0", name="max_members_positive"),
         CheckConstraint(
+            "max_mailboxes IS NULL OR max_mailboxes > 0", name="max_mailboxes_positive"
+        ),
+        CheckConstraint(
             "max_messages_per_month IS NULL OR max_messages_per_month > 0",
             name="max_messages_positive",
         ),
@@ -95,6 +98,7 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # NULL means unlimited for every limit below.
     max_domains: Mapped[int | None]
     max_members: Mapped[int | None]
+    max_mailboxes: Mapped[int | None]  # master inbox: connected mailboxes
     max_messages_per_month: Mapped[int | None]
     history_retention_days: Mapped[int | None]
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))

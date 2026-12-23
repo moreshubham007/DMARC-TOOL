@@ -33,6 +33,7 @@ class PlanOut(BaseModel):
     status: PlanStatus
     max_domains: int | None
     max_members: int | None
+    max_mailboxes: int | None
     max_messages_per_month: int | None
     history_retention_days: int | None
     sort_order: int
@@ -47,6 +48,7 @@ class CreatePlanRequest(BaseModel):
     status: PlanStatus = PlanStatus.DRAFT
     max_domains: int | None = Field(default=None, gt=0)
     max_members: int | None = Field(default=None, gt=0)
+    max_mailboxes: int | None = Field(default=None, gt=0)
     max_messages_per_month: int | None = Field(default=None, gt=0)
     history_retention_days: int | None = Field(default=None, gt=0)
     sort_order: int = Field(default=0, ge=0, le=1000)
@@ -63,6 +65,7 @@ class UpdatePlanRequest(BaseModel):
     status: PlanStatus | None = None
     max_domains: int | None = Field(default=None, gt=0)
     max_members: int | None = Field(default=None, gt=0)
+    max_mailboxes: int | None = Field(default=None, gt=0)
     max_messages_per_month: int | None = Field(default=None, gt=0)
     history_retention_days: int | None = Field(default=None, gt=0)
     sort_order: int | None = Field(default=None, ge=0, le=1000)
@@ -126,6 +129,8 @@ class PlanUsage(BaseModel):
     domains_limit: int | None
     members_used: int
     members_limit: int | None
+    mailboxes_used: int
+    mailboxes_limit: int | None
     max_messages_per_month: int | None
     history_retention_days: int | None
 

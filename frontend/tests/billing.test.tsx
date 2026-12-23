@@ -23,6 +23,7 @@ const pro: Plan = {
   status: "active",
   max_domains: 10,
   max_members: null,
+  max_mailboxes: 5,
   max_messages_per_month: null,
   history_retention_days: 365,
   sort_order: 0,
@@ -70,6 +71,7 @@ describe("platform billing page", () => {
 
     expect(await screen.findByText("10 domains")).toBeInTheDocument();
     expect(screen.getByText("365 days history")).toBeInTheDocument();
+    expect(screen.getByText("5 mailboxes")).toBeInTheDocument();
     // The two null limits read as "Unlimited", not as a blank or a zero.
     expect(screen.getAllByText("Unlimited")).toHaveLength(2);
     expect(screen.getByText("LAUNCH50")).toBeInTheDocument();
@@ -240,6 +242,7 @@ describe("platform billing page", () => {
         status: "active",
         max_domains: 10,
         max_members: null,
+        max_mailboxes: 5,
         max_messages_per_month: null,
         history_retention_days: 365,
       }),
@@ -305,6 +308,8 @@ const onPro: SubscriptionInfo = {
     domains_limit: 10,
     members_used: 1,
     members_limit: null,
+    mailboxes_used: 0,
+    mailboxes_limit: null,
     max_messages_per_month: null,
     history_retention_days: 365,
   },
@@ -383,6 +388,8 @@ describe("organization subscription panel", () => {
           domains_limit: null,
           members_used: 1,
           members_limit: null,
+          mailboxes_used: 0,
+          mailboxes_limit: null,
           max_messages_per_month: null,
           history_retention_days: null,
         },

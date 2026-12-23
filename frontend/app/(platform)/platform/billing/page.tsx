@@ -131,6 +131,7 @@ function PlanForm({ plan, onSaved }: { plan?: Plan; onSaved: () => void }) {
           status,
           max_domains: optionalInt(form.get("max_domains")),
           max_members: optionalInt(form.get("max_members")),
+          max_mailboxes: optionalInt(form.get("max_mailboxes")),
           max_messages_per_month: optionalInt(form.get("max_messages_per_month")),
           history_retention_days: optionalInt(form.get("history_retention_days")),
         },
@@ -207,6 +208,7 @@ function PlanForm({ plan, onSaved }: { plan?: Plan; onSaved: () => void }) {
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Max domains" name="max_domains" type="number" min={1} hint="Empty = unlimited" defaultValue={plan?.max_domains ?? undefined} />
         <Field label="Max members" name="max_members" type="number" min={1} hint="Empty = unlimited" defaultValue={plan?.max_members ?? undefined} />
+        <Field label="Max mailboxes" name="max_mailboxes" type="number" min={1} hint="Master inbox. Empty = unlimited" defaultValue={plan?.max_mailboxes ?? undefined} />
         <Field label="Messages / month" name="max_messages_per_month" type="number" min={1} hint="Empty = unlimited" defaultValue={plan?.max_messages_per_month ?? undefined} />
         <Field label="History (days)" name="history_retention_days" type="number" min={1} hint="Empty = unlimited" defaultValue={plan?.history_retention_days ?? undefined} />
       </div>
@@ -495,6 +497,7 @@ export default function PlatformBillingPage() {
                     <TableCell className="text-xs text-muted-foreground">
                       <div>{formatLimit(p.max_domains, "domains")}</div>
                       <div>{formatLimit(p.max_members, "members")}</div>
+                      <div>{formatLimit(p.max_mailboxes, "mailboxes")}</div>
                       <div>{formatLimit(p.max_messages_per_month, "msg/month")}</div>
                       <div>{formatLimit(p.history_retention_days, "days history")}</div>
                     </TableCell>

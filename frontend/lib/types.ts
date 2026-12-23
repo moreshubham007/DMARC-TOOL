@@ -447,6 +447,7 @@ export interface Plan {
   /** null means unlimited, for every limit below. */
   max_domains: number | null;
   max_members: number | null;
+  max_mailboxes: number | null;
   max_messages_per_month: number | null;
   history_retention_days: number | null;
   sort_order: number;
@@ -474,6 +475,8 @@ export interface PlanUsage {
   domains_limit: number | null;
   members_used: number;
   members_limit: number | null;
+  mailboxes_used: number;
+  mailboxes_limit: number | null;
   max_messages_per_month: number | null;
   history_retention_days: number | null;
 }

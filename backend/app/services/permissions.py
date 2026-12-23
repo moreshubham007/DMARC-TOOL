@@ -14,6 +14,11 @@ class Permission(StrEnum):
     DOMAINS_MANAGE = "domains:manage"
     DNS_CHECK_RUN = "dns:check"
     REPORTS_VIEW = "reports:view"
+    # Master inbox. Reading a mailbox also needs a grant for that mailbox
+    # (inbox_account_access); these only say who may connect, reply and manage access.
+    INBOX_CONNECT = "inbox:connect"
+    INBOX_REPLY = "inbox:reply"
+    INBOX_MANAGE = "inbox:manage"  # any mailbox's access, and remove any mailbox
     # Owner-only: granted only via MemberRole.OWNER's frozenset(Permission) below,
     # never added to _VIEW or the admin set.
     AUDIT_LOG_VIEW = "audit_log:view"
@@ -29,11 +34,15 @@ _VIEW = {
     Permission.REPORTS_VIEW,
 }
 
+_ANALYST = {Permission.DNS_CHECK_RUN, Permission.INBOX_CONNECT, Permission.INBOX_REPLY}
+
 ROLE_PERMISSIONS: dict[MemberRole, frozenset[Permission]] = {
     MemberRole.VIEWER: frozenset(_VIEW),
-    MemberRole.ANALYST: frozenset(_VIEW | {Permission.DNS_CHECK_RUN}),
+    MemberRole.ANALYST: frozenset(_VIEW | _ANALYST),
     MemberRole.ADMIN: frozenset(
-        _VIEW | {Permission.DNS_CHECK_RUN, Permission.DOMAINS_MANAGE, Permission.MEMBERS_MANAGE}
+        _VIEW
+        | _ANALYST
+        | {Permission.DOMAINS_MANAGE, Permission.MEMBERS_MANAGE, Permission.INBOX_MANAGE}
     ),
     MemberRole.OWNER: frozenset(Permission),
 }

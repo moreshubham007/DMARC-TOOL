@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.database.models import (
     Discount,
     Domain,
+    InboxAccount,
     Organization,
     OrganizationMember,
     Payment,
@@ -53,6 +54,7 @@ EXPIRY_GRACE_DAYS = 3
 TRIAL_REMINDER_DAYS = 3  # owners are emailed this many days before the trial ends
 DEFAULT_MAX_DOMAINS: int | None = 1
 DEFAULT_MAX_MEMBERS: int | None = 1
+DEFAULT_MAX_MAILBOXES: int | None = 1
 DEFAULT_MAX_MESSAGES_PER_MONTH: int | None = None
 DEFAULT_HISTORY_RETENTION_DAYS: int | None = None
 
@@ -63,6 +65,7 @@ class PlanLimits:
 
     max_domains: int | None
     max_members: int | None
+    max_mailboxes: int | None
     max_messages_per_month: int | None
     history_retention_days: int | None
     plan_name: str | None  # None when on the implicit free tier
@@ -71,6 +74,7 @@ class PlanLimits:
 FREE_TIER = PlanLimits(
     max_domains=DEFAULT_MAX_DOMAINS,
     max_members=DEFAULT_MAX_MEMBERS,
+    max_mailboxes=DEFAULT_MAX_MAILBOXES,
     max_messages_per_month=DEFAULT_MAX_MESSAGES_PER_MONTH,
     history_retention_days=DEFAULT_HISTORY_RETENTION_DAYS,
     plan_name=None,
@@ -80,6 +84,7 @@ FREE_TIER = PlanLimits(
 UNLIMITED = PlanLimits(
     max_domains=None,
     max_members=None,
+    max_mailboxes=None,
     max_messages_per_month=None,
     history_retention_days=None,
     plan_name=None,
@@ -151,6 +156,7 @@ def create_plan(
     status: PlanStatus = PlanStatus.DRAFT,
     max_domains: int | None = None,
     max_members: int | None = None,
+    max_mailboxes: int | None = None,
     max_messages_per_month: int | None = None,
     history_retention_days: int | None = None,
     sort_order: int = 0,
@@ -164,6 +170,7 @@ def create_plan(
         status=status,
         max_domains=max_domains,
         max_members=max_members,
+        max_mailboxes=max_mailboxes,
         max_messages_per_month=max_messages_per_month,
         history_retention_days=history_retention_days,
         sort_order=sort_order,
@@ -226,6 +233,7 @@ def update_plan(
     status: PlanStatus | None = None,
     max_domains: int | None | object = UNSET,
     max_members: int | None | object = UNSET,
+    max_mailboxes: int | None | object = UNSET,
     max_messages_per_month: int | None | object = UNSET,
     history_retention_days: int | None | object = UNSET,
     sort_order: int | None = None,
@@ -259,6 +267,7 @@ def update_plan(
         ("description", description),
         ("max_domains", max_domains),
         ("max_members", max_members),
+        ("max_mailboxes", max_mailboxes),
         ("max_messages_per_month", max_messages_per_month),
         ("history_retention_days", history_retention_days),
     ):
@@ -601,6 +610,7 @@ def limits_for(db: Session, organization_id: uuid.UUID) -> PlanLimits:
     return PlanLimits(
         max_domains=plan.max_domains,
         max_members=plan.max_members,
+        max_mailboxes=plan.max_mailboxes,
         max_messages_per_month=plan.max_messages_per_month,
         history_retention_days=plan.history_retention_days,
         plan_name=plan.name,
@@ -687,6 +697,26 @@ def enforce_domain_limit(db: Session, organization_id: uuid.UUID) -> None:
         raise ConflictError(
             f"Your plan allows {limits.max_domains} domain(s) and you have {current}. "
             "Upgrade your plan to add more."
+        )
+
+
+def enforce_mailbox_limit(db: Session, organization_id: uuid.UUID) -> None:
+    """Called before connecting a mailbox. Paused mailboxes count: they can be resumed."""
+    limits = limits_for(db, organization_id)
+    if limits.max_mailboxes is None:
+        return
+    current = (
+        db.scalar(
+            select(func.count())
+            .select_from(InboxAccount)
+            .where(InboxAccount.organization_id == organization_id)
+        )
+        or 0
+    )
+    if current >= limits.max_mailboxes:
+        raise ConflictError(
+            f"Your plan allows {limits.max_mailboxes} mailbox(es) and you have {current}. "
+            "Upgrade your plan to connect more."
         )
 
 
