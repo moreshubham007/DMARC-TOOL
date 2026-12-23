@@ -1,7 +1,7 @@
-import { Mail } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { BrandMark } from "@/components/common";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 // Public: outside the (app) and (auth) groups, so it needs no sign-in.
@@ -65,9 +65,7 @@ export default function PrivacyPage() {
       <div className="mx-auto max-w-3xl">
         <header className="mb-8 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5">
-            <span className="dark header-gloss flex size-9 items-center justify-center rounded-lg">
-              <Mail className="size-5" aria-hidden />
-            </span>
+            <BrandMark className="size-9 rounded-lg" />
             <span className="text-lg font-semibold tracking-tight">{PRODUCT}</span>
           </Link>
           <ThemeToggle />

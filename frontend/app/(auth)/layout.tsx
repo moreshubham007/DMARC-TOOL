@@ -1,7 +1,7 @@
-import { Mail } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { BrandMark } from "@/components/common";
 import { LoadingState } from "@/components/states";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -12,9 +12,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         <ThemeToggle />
       </div>
       <div className="mb-6 flex items-center gap-2.5">
-        <span className="dark header-gloss flex size-9 items-center justify-center rounded-lg">
-          <Mail className="size-5" aria-hidden />
-        </span>
+        <BrandMark className="size-9 rounded-lg" />
         <span className="text-lg font-semibold tracking-tight">Inbox Fairy</span>
       </div>
       <div className="animate-in fade-in slide-in-from-bottom-2 w-full max-w-sm rounded-xl border bg-card p-6 shadow-lg shadow-primary/5 duration-300">

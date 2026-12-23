@@ -1,11 +1,26 @@
 "use client";
 
-import { Check, ChevronLeft, ChevronRight, Copy, type LucideIcon } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Mail, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { formatExact } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+/** The product's logo mark. Size it with a size-* class; the icon scales with it. */
+export function BrandMark({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground shadow-sm",
+        className,
+      )}
+    >
+      <Mail className="size-[55%]" aria-hidden />
+    </span>
+  );
+}
 
 export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);

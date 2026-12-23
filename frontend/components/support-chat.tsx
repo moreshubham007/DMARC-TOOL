@@ -187,7 +187,7 @@ export function SupportChat() {
           aria-label="Support chat"
           className="animate-in fade-in zoom-in-95 slide-in-from-bottom-2 origin-bottom-right duration-200 fixed right-4 bottom-20 z-40 flex h-[min(32rem,calc(100dvh-7rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-card shadow-2xl"
         >
-          <header className="dark header-gloss flex items-center gap-1 px-2 py-2">
+          <header className="flex items-center gap-1 border-b px-2 py-2">
             {view !== "list" && (
               <Button variant="ghost" size="icon-sm" onClick={() => setView("list")} aria-label="Back to conversations">
                 <ChevronLeft />

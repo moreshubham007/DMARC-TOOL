@@ -1,11 +1,12 @@
 "use client";
 
-import { Building2, CreditCard, LifeBuoy, Mail, Megaphone, ShieldAlert, Users } from "lucide-react";
+import { Building2, CreditCard, LifeBuoy, Megaphone, ShieldAlert, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect } from "react";
 
 import { useAuth } from "@/components/auth-provider";
+import { BrandMark } from "@/components/common";
 import { ErrorState, LoadingState } from "@/components/states";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -70,10 +71,10 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen">
-      <header className="dark header-gloss flex items-center justify-between gap-4 border-b px-4 py-3 md:px-8">
+      <header className="flex items-center justify-between gap-4 border-b bg-sidebar px-4 py-3 md:px-8">
         <div className="flex items-center gap-6">
-          <span className="flex items-center gap-2 font-semibold">
-            <Mail className="size-5" aria-hidden />
+          <span className="flex items-center gap-2 font-semibold tracking-tight">
+            <BrandMark className="size-6" />
             Inbox Fairy
             <span className="rounded bg-foreground px-1.5 py-0.5 text-xs font-medium text-background">
               Platform admin

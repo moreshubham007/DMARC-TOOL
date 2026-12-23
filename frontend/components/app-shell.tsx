@@ -26,6 +26,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
+import { BrandMark } from "@/components/common";
 import { ANNOUNCEMENT_KINDS } from "@/components/status";
 import { SupportChat } from "@/components/support-chat";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -236,7 +237,7 @@ function OrgSwitcher({ collapsed = false }: { collapsed?: boolean }) {
           className={cn("h-auto w-full justify-between gap-2 px-2 py-1.5", collapsed && "justify-center px-1")}
           title={collapsed ? currentOrg?.name : undefined}
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground uppercase">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold text-foreground uppercase ring-1 ring-border">
             {currentOrg?.name.charAt(0) ?? "?"}
           </span>
           <span className={cn("min-w-0 flex-1 text-left", collapsed && "sr-only")}>
@@ -491,7 +492,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {me.unacknowledged_updates > 0 && !isActive("/updates") && (
         <UpdatesBanner count={me.unacknowledged_updates} />
       )}
-      <header className="dark header-gloss sticky top-0 z-30 flex h-12 items-center gap-2 border-b px-2 md:px-4">
+      <header className="sticky top-0 z-30 flex h-12 items-center gap-2 border-b bg-sidebar px-2 md:px-4">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -504,8 +505,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         >
           {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </Button>
-        <span className="flex items-center gap-2 font-semibold text-foreground">
-          <Mail className="size-5" aria-hidden />
+        <span className="flex items-center gap-2 font-semibold tracking-tight text-foreground">
+          <BrandMark className="size-6" />
           Inbox Fairy
         </span>
         <span className="ml-auto text-xs text-muted-foreground">{ROLE_LABELS[currentOrg.role]}</span>
