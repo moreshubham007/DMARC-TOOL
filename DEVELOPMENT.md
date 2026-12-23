@@ -20,10 +20,13 @@ Record of what has been built, per phase, and the decisions made along the way.
 | 5     | Parser and normalized report storage | Done        | 2026-12-04 |
 | 6     | Analytics APIs                       | Done        | 2026-12-04 |
 | 7     | Frontend dashboard                   | Done        | 2026-12-04 |
-| 8     | Production hardening                 | Next        |            |
+| 8     | Production hardening                 | Done        | 2026-12-06 |
 | —     | Owner danger zone (additional, not a plan phase) | Done | 2026-12-04 |
 | —     | Platform admin panel (additional, not a plan phase) | Done | 2026-12-04 |
 | —     | Subscription plans, discounts and Razorpay payments (additional) | Done | 2026-12-05 |
+| —     | SMTP TLS reports (additional) | Done | 2026-12-23 |
+| —     | Reporting address set by the platform admin (additional) | Done | 2026-12-23 |
+| —     | SPF and DKIM health, sender names, path to `p=reject` (additional) | Done | 2026-12-23 |
 
 ---
 
@@ -2024,3 +2027,167 @@ Failure tests during load:
   live keys).
 - [ ] Celery workers default to one process per CPU core, each with its own database pool;
   on a large server set `--concurrency` to keep PostgreSQL connections in check.
+
+---
+
+## Additional: SMTP TLS reports (TLS-RPT) (2026-12-23)
+
+Receivers such as Google and Microsoft send a daily JSON report (RFC 8460) on whether their
+mail to a domain's MX servers was encrypted, and why not when it failed. These reports now
+arrive in the same shared mailbox as DMARC reports. TLS-RPT moved into scope from
+PROJECT_PLAN §1.3.
+
+### What was built
+
+- **Ingestion** (`ingestion/mime.py`, `ingestion/safety.py`): `application/tlsrpt+gzip` and
+  `application/tlsrpt+json` attachments are accepted, with the same size and decompression
+  limits as DMARC files. A JSON file without the RFC 8460 required fields is rejected as
+  `not_tls_report`.
+- **Parsing** (`parser/tls_report.py`): parsedmarc validates the JSON. Then the same domain,
+  date and size rules as DMARC reports (`parser/validator.py`) apply, so a report is stored
+  whole or not at all.
+- **Owner:** the policy domain in the report picks the organization, and only domains
+  already verified through their DMARC record are accepted (`ingestion/domain_owner.py`),
+  as for DMARC reports.
+- **Data** (migration `7719bba77631`, `models/report.py` `TlsReport`): `tls_reports`,
+  unique on organization, domain, reporter and report ID, so a report sent twice is
+  stored once. Failure details are kept as JSONB.
+- **API** (`services/tls_report_service.py`): `GET /tls-reports/summary` and
+  `GET /tls-reports` (paged), with the same period and domain filters as the other
+  analytics.
+- **UI:** Monitor → TLS reports shows connection totals, the most common failures with a
+  plain-English reason and the MX host, and each report. The domain setup page lists the
+  optional `_smtp._tls` TXT record with our address in `rua=`.
+
+### Verification (2026-12-23)
+
+- Backend `tests/test_tls_reports.py`, plus updated ingestion and parser tests. New fixture
+  `tests/fixtures/reports/google-tlsrpt.json` (MTA-STS policy, three failure types).
+- Frontend `tests/tls-reports.test.tsx`.
+
+### Known issues and follow-ups
+
+- [ ] The `_smtp._tls` record is not checked in DNS (it is optional).
+- [ ] No hosted MTA-STS policy (PROJECT_PLAN §20.3).
+
+---
+
+## Additional: Reporting address set by the platform admin (2026-12-23)
+
+Every customer publishes one shared address in `rua=`. Before the billing release each
+domain had its own `reports+<token>@` address; those are still accepted. A platform admin
+can now change the shared address from Platform → Settings, without a redeploy.
+
+### What was built
+
+- **Data** (migration `2e431b0f75fd`, `models/domain.py` `ReportingAddress`):
+  `reporting_addresses` is a global table (not tenant-owned). It holds every address ever
+  used, with exactly one marked current (partial unique index), all stored lowercase.
+- **Rules** (`services/reporting_addresses.py`): until an admin sets one, the address is
+  `REPORTING_LOCAL_PART@REPORTING_DOMAIN` from the environment. After a change, earlier
+  addresses stay accepted: the collector takes reports sent to any of them, and a domain
+  whose DMARC record still names an old one still verifies. Every change is audited
+  (`platform.reporting_address_changed`).
+- **Customers:** the setup page shows the current address in the DMARC and SMTP TLS
+  records and in the authorization record name. If their record still has an old address,
+  the page says "Our reporting address has changed".
+- **API and UI:** `GET/PUT /platform/reporting-address`; Platform → Settings.
+
+### Before changing the address
+
+- The mailbox is still `IMAP_*` in the environment. The new address must deliver into it.
+- If the new address is on another domain, publish the external reporting authorization
+  record there too: `*._report._dmarc.<new domain> TXT "v=DMARC1"` (Phase 3).
+
+### Verification (2026-12-23)
+
+- Backend `tests/test_reporting_addresses.py`; frontend `tests/platform-settings.test.tsx`.
+- The running API was checked with a temporary platform admin, and the existing
+  addresses were restored afterwards.
+
+### Known issues and follow-ups
+
+- [ ] Old addresses are accepted for good; there is no way to retire one from the UI.
+
+---
+
+## Additional: SPF and DKIM health, sender names, path to `p=reject` (2026-12-23)
+
+PROJECT_PLAN §20.2 items 1 to 3 (without the overall score or BIMI).
+
+### SPF and DKIM health (`services/dns/spf.py`, `services/dns/dkim.py`)
+
+- These run with every DNS check, both scheduled and "Check now". They are stored as
+  `dns_checks` rows of type `spf` and `dkim`, with a new `findings` list (JSONB). They are
+  information only: they never change a domain's verification or status.
+- **SPF**, on the domain itself: follows `include` and `redirect` and counts DNS lookups
+  against the limit of 10 (RFC 7208).
+  - Problems: more than 10 lookups, `+all` or a bare `all`, a broken include, a loop, an
+    unknown term, more than one SPF record.
+  - Warnings: 8 to 10 lookups, `?all`, no `all`, `ptr`.
+- **DKIM**, with no selectors to type in: the check takes the selectors that signed for the
+  domain or its subdomains in the last 30 days of reports (`dkim_selectors_seen` in
+  `domain_service.py`, up to 10, most mail first). It looks up
+  `<selector>._domainkey.<signing domain>` and reads the key size with `cryptography`.
+  - Problems: no key, a revoked key (empty `p=`), RSA under 1024 bits.
+  - Warnings: 1024 to 2047 bits, testing mode (`t=y`), an unknown key type.
+- **API:** `GET /domains/{id}/email-health` returns the latest SPF check and the DKIM
+  checks run with it. Findings also appear in the DNS check history.
+
+### Sender names (`services/sender_names.py`)
+
+- An IP is named only from **forward-confirmed** reverse DNS: the PTR name must resolve back
+  to the same IP, so a sender cannot pass itself off as someone else. The hostname is
+  matched against parsedmarc's list of about 38,000 known services, which gives a name and
+  a category such as "Email Provider". An unknown host is named by its base domain.
+  Without a confirmed name the IP shows as "Not identified".
+- **Data** (migration `7fcd3c4441a4`, `models/sender.py`): `sender_names` is global, one
+  row per IP and not per tenant, because the name is public DNS data. Processing a report
+  queues its new IPs. The Celery beat task `name_senders` names 25 a minute and refreshes
+  each one every 30 days. The migration queued the IPs already in `dmarc_records`.
+- **UI:** names show on Sending sources, a source's page and the dashboard's top IPs.
+- parsedmarc's own loader for that list fails on Windows (it reads the file in the system
+  code page), so the CSV is read directly as UTF-8.
+
+### Path to `p=reject` (`services/policy_guide.py`)
+
+- **Steps:** publish a record, `p=none`, `p=quarantine`, `p=reject`, then `sp=reject` for
+  subdomains. A `pct` below 100 is raised to 100 before the next policy step.
+- **Data used:** the last 30 days of reports, within the plan's history limit. "Your
+  senders" are the senders with any DMARC-passing mail. The rest (spoofers, forwarders)
+  are counted separately and don't hold the domain back.
+- **When it suggests the next record:** only when all three of these hold:
+  - at least 14 days with reports;
+  - at least 98% of your own senders' mail passing;
+  - 14 days since the current policy was first seen in the DNS check history.
+
+  Otherwise it says which condition is missing and lists up to 5 senders to fix first.
+- **The suggested record** changes only `p=` or `sp=` and drops `pct=`; every other tag is
+  kept. We never change DNS.
+- **API:** `GET /domains/{id}/policy-guide`, for any role that can view reports. The domain
+  page's policy card is now this guide, followed by an SPF and DKIM card.
+
+### Verification (2026-12-23)
+
+- Backend:
+  - `tests/test_email_health_units.py`: SPF counting and findings, DKIM key sizes and
+    selector rules, sender naming.
+  - `tests/test_deliverability.py`: names queued from a report, the beat task, the sources
+    API, a DNS check with SPF and DKIM, every guide step, tenant scoping.
+  - The full suite passed: 437 tests.
+- Frontend `tests/deliverability.test.tsx`; the full suite passed: 102 tests.
+- Live DNS:
+  - SPF: google.com uses 1 lookup; github.com uses 10 (warning).
+  - DKIM: a GitHub key read as RSA 2048.
+  - Reverse DNS: 8.8.8.8 resolves to `dns.google`, which resolves back to the IP.
+- In the browser: the domain page in each guide state, Sending sources and the dashboard,
+  checked as a viewer. This found two display bugs, both fixed: DKIM rows in the history
+  without their selector, and `sp`/`pct` values shown for a domain with no record.
+
+### Known issues and follow-ups
+
+- [ ] SPF is checked on the domain only, not on subdomains that send mail.
+- [ ] The guide doesn't suggest a gradual `pct=` rollout; it moves to quarantine at 100%.
+- [ ] Sending sources are listed per IP, with no grouping by sender.
+- [ ] Naming 25 IPs a minute means a large backlog takes a while after the first deploy.
+- [ ] No alert when a check finds a new problem (§20.2 item 5).

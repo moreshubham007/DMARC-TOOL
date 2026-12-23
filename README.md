@@ -5,7 +5,7 @@ A multi-tenant SaaS for collecting and analysing DMARC aggregate (RUA) reports.
 > **Read [PROJECT_PLAN.md](PROJECT_PLAN.md) first.** It is the source of truth for scope,
 > architecture, security rules and the phase checklist.
 
-**Current phase:** Phases 0-8 done; the next step is the first deployment to a real server.
+**Current phase:** Phases 0-8 done; production has run since 2026-12-06.
 Features added outside the phase sequence are listed below.
 [DEVELOPMENT.md](DEVELOPMENT.md) records what has been built, decisions made and open follow-ups.
 Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.md](DEPLOYMENT.md).
@@ -17,6 +17,15 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
 - **Domains:** add a domain to get its reporting address and DNS instructions (with a
   suggested DMARC record for domains that have none), check DNS, disable and re-enable a
   domain, and delete one permanently (owner only).
+- **Path to `p=reject`** (each domain's page): a step-by-step guide from `p=none` to
+  `p=reject`. It suggests the next record to publish once there are 14 days of reports,
+  98% of the domain's own senders' mail passes DMARC and the last policy change has had
+  two weeks to settle. Until then it says what is missing and lists the senders to fix
+  first.
+- **SPF and DKIM health** (each domain's page): every DNS check also checks SPF (the
+  10-lookup limit, `+all`, broken includes) and the DKIM key of every selector seen in the
+  last 30 days of reports (missing, revoked, weak or test keys). Each problem comes with
+  what to fix in plain words.
 - **Dashboard:** an authentication health rating (healthy, needs attention or at risk)
   with the pass rate and its trend, and a "Things to look at" list linking to what
   needs fixing (failing mail, domains waiting for DNS setup or reports, domains not
@@ -25,6 +34,12 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   each domain's DNS, policy and pass rate, the top sending IPs and the newest reports.
   Pages you have already opened show their last data at once while fresh data loads.
 - **Reports and analytics:** aggregate reports, sending sources and the ingestion log.
+  Each sending IP is named after the service that sent from it (for example Google or
+  SendGrid), from its reverse DNS.
+- **TLS reports:** SMTP TLS reports (TLS-RPT) from receivers such as Google and Microsoft:
+  how many connections to your mail servers were encrypted and, when not, why, in plain
+  English. Publish the optional `_smtp._tls` record from the domain's setup page to get
+  them.
 - **Team:** invite members and give them a role (see *Roles and access*).
 - **Billing** (Settings → Billing): see the current plan and usage, pick a plan, apply a
   discount code, and pay through Razorpay in **rupees or dollars**, whichever the customer
@@ -39,10 +54,11 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   support inbox; the team answers by replying to the email, and the reply appears in the
   chat. Replies are promised within 4 hours.
 - **Danger zone** (owner only): audit log and ownership transfer.
-- **Layout:** a glossy black header bar across the top (also on the platform admin
+- **Layout:** a flat, light header bar across the top (also on the platform admin
   pages). The side navigation groups its links (Monitor, Manage, Settings), has an
-  organization switcher at the top, and collapses to an icon rail with the header button
-  or **Ctrl+B**; the browser remembers the choice.
+  organization switcher at the top and a highlight that slides to the current page, and
+  collapses to an icon rail with the header button or **Ctrl+B**; the browser remembers
+  the choice.
 - **Light, dark or system theme:** switch with the theme button in the header; "system"
   follows the operating system and the choice is remembered.
 
@@ -57,6 +73,11 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   acknowledged each one and who hasn't.
 - **Support:** every request and case with its status and reply-due time; overdue ones
   are flagged and the team gets one reminder email. Read conversations and close them.
+- **Settings:** change the reporting address every customer publishes in the `rua=` of
+  their DMARC and TLS records. Earlier addresses stay accepted and keep verifying domains,
+  so reports keep arriving while customers update their DNS; their setup page tells them
+  about the change. `REPORTING_LOCAL_PART` and `REPORTING_DOMAIN` only set the first
+  address.
 
 **Production and operations** (Phase 8; how-to in [DEPLOYMENT.md](DEPLOYMENT.md)):
 
@@ -237,18 +258,19 @@ sends `/api/*` straight to FastAPI instead.
 ### 5. Background services
 
 Optional for most UI work, but **required** for support chat replies, scheduled DNS
-rechecks, overdue-support reminders, re-sending stuck report jobs and deleting expired raw
-files. Run each in its own terminal from `backend/` with the venv active:
+rechecks, naming sending IPs, overdue-support reminders, re-sending stuck report jobs and
+deleting expired raw files. Run each in its own terminal from `backend/` with the venv
+active:
 
 ```bash
-# Celery worker: DNS checks and re-sending undispatched jobs
+# Celery worker: DNS checks, naming sending IPs and re-sending undispatched jobs
 celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo is required on Windows
 
 # Celery worker: report parsing (separate queue so parsing can be scaled on its own)
 celery -A app.workers.celery_app worker -Q parsing -l info -P solo
 
-# Celery beat: the schedule (DNS rechecks, job re-dispatch, support replies and
-# reminders, raw file retention)
+# Celery beat: the schedule (DNS rechecks, sender naming, job re-dispatch, support
+# replies and reminders, raw file retention)
 celery -A app.workers.celery_app beat -l info
 
 # Mailbox collector: needs IMAP_HOST, IMAP_USERNAME and IMAP_PASSWORD in .env
@@ -263,9 +285,11 @@ Parse jobs go to the `parsing` queue. On Linux, drop `-P solo` so the parser tim
 (120 s) is enforced. `-P solo` is only needed on Windows, where time limits don't apply.
 
 **Mailbox requirements** (production): a mailbox used *only* for reports (the collector
-marks messages as read), IMAP over TLS on port 993, delivery of every
-`reports+<anything>@<REPORTING_DOMAIN>` address into it, and a provider that adds the
-envelope recipient in the header named by `IMAP_RECIPIENT_HEADER`. Details are in
+marks messages as read), IMAP over TLS on port 993, delivery of the reporting address into
+it (and of earlier ones, including the `reports+<tag>@<REPORTING_DOMAIN>` addresses issued
+before there was one shared address), and a provider that adds the envelope recipient in
+the header named by `IMAP_RECIPIENT_HEADER`. Before changing the address under
+Platform → Settings, make sure the new one delivers to this mailbox. Details are in
 [DEVELOPMENT.md](DEVELOPMENT.md) under Phase 4.
 
 ## Database migrations

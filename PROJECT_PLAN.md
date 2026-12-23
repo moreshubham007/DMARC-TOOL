@@ -42,7 +42,8 @@ Deliver a secure SaaS application where customers can:
 -   Managed email/password authentication.
 -   Domain onboarding and DNS discovery.
 -   One shared reporting address; reports are attributed by the domain
-    inside each report, gated on DNS-verified ownership.
+    inside each report, gated on DNS-verified ownership. The platform
+    admin can change the address; earlier ones stay accepted.
 -   Centralized inbound mailbox using IMAP polling initially.
 -   Email attachment extraction for XML, ZIP and GZIP.
 -   Safe report processing with `parsedmarc`.
@@ -56,6 +57,11 @@ Deliver a secure SaaS application where customers can:
     history retention). Plans are assigned manually first; Razorpay
     payments follow. (Moved in from §1.3 by the product owner,
     2026-12-05.)
+-   SMTP TLS report (TLS-RPT) ingestion and analysis. (Moved in from
+    §1.3 by the product owner, 2026-12-23.)
+-   SPF and DKIM health checks, sending IPs named from reverse DNS, and
+    a step-by-step guide to `p=reject`. (Moved in from §20.2 by the
+    product owner, 2026-12-23.)
 -   Docker-based local development and initial deployment.
 
 ### 1.3 Explicitly out of scope for v1
@@ -67,7 +73,7 @@ scope:
 -   SPF flattening or SPF management.
 -   DKIM key generation or rotation.
 -   BIMI management.
--   MTA-STS / TLS-RPT analysis.
+-   MTA-STS (hosted policies). TLS-RPT moved to §1.2 on 2026-12-23.
 -   AI-based threat detection.
 -   Kubernetes or microservices.
 -   ClickHouse, Kafka or Elasticsearch.
@@ -1344,11 +1350,13 @@ prices.
 
 1.  Authentication health score per domain: SPF (including the
     10-lookup limit), DKIM key strength, DMARC, BIMI readiness (§1.3
-    for BIMI).
+    for BIMI). *SPF and DKIM checks done 2026-12-23; no overall score
+    or BIMI yet.*
 2.  Sender inventory: name each sending service from report IPs and
-    DKIM selectors, marked aligned or not aligned.
+    DKIM selectors, marked aligned or not aligned. *Naming from report
+    IPs done 2026-12-23; not from DKIM selectors, no aligned marking.*
 3.  Path to `p=reject`: a step-by-step policy advisor showing what
-    blocks the next step.
+    blocks the next step. *Done 2026-12-23.*
 4.  Bulk-sender compliance check (Google, Yahoo, Microsoft) with a PDF
     report.
 5.  Alerts: authentication breaks, a new unknown sender, a DNS record
@@ -1361,7 +1369,8 @@ prices.
 7.  Gmail spam rate from Google Postmaster Tools v2 per domain; alert
     above 0.1% (Gmail's limit is 0.3%).
 8.  Microsoft SNDS IP reputation.
-9.  TLS-RPT ingestion and hosted MTA-STS policies (§1.3).
+9.  TLS-RPT ingestion and hosted MTA-STS policies (§1.3). *TLS-RPT
+    ingestion done 2026-12-23; hosted MTA-STS not.*
 
 ### 20.4 Active testing (later, or through a partner)
 

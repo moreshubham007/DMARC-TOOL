@@ -58,6 +58,10 @@ Check that nothing is left unfilled; this should print nothing:
 grep -nE "replace-me|^SMTP_HOST=$|example\.com" .env.production
 ```
 
+- `REPORTING_LOCAL_PART` and `REPORTING_DOMAIN` only set the first reporting address. Once
+  a platform admin saves one under Platform → Settings, that one is used and editing these
+  two settings changes nothing. The new address must deliver to the same mailbox
+  (`IMAP_*`).
 - Use the same password in `POSTGRES_PASSWORD` and inside `DATABASE_URL`.
 - **Postgres takes its password only once**, when the first `up` creates its volume.
   Changing `POSTGRES_PASSWORD` afterwards does not change the database's password. To change
