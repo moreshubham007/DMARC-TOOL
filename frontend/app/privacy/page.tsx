@@ -6,11 +6,12 @@ import { ThemeToggle } from "@/components/theme-toggle";
 
 // Public: outside the (app) and (auth) groups, so it needs no sign-in.
 // Keep in step with the backend: cookie names and lifetimes (core/config.py, api/v1/auth.py),
-// raw report retention (raw_report_retention_days), backups (deploy/backup, BACKUP_KEEP_DAYS)
-// and the log size cap (x-logging in docker-compose.prod.yml).
+// raw report retention (raw_report_retention_days), backups (deploy/backup, BACKUP_KEEP_DAYS),
+// the log size cap (x-logging in docker-compose.prod.yml), the copied mail's history
+// (inbox_history_days) and the AI providers (backend/app/inbox/ai.py).
 const PRODUCT = "Inbox Fairy";
 const CONTACT = "support@voltradix.com";
-const UPDATED = "11 December 2026";
+const UPDATED = "23 December 2026";
 
 export const metadata: Metadata = {
   title: "Privacy and cookies",
@@ -77,7 +78,7 @@ export default function PrivacyPage() {
             <p>Last updated {UPDATED}</p>
             <p>
               {PRODUCT} (app.voltradix.com) helps organizations check that the email sent from their domains is
-              authenticated. This page explains what we collect, why we need it, how long we keep it, and the
+              authenticated, and read and answer the mail of their own mailboxes in one inbox. This page explains what we collect, why we need it, how long we keep it, and the
               cookies we use. If you have a question, email {email}.
             </p>
           </div>
@@ -95,6 +96,17 @@ export default function PrivacyPage() {
                 reports that mail providers send about mail that uses those domains. These reports list sending IP
                 addresses, domain names, message counts and the results of SPF, DKIM and DMARC checks. They do not
                 contain the content of any email or the addresses of its recipients.
+              </li>
+              <li>
+                <strong>Mailboxes you connect to the master inbox.</strong> The mailbox&apos;s address and server
+                settings, and what we need to sign in to it: an app password, or a sign-in token from Google or
+                Microsoft. We keep a copy of the mail in all of its folders from the last 90 days: senders,
+                recipients, subjects, dates, the text of each message, and the names and sizes of attachments. We
+                don&apos;t keep the attachments themselves; we fetch one from your mailbox when you download it.
+              </li>
+              <li>
+                <strong>AI reply summaries, if your organization turns them on.</strong> A short summary and a
+                label for each new reply, and your organization&apos;s own AI provider key if it uses one.
               </li>
               <li>
                 <strong>Support conversations.</strong> What you write to our support team, our replies, and the
@@ -117,6 +129,10 @@ export default function PrivacyPage() {
           <Section title="Why we use it">
             <ul>
               <li>To provide the service you signed up for: your dashboard, reports and support.</li>
+              <li>
+                To show the mail of the mailboxes you connect, send the replies you write and, if your organization
+                turns them on, summarize new replies.
+              </li>
               <li>
                 To send the emails the service needs: email verification, password resets, invitations, notices
                 that your trial is ending, and replies to your support requests.
@@ -152,11 +168,44 @@ export default function PrivacyPage() {
                 <strong>Our email delivery service</strong> sends our emails to you.
               </li>
               <li>
+                <strong>AI providers</strong>, only if your organization turns on AI reply summaries. For each new
+                reply, the provider receives its sender, subject and new text (not the earlier messages quoted
+                below it) and sends back the summary. With Inbox Fairy AI the provider is Anthropic. With your
+                organization&apos;s own key, it is the provider you chose: Anthropic, OpenAI, xAI or Groq. Each of
+                them says in its API terms that it does not use data sent through its API to train its models.
+              </li>
+              <li>
+                <strong>Google and Microsoft</strong>, when you connect a Gmail, Google Workspace or Microsoft 365
+                mailbox by signing in with them. We use that access only to copy the mailbox&apos;s mail, keep read
+                and flag changes in step, and send the replies you write. You can end it at any time by removing
+                the mailbox here, or in your Google or Microsoft account settings.
+              </li>
+              <li>
                 <strong>Our own support staff</strong> can see your account and organization data when they need
-                to, for example to answer a support request.
+                to, for example to answer a support request. They do not read the mail in your connected mailboxes
+                unless you ask them to, it is needed for security, or the law requires it.
               </li>
             </ul>
             <p>We share data with others only when the law requires it.</p>
+          </Section>
+
+          <Section title="Data from Google accounts">
+            <p>
+              {PRODUCT}&apos;s use and transfer to any other app of information received from Google APIs will adhere
+              to the{" "}
+              <a
+                href="https://developers.google.com/terms/api-services-user-data-policy"
+                className="text-foreground underline underline-offset-4"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Google API Services User Data Policy
+              </a>
+              , including the Limited Use requirements. We use mail from Google accounts only to show it to you,
+              send your replies and, if your organization turns them on, make AI reply summaries. We never use it
+              to develop, improve or train AI or machine learning models, never sell it, and never use it for
+              advertising.
+            </p>
           </Section>
 
           <Section title="How long we keep it">
@@ -166,6 +215,11 @@ export default function PrivacyPage() {
                 how much report history you can view.
               </li>
               <li>The original report files that mail providers send: 90 days, then they are deleted.</li>
+              <li>
+                Mail copied from your mailboxes: 90 days after it arrived, then it is deleted. Removing a mailbox
+                deletes its copy and its sign-in details at once.
+              </li>
+              <li>AI reply summaries: as long as the message they summarize.</li>
               <li>Sign-in sessions: they end after 72 hours without use, and after 14 days at most.</li>
               <li>
                 Links we email you: email verification links expire after 48 hours, password reset links after 1
@@ -195,8 +249,12 @@ export default function PrivacyPage() {
 
           <Section title="How we protect it">
             <p>
-              All traffic uses HTTPS. Passwords and sign-in tokens are stored only as one-way hashes. Each
-              organization sees only its own data, and member roles control what each person can change.
+              All traffic uses HTTPS. Your password and the sign-in tokens we issue are stored only as one-way
+              hashes. Mailbox passwords, Google and Microsoft sign-in tokens and AI provider keys are encrypted,
+              because we need them to connect for you, and they are never shown again. Each organization sees
+              only its own data, member roles control what each person can change, and the mail of a connected
+              mailbox is visible only to the members it is shared with. Email is cleaned of scripts before it is
+              shown, and images from the web stay blocked until you choose to show them.
             </p>
           </Section>
 

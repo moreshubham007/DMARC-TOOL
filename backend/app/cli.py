@@ -189,7 +189,8 @@ def main(argv: list[str] | None = None) -> int:
     retry.add_argument("--error-code", help="Every failed job with this error code")
 
     sub.add_parser(
-        "rotate-mailbox-keys", help="Re-encrypt mailbox sign-in details with the first key"
+        "rotate-mailbox-keys",
+        help="Re-encrypt mailbox sign-in details and AI keys with the first key",
     )
 
     args = parser.parse_args(argv)

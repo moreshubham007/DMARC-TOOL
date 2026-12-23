@@ -114,6 +114,13 @@ services:
     command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "parsing", "-l", "info"]
     healthcheck: *celery-health
 
+  # Master inbox: mailbox sync, flags, Sent copies of replies and AI summaries. The work is
+  # mostly waiting on mail servers and AI providers, so one process runs 8 threads.
+  worker-mailsync:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "mailsync", "-P", "threads", "-c", "8", "-l", "info"]
+    healthcheck: *celery-health
+
   beat:
     <<: *backend
     command: ["celery", "-A", "app.workers.celery_app", "beat", "-l", "info", "--schedule", "/tmp/celerybeat-schedule"]

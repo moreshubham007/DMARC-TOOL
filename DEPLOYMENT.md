@@ -11,6 +11,7 @@ Production runs on **one Linux server** with Docker Compose
 | `migrate` | Runs `alembic upgrade head`, then exits; `api` starts only if it succeeds | no |
 | `api` | FastAPI | no |
 | `worker`, `worker-parsing` | Celery workers (`default` and `parsing` queues) | no |
+| `worker-mailsync` | Celery worker for the master inbox (`mailsync` queue): mailbox sync and AI reply summaries (section 13) | no |
 | `beat` | Celery beat (scheduled jobs) | no |
 | `collector` | Reads the report mailbox over IMAP | no |
 | `backup` | Daily database dump + raw report files into `./backups`, each test-restored | no |
@@ -45,13 +46,14 @@ sed -i \
   -e "s|^REPORTING_TOKEN_SECRET=.*|REPORTING_TOKEN_SECRET=$(openssl rand -hex 32)|" \
   -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$DB_PASS|" \
   -e "s|^DATABASE_URL=.*|DATABASE_URL=postgresql+psycopg://dmarc:$DB_PASS@postgres:5432/dmarc|" \
-  -e "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)|" \
+  -e "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)|"   -e "s|^MAILBOX_ENCRYPTION_KEYS=.*|MAILBOX_ENCRYPTION_KEYS=$(openssl rand -base64 32 | tr '+/' '-_')|" \
   .env.production
 ```
 
 Then edit the rest by hand (`nano .env.production`): `APP_DOMAIN`, `FRONTEND_BASE_URL`
 (`https://` + your domain), `CORS_ORIGINS`, `REPORTING_DOMAIN`, `LETSENCRYPT_EMAIL`,
-`ALERT_EMAIL`, the `SMTP_*` settings, and the Razorpay and mailbox settings.
+`ALERT_EMAIL`, the `SMTP_*` settings, and the Razorpay and mailbox settings. The master
+inbox's optional Google, Microsoft and AI settings are in section 13.
 Check that nothing is left unfilled; this should print nothing:
 
 ```bash
@@ -265,7 +267,7 @@ kept forever, so keep this cap. A change to it applies when containers are recre
 `$COMPOSE up -d` does that for every service whose settings changed, and deletes the old
 containers' logs with them.
 
-Health checks: `api` (database and Redis reachable), `frontend`, both Celery workers
+Health checks: `api` (database and Redis reachable), `frontend`, the three Celery workers
 (`inspect ping`), and `collector` (its loop has run in the last 20 minutes). `$COMPOSE ps`
 shows each one's state.
 
@@ -308,7 +310,7 @@ that backup is lost.
 
 ```bash
 ls backups/                                   # pick a stamp, e.g. 20261206T020000Z
-$COMPOSE stop nginx api worker worker-parsing beat collector
+$COMPOSE stop nginx api worker worker-parsing worker-mailsync beat collector
 $COMPOSE exec backup sh /scripts/restore.sh 20261206T020000Z
 $COMPOSE up -d                                # migrate brings an older schema up to date
 ```
@@ -354,6 +356,9 @@ them fails again. Jobs whose raw file was already deleted (section 11) are skipp
 | Parsed reports, records and analytics | indefinitely (a plan's history limit only hides older data; there is no organization deletion yet) |
 | Attachment rows (hash, size, status) | with the reports, so a deleted file is still accounted for |
 | Full report emails | never stored; only their attachments |
+| Mail copied from customers' mailboxes (master inbox) | `INBOX_HISTORY_DAYS` (default 90) after it arrived, then deleted by a daily job. Removing a mailbox deletes its copy and saved sign-in at once |
+| Attachments of that mail | never stored; fetched from the mailbox on each download |
+| AI reply summaries | with the message they summarize |
 | Backups | `BACKUP_KEEP_DAYS` (section 8), so a deleted raw file stays in backups that long |
 
 Files not parsed yet, or with a job queued or running, are never deleted. To keep raw
@@ -379,3 +384,94 @@ files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
 - **Security headers** (Nginx): HSTS, `X-Frame-Options: DENY`, `nosniff`, a referrer and
   permissions policy, and a Content-Security-Policy that allows only this site plus
   Razorpay Checkout. Adding a third-party script or font means adding its origin there.
+
+## 13. Master inbox
+
+Customers connect their own mailboxes and read and reply to them in one inbox. The
+`worker-mailsync` service copies their mail, files Sent copies of replies, and makes the
+AI reply summaries.
+
+### Turning it on
+
+1. **Ask Linode to lift its block on outgoing mail ports** (a support ticket). Mailboxes
+   connected over IMAP send replies through their own SMTP server on port 465 or 587, and
+   Linode blocks those ports by default. Google and Microsoft mailboxes send over HTTPS and
+   don't need it.
+2. On a server set up before the master inbox, add the encryption key (new servers get it
+   in section 2):
+
+   ```bash
+   grep -q '^MAILBOX_ENCRYPTION_KEYS=' .env.production ||
+     printf '
+MAILBOX_ENCRYPTION_KEYS=%s
+' "$(openssl rand -base64 32 | tr '+/' '-_')" >> .env.production
+   ```
+
+   It encrypts every saved mailbox password, sign-in token and AI key. **Keep a copy in your
+   password manager.** Without it, every customer must reconnect their mailboxes and enter
+   their AI keys again. The API refuses to start without a valid key.
+3. Copy the rest of the master inbox block from `.env.production.example`:
+   `INBOX_HISTORY_DAYS` and the Google, Microsoft and AI settings below. Empty ones switch
+   that part off.
+4. Deploy (section 4). `$COMPOSE up -d` also starts `worker-mailsync`.
+
+### Google sign-in (optional)
+
+In the Google Cloud console, in a project of your own:
+
+1. Enable the **Gmail API**. Replies from Google mailboxes are sent through it.
+2. Set up the OAuth consent screen: an external app with your support email, the privacy
+   page `https://<APP_DOMAIN>/privacy`, your domain as an authorized domain, and the scope
+   `https://mail.google.com/`.
+3. Create an OAuth client ID of type "Web application" with the authorized redirect URI
+   `https://<APP_DOMAIN>/api/v1/inbox/oauth/google/callback`. Put its ID and secret in
+   `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, then run `$COMPOSE up -d`.
+
+`https://mail.google.com/` is a **restricted** scope:
+
+- Until Google verifies the app, it stays in testing mode. Only the test users you add (at
+  most 100) can connect, and their sign-in expires after 7 days, so they must reconnect
+  every week.
+- Opening it to every customer needs Google's app verification plus a yearly paid security
+  assessment (CASA). Allow several weeks.
+- Google requires the privacy page's "Limited Use" statement. It is already there.
+
+### Microsoft sign-in (optional)
+
+For work and school accounts (Microsoft 365). In the Microsoft Entra admin center, under
+App registrations, create a new registration:
+
+1. Supported account types: **accounts in any organizational directory** (multitenant).
+   Redirect URI: platform **Web**,
+   `https://<APP_DOMAIN>/api/v1/inbox/oauth/microsoft/callback`.
+2. API permissions: add the Microsoft Graph delegated permissions `offline_access`,
+   `IMAP.AccessAsUser.All`, `Mail.Send` and `User.Read`.
+3. Certificates & secrets: create a client secret. Put the application (client) ID in
+   `MICROSOFT_OAUTH_CLIENT_ID` and the secret's **Value** in `MICROSOFT_OAUTH_CLIENT_SECRET`,
+   then run `$COMPOSE up -d`. A secret lasts 24 months at most: put a reminder in your
+   calendar to replace it before then.
+4. Optional: publisher verification (with a free Microsoft partner ID) removes the
+   "unverified" warning at sign-in.
+
+Some organizations let only their admin approve apps; that admin must consent before their
+users can connect. IMAP must also be on for the mailbox. If it is off, the mailbox shows a
+sign-in error that says to ask their Microsoft 365 admin.
+
+### AI reply summaries (optional)
+
+Organizations turn summaries on under Settings → AI, with their own key or with Inbox
+Fairy's. Ours is `AI_PLATFORM_API_KEY`: an Anthropic API key from the Claude Console, used
+with `AI_PLATFORM_MODEL` (default `claude-sonnet-5-5`). Leave it empty to offer only
+organizations' own keys.
+
+**Before you set the key, give every paid plan an "AI summaries / month" limit** on
+Platform → Billing. A plan without one gets unlimited summaries on your key. Organizations
+without a plan get 100 a month, and 1,000 during the trial.
+
+### Changing the encryption key
+
+1. Put a new key first in `MAILBOX_ENCRYPTION_KEYS`, followed by the old one, with a comma
+   between them. Run `$COMPOSE up -d`.
+2. Run `$COMPOSE exec api python -m app.cli rotate-mailbox-keys`, which re-encrypts
+   everything with the new key.
+3. Remove the old key and run `$COMPOSE up -d` again.

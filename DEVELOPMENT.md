@@ -2191,3 +2191,98 @@ PROJECT_PLAN §20.2 items 1 to 3 (without the overall score or BIMI).
 - [ ] Sending sources are listed per IP, with no grouping by sender.
 - [ ] Naming 25 IPs a minute means a large backlog takes a while after the first deploy.
 - [ ] No alert when a check finds a new problem (§20.2 item 5).
+
+---
+
+## Additional: Master inbox and AI reply summaries (2026-12-23)
+
+Organizations connect their own mailboxes and read, search and reply to all their mail in
+one inbox, with an optional AI summary and label on each new reply. This moved "customer
+mailbox integrations" (§1.3) and part of §20.6 into scope (PROJECT_PLAN §1.2). Built in 8
+phases on `feature/master-inbox`, one commit each.
+
+### What was built
+
+- **Foundations** (migrations `d9a1835a5e70`, `4407d21b7d3e`; `core/crypto.py`,
+  `inbox/hosts.py`): mailbox passwords and sign-in tokens are encrypted with
+  `MAILBOX_ENCRYPTION_KEYS` (MultiFernet: the first key encrypts, any key decrypts), and
+  production refuses to start without a valid key. Customer-entered servers must use IMAP
+  993 or SMTP 465/587 and resolve to public addresses only; the connection goes to the
+  checked IP with the certificate checked against the host name. Plans get "Max
+  mailboxes" (free tier 1, trial unlimited).
+- **Sync** (`inbox/imap_client.py`, `inbox/sync.py`, `inbox/mime.py`): one IMAP engine for
+  all three providers. Beat leases due mailboxes every minute, one sync per mailbox at a
+  time, on the new `mailsync` queue. Folders are opened read-only. The last
+  `INBOX_HISTORY_DAYS` (90) are copied newest first, 200 messages a run, the Inbox first.
+  New mail, flag changes (CONDSTORE where offered), deletions and renumbered folders
+  follow the server. Messages are parsed with the standard library, HTML is sanitized with
+  `nh3`, and attachments are not stored. Older copies are deleted daily.
+- **Inbox** (`services/inbox_mail_service.py`, `app/(app)/inbox`): all Inboxes or any
+  folder, search by word prefix, Unread and Flagged filters, read and flag changes copied
+  back to the mailbox by a task. HTML shows in a sandboxed iframe with remote images
+  blocked until "Show images". Access is per mailbox: without a grant the API answers 404.
+  Grants are audited.
+- **Replies** (`inbox/reply.py`, `inbox/send.py`): plain text with the original quoted, threaded, to
+  recipients taken from the answered message's headers only, never from the request. Sent
+  through the mailbox's SMTP server, the Gmail API or Microsoft Graph. A Sent copy is
+  filed unless the server keeps one, and the original is marked `\Answered`. 60 replies an
+  hour per mailbox; each one is audited without its text.
+- **Google and Microsoft sign-in** (`inbox/oauth.py`): authorization code with PKCE. The
+  state is encrypted, expires after 10 minutes and carries the PKCE verifier, so nothing is
+  stored in between (the plan had Redis). IMAP signs in with XOAUTH2. Microsoft uses the
+  `organizations` endpoint (work and school accounts) and gives one token per service, so
+  the same refresh token makes one for IMAP and one for Graph. Its rotated refresh tokens
+  are saved in their own transaction.
+- **AI reply summaries** (migration `aa52842d1567`; `inbox/ai.py`,
+  `services/ai_service.py`): new Inbox replies (`In-Reply-To` or `References`, not
+  backfilled mail, not the mailbox's own) are queued to `summarize_reply`. The prompt has
+  the sender, subject and new text only (quoted history removed, 8,000 characters at most,
+  the email fenced as data). No tools are offered. The answer is checked with Pydantic (a
+  summary of at most 300 characters and one of 8 labels) and retried once if invalid.
+  - Anthropic through the official SDK (`beta.messages.parse`, effort low, server-side
+    fallbacks); OpenAI, xAI and Groq through the `openai` SDK with fixed base URLs.
+  - Inbox Fairy's key counts against `max_ai_summaries_per_month` (free tier 100, trial
+    1,000), claimed atomically before each call and refunded when the provider is down.
+  - An organization's own key is tried on a sample email before it is saved (10 tests an
+    hour), stored encrypted with the mailbox keys, never returned, and limited to 2,000
+    summaries an hour.
+- **Release:** `worker-mailsync` in `docker-compose.prod.yml` (threads, 8),
+  DEPLOYMENT.md section 13, README, and the privacy page (copied mail, AI providers,
+  Google's Limited Use statement).
+
+### Decisions
+
+- IMAP reads all three providers, so there is one sync engine; only sending differs.
+- The copied mail is a cache of the customer's mailbox, so removing a mailbox deletes it,
+  unlike report history.
+- AI providers: Anthropic, OpenAI, xAI and Groq, whose API terms say they don't train on
+  API data. Gemini, Mistral, DeepSeek and OpenRouter were left out because their free tiers
+  or default routing may. No custom base URLs (SSRF).
+
+### Verification (2026-12-23)
+
+- Backend: `tests/test_inbox_*.py` (foundations, IMAP parsing, MIME, sync, API, mail API,
+  replies, Google, Microsoft, AI). Google, Microsoft, Anthropic and OpenAI are mocked with
+  `httpx.MockTransport`. `tests/test_inbox_greenmail.py` runs the real IMAP client and
+  SMTP send against GreenMail in Docker when it is up. The full suite passed: 556 tests.
+- Frontend: `tests/inbox.test.tsx`, `tests/mailboxes.test.tsx`, `tests/ai-settings.test.tsx`;
+  the full suite passed: 130 tests.
+- In the browser, phase by phase: connecting, reading, flags, attachments, replies and
+  access with GreenMail and throwaway organizations, removed afterwards. AI settings and
+  labels were checked with results written to the database, so no provider was called.
+
+### Known issues and follow-ups
+
+- [ ] Linode blocks outgoing SMTP, so IMAP mailboxes can't reply from production until the
+      block is lifted (DEPLOYMENT.md section 13).
+- [ ] Google and Microsoft sign-in, and the AI providers, have only been tested against
+      mocks. The first real sign-in needs the Google and Entra apps; the first real
+      summary needs a key.
+- [ ] Google: testing mode (100 test users, weekly reconnect) until app verification and
+      the yearly CASA assessment.
+- [ ] Existing paid plans have no AI summary limit, so they are unlimited on Inbox Fairy's
+      key until one is set on Platform → Billing.
+- [ ] Own AI keys: no usage dashboard or spending cap (§20.6).
+- [ ] No composing new mail or forwarding (v1 is read and reply).
+- [ ] The privacy page promises to email account owners before a change in how data is
+      used takes effect.

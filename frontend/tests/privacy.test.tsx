@@ -16,6 +16,15 @@ describe("privacy page", () => {
     }
   });
 
+  it("carries the Limited Use statement Google requires for Gmail access", () => {
+    render(<PrivacyPage />);
+    expect(screen.getByText(/including the Limited Use requirements/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Google API Services User Data Policy" })).toHaveAttribute(
+      "href",
+      "https://developers.google.com/terms/api-services-user-data-policy",
+    );
+  });
+
   it("is linked from the sign-up form", async () => {
     fakeApi().on("GET", "/auth/me", { status: 401, json: {} });
     renderWithAuth(<RegisterPage />);

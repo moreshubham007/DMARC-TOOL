@@ -62,6 +62,14 @@ Deliver a secure SaaS application where customers can:
 -   SPF and DKIM health checks, sending IPs named from reverse DNS, and
     a step-by-step guide to `p=reject`. (Moved in from §20.2 by the
     product owner, 2026-12-23.)
+-   Master inbox: organizations connect their own mailboxes (IMAP with
+    an app password, Google or Microsoft sign-in) and read, search and
+    reply to the last 90 days of their mail in one inbox. (Moved in
+    from §1.3 by the product owner, 2026-12-23.)
+-   AI reply summaries in the master inbox: a short summary and a label
+    for each new reply, off until an organization turns them on, with
+    the platform's key (a monthly limit per plan) or the organization's
+    own key. (Moved in from §20.6 by the product owner, 2026-12-23.)
 -   Docker-based local development and initial deployment.
 
 ### 1.3 Explicitly out of scope for v1
@@ -77,8 +85,10 @@ scope:
 -   AI-based threat detection.
 -   Kubernetes or microservices.
 -   ClickHouse, Kafka or Elasticsearch.
--   Customer-specific mailbox integrations (Gmail, Microsoft Graph or
-    customer-owned IMAP).
+-   Collecting DMARC reports from customer-owned mailboxes (Gmail,
+    Microsoft Graph or IMAP): reports still arrive only at the shared
+    address. Customers' own mailboxes are connected for the master
+    inbox only (§1.2, 2026-12-23).
 -   Automated DNS record changes at customer registrars.
 
 Keep the architecture extensible, but do not build speculative features.
@@ -1437,14 +1447,20 @@ approval too.
 -   Bring-your-own AI key per organization: encrypted at rest
     (reversible encryption, unlike the hashed secrets used elsewhere),
     never returned by the API, with a per-organization usage dashboard
-    and spending cap.
+    and spending cap. *Done for AI reply summaries 2026-12-23 (§1.2):
+    encrypted with the mailbox keys, never returned, tested before it is
+    saved, with an hourly safety limit. No usage dashboard or spending
+    cap yet.*
 
 ### 20.7 Email transport
 
 -   Outgoing: Linode blocks outbound SMTP ports 25, 465 and 587. Send
     through an HTTPS email API (recommended: Postmark) behind the
     existing `EmailSender` protocol in `backend/app/services/email.py`;
-    keep SMTP as a fallback setting.
+    keep SMTP as a fallback setting. The master inbox's IMAP mailboxes
+    also reply through their own SMTP servers on 465 or 587, so they
+    need the block lifted (a Linode ticket; DEPLOYMENT.md section 13).
+    Google and Microsoft mailboxes send over HTTPS.
 -   Incoming: IMAP (port 993) is not blocked and stays for now. Later,
     replace it with the provider's inbound webhook through the
     `MailSource` interface (§7.4). This needs a provider-message-ID
