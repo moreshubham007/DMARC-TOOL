@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -64,6 +64,26 @@ describe("app shell", () => {
     await user.keyboard("{Control>}b{/Control}");
     expect(screen.getByRole("button", { name: "Collapse navigation" })).toBeInTheDocument();
     expect(localStorage.getItem("sidebar-hidden")).toBe("0");
+  });
+
+  it("shows only the current link's tooltip in the icon rail", async () => {
+    localStorage.clear();
+    fakeApi().on("GET", "/auth/me", { json: me("owner") });
+    renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
+    const user = userEvent.setup();
+
+    // Links used while the nav is expanded must not leave their tooltips open for the rail.
+    const reports = await screen.findByRole("link", { name: "Reports" });
+    await user.hover(reports);
+    await waitFor(() => expect(reports).toHaveAttribute("data-state", "delayed-open"));
+    await user.unhover(reports);
+    act(() => screen.getByRole("link", { name: "Domains" }).focus());
+    await user.click(screen.getByRole("button", { name: "Collapse navigation" }));
+    expect(screen.queryAllByRole("tooltip")).toHaveLength(0);
+
+    await user.hover(reports);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Reports");
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
   });
 
   it("only shows Danger zone in the nav for owners", async () => {

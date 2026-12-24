@@ -94,11 +94,12 @@ function NavLink({
   /** Shown as a pill after the label (a dot on the icon when collapsed) when above zero. */
   count?: number;
 }) {
-  // Always wrapped (tooltip only opens when collapsed) so collapsing doesn't remount the link
-  // and the label can fade instead of snapping away.
-  const [tip, setTip] = useState(false);
+  // Always wrapped, so collapsing doesn't remount the link and the label can fade instead of
+  // snapping away; the tooltip itself renders only when collapsed. Radix must close it on pointer
+  // leave and blur even then (by default an unrendered tooltip never closes on leave), or every
+  // link used while expanded shows its tooltip on collapse.
   return (
-    <Tooltip open={collapsed && tip} onOpenChange={setTip}>
+    <Tooltip disableHoverableContent>
       <TooltipTrigger asChild>
         <Link
           href={href}
@@ -130,10 +131,12 @@ function NavLink({
           )}
         </Link>
       </TooltipTrigger>
-      <TooltipContent side="right">
-        {label}
-        {count > 0 && ` (${count} new)`}
-      </TooltipContent>
+      {collapsed && (
+        <TooltipContent side="right">
+          {label}
+          {count > 0 && ` (${count} new)`}
+        </TooltipContent>
+      )}
     </Tooltip>
   );
 }
@@ -560,6 +563,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           id="app-sidebar"
           className={cn(
             "border-b bg-sidebar transition-[width] duration-200 ease-out md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0",
+            // No scrollbar: in the 64 px rail it squeezed the icons. Wheel, touch and Tab still scroll.
+            "[scrollbar-width:none]",
             collapsed ? "md:w-16" : "md:w-60",
           )}
         >
