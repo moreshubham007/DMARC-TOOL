@@ -659,6 +659,9 @@ export interface MailSummary {
   size: number; // bytes
   to_preview: MailAddress[]; // the first To addresses, shown in place of the sender in Sent and Drafts
   to_count: number;
+  // Listed as conversations: its messages in the mailbox, and who wrote them, first to last
+  thread_count: number;
+  participants: MailAddress[];
 }
 
 /**

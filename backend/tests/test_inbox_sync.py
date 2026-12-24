@@ -316,6 +316,7 @@ def test_only_new_replies_in_an_inbox_are_queued_for_an_ai_summary(runner: Runne
     runner.run()
 
     assert runner.subjects("Archive") == ["Re: archived"]
+    assert runner.message("Re: threaded").thread_key == "<a@x.example>"  # kept with the copy
     assert runner.queued == [runner.message(s).id for s in ("Re: pricing", "Re: threaded")]
     statuses = {
         s: runner.message(s).ai_status

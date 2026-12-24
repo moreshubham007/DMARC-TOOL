@@ -6,6 +6,7 @@ import type { Ref } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -146,6 +147,13 @@ export function Toolbar({
             <DropdownMenuRadioItem value="comfortable">Comfortable</DropdownMenuRadioItem>
             <DropdownMenuRadioItem value="compact">Compact</DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuCheckboxItem
+            checked={layout.conversations}
+            onCheckedChange={(conversations) => onLayout({ conversations })}
+          >
+            Show as conversations
+          </DropdownMenuCheckboxItem>
           {onSignatures && (
             <>
               <DropdownMenuSeparator />

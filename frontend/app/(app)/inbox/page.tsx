@@ -93,23 +93,29 @@ function InboxPage() {
       label,
       sort: sort === "date" ? null : sort,
       order: ascending ? "asc" : null,
+      conversations: layout.conversations ? "true" : null,
     }),
-    [everywhere, folderId, q, filter, label, sort, ascending],
+    [everywhere, folderId, q, filter, label, sort, ascending, layout.conversations],
   );
 
   const mailboxes = useApi<Mailbox[]>("/inbox/accounts");
   const folders = useApi<MailFolder[]>("/inbox/folders");
   const list = useMessageList(query);
   const message = useApi<MailMessage>(openId ? `/inbox/messages/${openId}` : null);
+  // Listed as conversations, the open message comes with the rest of its conversation.
+  const thread = useApi<MailSummary[]>(layout.conversations && openId ? `/inbox/messages/${openId}/thread` : null);
   const { reload: reloadMailboxes } = mailboxes;
   const { reload: reloadFolders } = folders;
   const { reload: reloadList, patch: patchRow, take: takeRows } = list;
   const { reload: reloadMessage } = message;
+  const { reload: reloadThread } = thread;
   const reloadAll = useCallback(() => {
     reloadMailboxes();
     reloadFolders();
     reloadList();
-  }, [reloadMailboxes, reloadFolders, reloadList]);
+    reloadThread();
+  }, [reloadMailboxes, reloadFolders, reloadList, reloadThread]);
+  const whole = layout.conversations || undefined; // actions take each row's conversation in its folder
   usePolling(true, reloadAll, POLL_MS);
 
   // The navigation's unread badge follows the counts shown here, without asking the server again.
@@ -185,13 +191,16 @@ function InboxPage() {
   }
 
   // Opening a message marks it read, in the mailbox too (best effort). Only on opening, so
-  // "Mark unread" sticks.
+  // "Mark unread" sticks. A conversation's row is unread while any of its messages is.
   const marked = useRef<string | null>(null);
   useEffect(() => {
     if (!opened || marked.current === opened.id) return;
     marked.current = opened.id;
-    if (opened.seen || !canChange) return;
-    api(`/inbox/messages/${opened.id}`, { method: "PATCH", body: { seen: true } })
+    if ((rows.find((r) => r.id === opened.id) ?? opened).seen || !canChange) return;
+    (whole
+      ? api("/inbox/messages/actions", { method: "POST", body: { ids: [opened.id], action: "read", whole_threads: true } })
+      : api(`/inbox/messages/${opened.id}`, { method: "PATCH", body: { seen: true } })
+    )
       .then(() => {
         patchRow(opened.id, { seen: true });
         reloadFolders();
@@ -199,7 +208,7 @@ function InboxPage() {
         reloadMessage();
       })
       .catch(() => undefined);
-  }, [opened, canChange, patchRow, reloadFolders, reloadList, reloadMessage]);
+  }, [opened, rows, whole, canChange, patchRow, reloadFolders, reloadList, reloadMessage]);
 
   const view = (changes: Record<string, string | null>) => update({ page: null, message: null, ...changes });
   const open = (id: string) => {
@@ -270,7 +279,8 @@ function InboxPage() {
     const seen = action === "read" || action === "unread";
     const on = action === "read" || action === "flag";
     for (const m of targets) patchRow(m.id, seen ? { seen: on } : { flagged: on });
-    api("/inbox/messages/actions", { method: "POST", body: { ids: targets.map((m) => m.id), action } }).then(
+    const body = { ids: targets.map((m) => m.id), action, whole_threads: whole };
+    api("/inbox/messages/actions", { method: "POST", body }).then(
       () => {
         reloadFolders();
         reloadList();
@@ -299,7 +309,8 @@ function InboxPage() {
       }
     }
     const settle = takeRows(ids);
-    api("/inbox/messages/actions", { method: "POST", body: { ids, action, folder_id: folderId } }).then(
+    const body = { ids, action, folder_id: folderId, whole_threads: whole };
+    api("/inbox/messages/actions", { method: "POST", body }).then(
       () => {
         settle(true);
         reloadAll();
@@ -707,10 +718,12 @@ function InboxPage() {
                 <ReadingPane
                   key={openId}
                   message={message}
+                  thread={layout.conversations ? thread.data : undefined}
+                  folderName={(id) => allFolders.find((f) => f.id === id)?.name ?? ""}
                   mailbox={readable.find((b) => b.id === message.data?.account_id)}
                   canChange={canChange}
                   composing={Boolean(answering)}
-                  onCompose={(mode) => compose(mode)}
+                  onCompose={(mode, id) => compose(mode, id)}
                   composer={
                     answering &&
                     opened && (

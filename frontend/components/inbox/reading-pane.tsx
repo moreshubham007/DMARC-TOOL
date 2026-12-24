@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Download, Forward, MoreHorizontal, Reply, ReplyAll, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronUp, Download, Forward, MoreHorizontal, Reply, ReplyAll, Sparkles } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 
@@ -14,10 +14,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { ApiState } from "@/hooks/use-api";
+import { type ApiState, useApi } from "@/hooks/use-api";
 import { API_BASE } from "@/lib/api";
 import { AI_LABELS, formatBytes } from "@/lib/format";
-import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients } from "@/lib/types";
+import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients, MailSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import type { ComposeMode } from "./composer";
@@ -122,61 +122,47 @@ function AttachmentButton({ messageId, attachment }: { messageId: string; attach
   );
 }
 
-/** The open message. The page keys it by message, so its state starts over for each one. */
-export function ReadingPane({
-  message,
+type Compose = Exclude<ComposeMode, "new">;
+
+const senderOf = (m: MailSummary) => m.from_name || m.from_address || "Unknown sender";
+
+/** One message in full: who wrote it and to whom, what can be done with it, and its text. */
+function MessageView({
+  m,
   mailbox,
   canChange,
   composing,
   onCompose,
-  composer,
   entries,
   onAction,
-  onBack,
-  backOnDesktop,
+  onCollapse,
+  alone = false,
 }: {
-  message: ApiState<MailMessage>;
+  m: MailMessage;
   mailbox: Mailbox | undefined;
   canChange: boolean;
   composing: boolean; // a reply or forward of it is open
-  onCompose: (mode: Exclude<ComposeMode, "new">) => void;
-  composer: ReactNode; // shown above the message, as Outlook's inline reply
+  onCompose: (mode: Compose) => void;
   entries: ActionEntry[];
   onAction: (choice: ActionChoice) => void;
-  onBack: () => void;
-  backOnDesktop: boolean; // the message fills the space of the list
+  onCollapse?: () => void; // another message of the conversation, opened in place
+  alone?: boolean; // the only one shown: its text fills the pane
 }) {
   const [showImages, setShowImages] = useState(false);
-  const m = message.data;
-
-  if (message.error) return <ErrorState error={message.error} onRetry={message.reload} />;
-  if (!m) return <LoadingState rows={4} label="Loading the message" />;
   const { cantSend, reply, all, forward } = replyOptions(m, mailbox);
-  const from = m.from_name || m.from_address || "Unknown sender";
+  const from = senderOf(m);
   return (
-    <>
-      {composer}
+    <section aria-label={`Message from ${from}`} className={cn("flex flex-col", alone && "min-h-0 flex-1")}>
       <div className="space-y-3 border-b p-4">
-        <div className="flex items-start gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className={cn(!backOnDesktop && "md:hidden")}
-            onClick={onBack}
-            aria-label="Back to the list"
-          >
-            <ArrowLeft />
-          </Button>
-          <h2 className="min-w-0 flex-1 text-lg font-semibold break-words">{m.subject || "(no subject)"}</h2>
-        </div>
-        <div className="flex items-start gap-3">
+        {/* The buttons go below the name when the pane is too narrow for both. */}
+        <div className="flex flex-wrap items-start gap-3">
           <span
             aria-hidden
             className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
           >
             {initials(from)}
           </span>
-          <div className="min-w-0 flex-1 space-y-0.5 text-sm break-words">
+          <div className="min-w-40 flex-1 space-y-0.5 text-sm break-words">
             <p>
               <span className="font-medium">{from}</span>
               {m.from_name && m.from_address && <span className="text-muted-foreground"> &lt;{m.from_address}&gt;</span>}
@@ -184,27 +170,27 @@ export function ReadingPane({
             {m.to.length > 0 && <Recipients label="To" list={m.to} />}
             {m.cc.length > 0 && <Recipients label="Cc" list={m.cc} />}
           </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            {canChange && (
-              <div className="flex items-center gap-1">
-                {reply && !composing && (
-                  <Button variant="ghost" size="sm" onClick={() => onCompose("reply")}>
-                    <Reply aria-hidden />
-                    Reply
-                  </Button>
-                )}
-                {all && !composing && (
-                  <Button variant="ghost" size="sm" onClick={() => onCompose("all")}>
-                    <ReplyAll aria-hidden />
-                    Reply all
-                  </Button>
-                )}
-                {forward && !composing && (
-                  <Button variant="ghost" size="sm" onClick={() => onCompose("forward")}>
-                    <Forward aria-hidden />
-                    Forward
-                  </Button>
-                )}
+          <div className="ml-auto flex shrink-0 flex-col items-end gap-1">
+            <div className="flex items-center gap-1">
+              {canChange && reply && !composing && (
+                <Button variant="ghost" size="sm" onClick={() => onCompose("reply")}>
+                  <Reply aria-hidden />
+                  Reply
+                </Button>
+              )}
+              {canChange && all && !composing && (
+                <Button variant="ghost" size="sm" onClick={() => onCompose("all")}>
+                  <ReplyAll aria-hidden />
+                  Reply all
+                </Button>
+              )}
+              {canChange && forward && !composing && (
+                <Button variant="ghost" size="sm" onClick={() => onCompose("forward")}>
+                  <Forward aria-hidden />
+                  Forward
+                </Button>
+              )}
+              {canChange && entries.length > 0 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon-sm" aria-label="More actions">
@@ -220,8 +206,13 @@ export function ReadingPane({
                     ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
-              </div>
-            )}
+              )}
+              {onCollapse && (
+                <Button variant="ghost" size="icon-sm" aria-label="Collapse" onClick={onCollapse}>
+                  <ChevronUp />
+                </Button>
+              )}
+            </div>
             <time className="text-xs text-muted-foreground" dateTime={m.sent_at ?? m.received_at}>
               {fullDate(m.sent_at ?? m.received_at)}
             </time>
@@ -277,6 +268,145 @@ export function ReadingPane({
           <p className="text-sm break-words whitespace-pre-wrap">{m.body_text || "This message has no text."}</p>
         )}
       </div>
+    </section>
+  );
+}
+
+/** Another message of the conversation: one line, until it is opened in place. */
+function ThreadMessage({
+  summary,
+  folder,
+  mailbox,
+  canChange,
+  onCompose,
+}: {
+  summary: MailSummary;
+  folder: string | null; // where it is, when not with the open message (Sent, say)
+  mailbox: Mailbox | undefined;
+  canChange: boolean;
+  onCompose: (mode: Compose) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const full = useApi<MailMessage>(open ? `/inbox/messages/${summary.id}` : null);
+  if (open && full.data) {
+    return (
+      <MessageView
+        m={full.data}
+        mailbox={mailbox}
+        canChange={canChange}
+        composing={false}
+        onCompose={onCompose}
+        entries={[]}
+        onAction={() => undefined}
+        onCollapse={() => setOpen(false)}
+      />
+    );
+  }
+  const from = senderOf(summary);
+  return (
+    <button
+      type="button"
+      aria-expanded={false}
+      aria-busy={open && !full.error}
+      onClick={() => (open ? full.reload() : setOpen(true))}
+      className="flex w-full items-center gap-3 border-b px-4 py-2 text-left text-sm hover:bg-accent/60"
+    >
+      <span
+        aria-hidden
+        className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold"
+      >
+        {initials(from)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className={cn("truncate", summary.seen ? "font-medium" : "font-semibold")}>{from}</span>
+          {folder && <Badge variant="outline">{folder}</Badge>}
+          <time className="ml-auto shrink-0 text-xs text-muted-foreground" dateTime={summary.received_at}>
+            {fullDate(summary.received_at)}
+          </time>
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {full.error ? "This message couldn't be loaded. Click to try again." : summary.snippet || " "}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * The open message. Listed as conversations, its whole conversation, newest first: the others
+ * a line each until opened. The page keys it by message, so its state starts over for each one.
+ */
+export function ReadingPane({
+  message,
+  thread,
+  folderName,
+  mailbox,
+  canChange,
+  composing,
+  onCompose,
+  composer,
+  entries,
+  onAction,
+  onBack,
+  backOnDesktop,
+}: {
+  message: ApiState<MailMessage>;
+  thread: MailSummary[] | undefined; // the conversation, newest first; undefined: the message alone
+  folderName: (id: string) => string;
+  mailbox: Mailbox | undefined;
+  canChange: boolean;
+  composing: boolean; // a reply or forward of the open message is open
+  onCompose: (mode: Compose, id: string) => void;
+  composer: ReactNode; // shown above the message, as Outlook's inline reply
+  entries: ActionEntry[];
+  onAction: (choice: ActionChoice) => void;
+  onBack: () => void;
+  backOnDesktop: boolean; // the message fills the space of the list
+}) {
+  const m = message.data;
+  if (message.error) return <ErrorState error={message.error} onRetry={message.reload} />;
+  if (!m) return <LoadingState rows={4} label="Loading the message" />;
+  const shown = thread?.some((t) => t.id === m.id) ? thread : [m];
+  return (
+    <>
+      {composer}
+      <div className="flex items-start gap-2 px-4 pt-4">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className={cn(!backOnDesktop && "md:hidden")}
+          onClick={onBack}
+          aria-label="Back to the list"
+        >
+          <ArrowLeft />
+        </Button>
+        <h2 className="min-w-0 flex-1 text-lg font-semibold break-words">{m.subject || "(no subject)"}</h2>
+      </div>
+      {shown.map((t) =>
+        t.id === m.id ? (
+          <MessageView
+            key={t.id}
+            m={m}
+            mailbox={mailbox}
+            canChange={canChange}
+            composing={composing}
+            onCompose={(mode) => onCompose(mode, m.id)}
+            entries={entries}
+            onAction={onAction}
+            alone={shown.length === 1}
+          />
+        ) : (
+          <ThreadMessage
+            key={t.id}
+            summary={t}
+            folder={t.folder_id === m.folder_id ? null : folderName(t.folder_id)}
+            mailbox={mailbox}
+            canChange={canChange}
+            onCompose={(mode) => onCompose(mode, t.id)}
+          />
+        ),
+      )}
     </>
   );
 }

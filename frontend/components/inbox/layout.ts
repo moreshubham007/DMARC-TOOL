@@ -14,6 +14,7 @@ export interface InboxLayout {
   listHeight: number; // with the reading pane at the bottom
   railed: boolean; // folder pane narrowed to icons
   closed: string[]; // mailboxes whose folders are hidden
+  conversations: boolean; // each conversation as one row
 }
 
 const KEY = "inbox-layout";
@@ -25,6 +26,7 @@ const DEFAULT_LAYOUT: InboxLayout = {
   listHeight: 320,
   railed: false,
   closed: [],
+  conversations: false,
 };
 
 function stored(): InboxLayout {
@@ -35,6 +37,7 @@ function stored(): InboxLayout {
       ["comfortable", "compact"].includes(layout.density) &&
       [layout.folderWidth, layout.listWidth, layout.listHeight].every(Number.isFinite) &&
       typeof layout.railed === "boolean" &&
+      typeof layout.conversations === "boolean" &&
       Array.isArray(layout.closed);
     return valid ? layout : DEFAULT_LAYOUT; // an edited or outdated value starts over
   } catch {

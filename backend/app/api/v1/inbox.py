@@ -34,6 +34,7 @@ from app.schemas.inbox import (
     MessageActionRequest,
     MessageOut,
     MessagePage,
+    MessageSummaryOut,
     ReconnectMailboxRequest,
     SendOut,
     SendRequest,
@@ -333,6 +334,7 @@ def list_messages(
     order: Literal["desc", "asc"] = "desc",
     cursor: Annotated[str | None, Query(max_length=100)] = None,  # a page's next_cursor
     page_size: PageSize = 50,
+    conversations: bool = False,  # each conversation in a folder as one row
 ) -> MessagePage:
     return inbox_mail_service.list_messages(
         db,
@@ -348,12 +350,19 @@ def list_messages(
         ascending=order == "asc",
         cursor=cursor,
         page_size=page_size,
+        conversations=conversations,
     )
 
 
 @router.get("/messages/{message_id}", response_model=MessageOut)
 def get_message(message_id: uuid.UUID, ctx: CurrentOrg, db: DbSession) -> MessageOut:
     return inbox_mail_service.get_message(db, ctx, message_id)
+
+
+@router.get("/messages/{message_id}/thread", response_model=list[MessageSummaryOut])
+def get_thread(message_id: uuid.UUID, ctx: CurrentOrg, db: DbSession) -> list[MessageSummaryOut]:
+    """The message's conversation in its mailbox, from every folder, newest first."""
+    return inbox_mail_service.get_thread(db, ctx, message_id)
 
 
 @router.patch("/messages/{message_id}", response_model=MessageOut)
@@ -391,6 +400,7 @@ def act_on_messages(
         folder_id=body.folder_id,
         open_client=open_client,
         limiter=limiter,
+        whole_threads=body.whole_threads,
     )
     db.commit()
     for message_ids, fields in pushes:

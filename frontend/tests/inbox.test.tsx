@@ -84,6 +84,8 @@ function summary(overrides: Partial<MailSummary> = {}): MailSummary {
     size: 4096,
     to_preview: [{ name: "Sales", address: "sales@acme.example" }],
     to_count: 1,
+    thread_count: 1,
+    participants: [],
     ...overrides,
   };
 }
@@ -1027,5 +1029,92 @@ describe("master inbox", () => {
     expect(link).toHaveAttribute("aria-current", "page");
     const nav = screen.getByRole("navigation", { name: "Main" });
     expect(within(nav).getByRole("link", { name: "Mailboxes" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("lists each conversation as one row, and opens it whole", async () => {
+    const SALES = { name: "Sales", address: "sales@acme.example" };
+    const server = inboxApi();
+    server.on("GET", "/inbox/folders", { json: ALL_FOLDERS });
+    server.on("GET", "/inbox/messages", (_, url) => {
+      const items =
+        url.searchParams.get("conversations") === "true"
+          ? [summary({ thread_count: 3, participants: [PRIYA, BEN, SALES] })]
+          : [summary(), summary({ id: "msg0", from_name: "Ben", subject: "Invoice 42" })];
+      return { json: { items, total: 2, next_cursor: null } };
+    });
+    // Our reply, in Sent, is the newest; Ben's question the oldest.
+    server.on("GET", "/inbox/messages/msg1/thread", {
+      json: [
+        summary({
+          id: "sent1",
+          folder_id: "f2",
+          from_name: "Sales",
+          from_address: SALES.address,
+          snippet: "Paid today.",
+          received_at: "2026-12-20T10:00:00Z",
+          seen: true,
+        }),
+        summary(),
+        summary({
+          id: "msg0",
+          from_name: "Ben",
+          from_address: BEN.address,
+          snippet: "Which invoice?",
+          received_at: "2026-12-19T09:00:00Z",
+          seen: true,
+        }),
+      ],
+    });
+    server.on("GET", "/inbox/messages/msg0", {
+      json: message({
+        id: "msg0",
+        from_name: "Ben",
+        from_address: BEN.address,
+        seen: true,
+        body_html: null,
+        body_text: "Which invoice?",
+        attachments: [],
+        reply_recipients: { to: [BEN], cc: [] },
+        reply_all_recipients: { to: [BEN], cc: [] },
+      }),
+    });
+    const first = renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    // View > Show as conversations: a row each, with who wrote it and how many messages it has.
+    await findRow(/Ben/);
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "Show as conversations" }));
+    expect(await findRow(/Priya, Ben, Sales/)).toHaveTextContent("(3) messages");
+    const lists = server.calls.filter((c) => c.path === "/inbox/messages");
+    expect(lists.at(-1)?.query.get("conversations")).toBe("true");
+    expect(layout().conversations).toBe(true); // kept in this browser
+
+    // Opened, newest first: the message, and a line for each other one, Sent's labelled.
+    first.unmount();
+    resetNavigation("/inbox", "message=msg1");
+    renderWithAuth(<InboxPage />);
+    const pane = await screen.findByRole("article", { name: "Message" });
+    const sent = await within(pane).findByRole("button", { name: /Sales.*Sent.*Paid today/ });
+    const opened = within(pane).getByRole("region", { name: "Message from Priya Patel" });
+    const older = within(pane).getByRole("button", { name: /Ben.*Which invoice/ });
+    const before = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(sent, opened) && before(opened, older)).toBe(true);
+    await waitFor(() => expect(actions(server)).toEqual([{ ids: ["msg1"], action: "read", whole_threads: true }]));
+
+    // Another message opens in place, with its own replies.
+    await user.click(older);
+    const ben = await within(pane).findByRole("region", { name: "Message from Ben" });
+    expect(ben).toHaveTextContent("Which invoice?");
+    await user.click(within(ben).getByRole("button", { name: "Reply" }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg0", { scroll: false });
+    await user.click(within(ben).getByRole("button", { name: "Collapse" }));
+    expect(within(pane).queryByRole("region", { name: "Message from Ben" })).not.toBeInTheDocument();
+
+    // The row's actions take its whole conversation in the folder.
+    await user.click(within(messageActions()).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(actions(server).at(-1)).toEqual({ ids: ["msg1"], action: "delete", whole_threads: true }),
+    );
   });
 });

@@ -10,8 +10,9 @@ describe("privacy page", () => {
   it("lists every cookie and browser storage key the app uses", () => {
     render(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 1, name: "Privacy and cookies" })).toBeInTheDocument();
-    // Backend defaults (core/config.py) and the frontend's own keys (next-themes, app-shell).
-    for (const name of ["dmarc_session", "dmarc_csrf", "theme", "sidebar-hidden"]) {
+    // Backend defaults (core/config.py) and the frontend's own keys (next-themes, app-shell,
+    // inbox/layout.ts, inbox/composer.tsx).
+    for (const name of ["dmarc_session", "dmarc_csrf", "theme", "sidebar-hidden", "inbox-layout", "inbox-draft:…"]) {
       expect(screen.getByText(name)).toBeInTheDocument();
     }
   });

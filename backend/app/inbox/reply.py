@@ -17,14 +17,13 @@ from email.utils import format_datetime, make_msgid
 from html import escape
 
 from app.database.models import InboxMessage
-from app.inbox.mime import html_to_text, sanitize_html
+from app.inbox.mime import MESSAGE_ID, html_to_text, sanitize_html
 
 MAX_REFERENCES = 20  # message ids kept in References: the thread's first and the latest
 # 7bit: text that isn't plain ASCII goes quoted-printable or base64, which every server
 # relays. SMTP line endings (CRLF), which IMAP APPEND wants too.
 POLICY = policy.SMTP.clone(cte_type="7bit")
 WEB_IMAGES = ("http", "https")  # a quoted original's inline (cid:) images aren't carried over
-_MESSAGE_ID = re.compile(r"<[^<>\s]+>")
 _CONTENT_TYPE = re.compile(r"[a-z0-9][\w.+-]*/[a-z0-9][\w.+-]*")
 
 Contact = dict[str, str | None]  # {"name": ..., "address": ...}, as messages store addresses
@@ -102,8 +101,8 @@ def recipients(
 
 def threading(message: InboxMessage) -> tuple[str | None, str | None]:
     """In-Reply-To and References of a reply (RFC 5322 section 3.6.4)."""
-    parent = next(iter(_MESSAGE_ID.findall(message.message_id or "")), None)
-    chain = _MESSAGE_ID.findall(message.references_header or message.in_reply_to or "")
+    parent = next(iter(MESSAGE_ID.findall(message.message_id or "")), None)
+    chain = MESSAGE_ID.findall(message.references_header or message.in_reply_to or "")
     if parent:
         chain.append(parent)
     if len(chain) > MAX_REFERENCES:

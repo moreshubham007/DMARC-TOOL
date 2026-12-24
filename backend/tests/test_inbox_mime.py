@@ -5,6 +5,7 @@ from email.message import EmailMessage
 
 from app.inbox.mime import (
     BODY_LIMIT,
+    ParsedMessage,
     find_attachment,
     html_to_text,
     parse_message,
@@ -47,10 +48,19 @@ def test_headers_text_and_html_of_a_reply() -> None:
     assert parsed.message_id == "<reply-1@client.example>"
     assert parsed.in_reply_to == "<original@acme.example>"
     assert parsed.references == "<first@acme.example> <original@acme.example>"
+    assert parsed.thread_key == "<first@acme.example>"  # the conversation's first message
     assert parsed.body_text is not None and parsed.body_text.startswith("Sounds good")
     assert parsed.body_html == "<p>Sounds <b>good</b>, see you then.</p>\n"
     assert parsed.snippet == "Sounds good, see you then. > Can we meet?"
     assert parsed.attachments == []
+
+
+def test_without_references_the_conversation_is_the_parent_or_the_message_itself() -> None:
+    parent = ParsedMessage(message_id="<b@x.example>", in_reply_to="Jane's <a@x.example>")
+    assert parent.thread_key == "<a@x.example>"
+    own = ParsedMessage(message_id="<a@x.example>", references="none")
+    assert own.thread_key == "<a@x.example>"
+    assert ParsedMessage(message_id="no brackets").thread_key is None
 
 
 def test_html_is_sanitized_and_gives_the_text_when_there_is_no_text_part() -> None:

@@ -14,13 +14,24 @@ import mimetypes
 import re
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import column, func, or_, select, true, tuple_, union_all
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    cast,
+    column,
+    func,
+    or_,
+    select,
+    true,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.dialects.postgresql import JSONB, distinct_on, insert
 from sqlalchemy.orm import Session
 
@@ -99,6 +110,8 @@ DESTINATIONS = {  # the role of the folder an action moves mail to; "move" names
     "not_junk": InboxFolderRole.INBOX,
 }
 TO_PREVIEW = 3  # To addresses in a list row
+PARTICIPANTS_SHOWN = 5  # senders in a conversation's row
+THREAD_SHOWN = 50  # a conversation's newest messages, in the reading pane
 Sort = Literal["date", "from", "subject", "size"]
 SORTS: dict[str, Any] = {
     "date": InboxMessage.received_at,
@@ -107,6 +120,26 @@ SORTS: dict[str, Any] = {
     "size": InboxMessage.size,
 }
 _TERM = re.compile(r"[\w@.+-]+")
+SUMMARY = (  # a list row; select from InboxMessage joined to InboxAccount
+    InboxMessage.id,
+    InboxMessage.account_id,
+    func.coalesce(InboxAccount.display_name, InboxAccount.email_address).label("mailbox"),
+    InboxMessage.folder_id,
+    InboxMessage.from_name,
+    InboxMessage.from_address,
+    InboxMessage.subject,
+    InboxMessage.snippet,
+    InboxMessage.received_at,
+    InboxMessage.seen,
+    InboxMessage.flagged,
+    InboxMessage.answered,
+    InboxMessage.forwarded,
+    (func.jsonb_array_length(InboxMessage.attachments) > 0).label("has_attachments"),
+    InboxMessage.ai_label,
+    InboxMessage.size,
+    InboxMessage.to_addresses,
+    InboxMessage.thread_key,
+)
 
 
 class MessageSource(Protocol):
@@ -279,11 +312,15 @@ def list_messages(
     ascending: bool = False,
     cursor: str | None = None,
     page_size: int = 50,
+    conversations: bool = False,
 ) -> MessagePage:
     """One folder; every Inbox; or, `everywhere`, every folder the user may read.
 
     By date, `cursor` continues after the last message shown, so mail arriving or leaving in
     the meantime never shifts what comes next. Other orders continue from an offset.
+
+    With `conversations`, each conversation's messages in a folder show as its newest, read
+    once all are, with the count and senders of the whole conversation in the mailbox.
     """
     granted = granted_accounts(db, ctx)
     filters = [
@@ -327,28 +364,36 @@ def list_messages(
         order.append(InboxMessage.received_at.desc())
     order.append(InboxMessage.id.asc() if ascending and sort == "date" else InboxMessage.id.desc())
     stmt = (
-        select(
-            InboxMessage.id,
-            InboxMessage.account_id,
-            func.coalesce(InboxAccount.display_name, InboxAccount.email_address).label("mailbox"),
-            InboxMessage.folder_id,
-            InboxMessage.from_name,
-            InboxMessage.from_address,
-            InboxMessage.subject,
-            InboxMessage.snippet,
-            InboxMessage.received_at,
-            InboxMessage.seen,
-            InboxMessage.flagged,
-            InboxMessage.answered,
-            InboxMessage.forwarded,
-            (func.jsonb_array_length(InboxMessage.attachments) > 0).label("has_attachments"),
-            InboxMessage.ai_label,
-            InboxMessage.size,
-            InboxMessage.to_addresses,
-        )
+        select(*SUMMARY)
         .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
         .where(*filters)
     )
+    if conversations:
+        # shortcut: ranks all the view's mail for each page; keep a table of conversations
+        # if folders grow past ~100k messages.
+        conversation = (
+            InboxMessage.folder_id,
+            func.coalesce(InboxMessage.thread_key, cast(InboxMessage.id, String)),
+        )
+        newest = (
+            select(
+                InboxMessage.id,
+                func.row_number()
+                .over(
+                    partition_by=conversation,
+                    order_by=(InboxMessage.received_at.desc(), InboxMessage.id.desc()),
+                )
+                .label("rank"),
+                func.bool_and(InboxMessage.seen).over(partition_by=conversation).label("all_seen"),
+            )
+            .where(*filters)
+            .subquery()
+        )
+        stmt = (
+            stmt.join(newest, newest.c.id == InboxMessage.id)
+            .where(newest.c.rank == 1)
+            .add_columns(newest.c.all_seen)
+        )
     offset = 0
     if isinstance(after, tuple):
         position = tuple_(InboxMessage.received_at, InboxMessage.id)
@@ -365,14 +410,82 @@ def list_messages(
             if sort == "date"
             else str(offset + page_size)
         )
-    items = [
-        MessageSummaryOut.model_validate(
-            dict(row._mapping)
-            | {"to_preview": row.to_addresses[:TO_PREVIEW], "to_count": len(row.to_addresses)}
-        )
-        for row in rows
-    ]
+    if conversations:
+        threads = _conversations(db, ctx, rows)
+        items = [
+            _summary(
+                row,
+                seen=row.all_seen,
+                **_thread_fields(threads.get((row.account_id, row.thread_key)) or [row]),
+            )
+            for row in rows
+        ]
+    else:
+        items = [_summary(row) for row in rows]
     return MessagePage(items=items, total=total, next_cursor=next_cursor)
+
+
+def _summary(row: Any, **changes: Any) -> MessageSummaryOut:
+    """A list row from SUMMARY's columns."""
+    return MessageSummaryOut.model_validate(
+        dict(row._mapping)
+        | {"to_preview": row.to_addresses[:TO_PREVIEW], "to_count": len(row.to_addresses)}
+        | changes
+    )
+
+
+def _conversations(
+    db: Session, ctx: OrgContext, rows: Sequence[Any]
+) -> dict[tuple[uuid.UUID, str], list[Any]]:
+    """The senders of these rows' conversations, in every folder of their mailboxes."""
+    keys = {(row.account_id, row.thread_key) for row in rows if row.thread_key}
+    found: dict[tuple[uuid.UUID, str], list[Any]] = defaultdict(list)
+    if keys:
+        for member in db.execute(
+            select(
+                InboxMessage.account_id,
+                InboxMessage.thread_key,
+                InboxMessage.from_name,
+                InboxMessage.from_address,
+            )
+            .where(
+                InboxMessage.organization_id == ctx.organization.id,
+                tuple_(InboxMessage.account_id, InboxMessage.thread_key).in_(keys),
+            )
+            .order_by(InboxMessage.received_at, InboxMessage.id)
+        ):
+            found[(member.account_id, member.thread_key)].append(member)
+    return found
+
+
+def _thread_fields(members: Sequence[Any]) -> dict[str, Any]:
+    """A conversation row's count, and who wrote its messages, first to last, each once."""
+    people: dict[str, AddressOut] = {}
+    for member in members:
+        if member.from_address and len(people) < PARTICIPANTS_SHOWN:
+            people.setdefault(
+                member.from_address.lower(),
+                AddressOut(name=member.from_name, address=member.from_address),
+            )
+    return {"thread_count": len(members), "participants": list(people.values())}
+
+
+def get_thread(db: Session, ctx: OrgContext, message_id: uuid.UUID) -> list[MessageSummaryOut]:
+    """A message's conversation in its mailbox, from every folder (Sent too), newest first."""
+    message, _, account = _readable(db, ctx, message_id)
+    same = (
+        InboxMessage.thread_key == message.thread_key
+        if message.thread_key is not None
+        else InboxMessage.id == message.id
+    )
+    rows = db.execute(
+        select(*SUMMARY)
+        .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
+        .where(InboxMessage.account_id == account.id, same)
+        .order_by(InboxMessage.received_at.desc(), InboxMessage.id.desc())
+        .limit(THREAD_SHOWN)
+    ).all()
+    return [_summary(row) for row in rows]
 
 
 def _readable(
@@ -472,25 +585,35 @@ def apply_action(
     folder_id: uuid.UUID | None = None,
     open_client: MailOpener,
     limiter: RateLimiter,
+    whole_threads: bool = False,
 ) -> tuple[int, Pushes]:
-    """Do what Outlook's buttons do to these messages. Returns how many changed.
+    """Do what Outlook's buttons do to these messages (`whole_threads`: and to the rest of
+    each one's conversation in its folder, as a conversation's row). Returns how many changed.
 
     Read and flagged marks change here at once and are returned to push (FlagPush), one
     mailbox each. Moves and deletes happen on the mail server first, one folder at a time;
     each folder's change is saved here as soon as its server made it, so when a later one
     fails, the error is raised and what was done stays done.
     """
+    chosen: ColumnElement[bool] = InboxMessage.id.in_(ids)
+    if whole_threads:
+        threads = select(InboxMessage.folder_id, InboxMessage.thread_key).where(
+            chosen,
+            InboxMessage.organization_id == ctx.organization.id,
+            InboxMessage.thread_key.is_not(None),
+        )
+        chosen = or_(chosen, tuple_(InboxMessage.folder_id, InboxMessage.thread_key).in_(threads))
     rows = db.execute(
         select(InboxMessage, InboxFolder)
         .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
         .where(
-            InboxMessage.id.in_(ids),
+            chosen,
             InboxMessage.organization_id == ctx.organization.id,
             InboxMessage.account_id.in_(granted_accounts(db, ctx)),
         )
         .order_by(InboxFolder.name, InboxMessage.uid)  # each folder in turn, in a known order
     ).all()
-    if len(rows) != len(set(ids)):
+    if not set(ids) <= {message.id for message, _ in rows}:
         raise NotFoundError("Message not found.")
     ctx.require(Permission.INBOX_REPLY)
     if action in MARKS:

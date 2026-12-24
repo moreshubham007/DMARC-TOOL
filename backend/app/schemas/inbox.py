@@ -121,6 +121,9 @@ class MessageSummaryOut(BaseModel):
     size: int
     to_preview: list[AddressOut]  # the first To addresses: Sent and Drafts list these
     to_count: int
+    # Listed as conversations: its messages in the mailbox and their senders, first to last.
+    thread_count: int = 1
+    participants: list[AddressOut] = []
 
 
 class MessagePage(BaseModel):
@@ -178,6 +181,7 @@ class MessageActionRequest(BaseModel):
     ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
     action: MailAction
     folder_id: uuid.UUID | None = None  # where "move" puts them: a folder of their mailbox
+    whole_threads: bool = False  # and the rest of each one's conversation in its folder
 
 
 class ActionOut(BaseModel):

@@ -336,6 +336,83 @@ def test_the_list_sorts_widens_to_every_folder_and_continues_after_the_last_row(
     assert setup.owner.get(f"{API}/messages", params={"sort": "colour"}).status_code == 422
 
 
+def test_conversations_show_as_their_newest_message_and_open_whole(
+    api: ApiHarness, setup: Setup
+) -> None:
+    # The invoice, the client's follow-up and our reply, in Sent, are one conversation.
+    key = "<invoice@client.example>"
+    with api.sessions() as db:
+        invoice = db.get(InboxMessage, uuid.UUID(setup.ids["invoice"]))
+        assert invoice is not None
+        followup = InboxMessage(
+            organization_id=invoice.organization_id,
+            account_id=invoice.account_id,
+            folder_id=invoice.folder_id,
+            uid=14,
+            subject="Re: Invoice 42",
+            from_name="Client",
+            from_address="client@example.com",
+            received_at=NOW - timedelta(minutes=30),
+            seen=True,
+            size=300,
+            thread_key=key,
+        )
+        db.add(followup)
+        invoice.thread_key = key
+        db.execute(
+            update(InboxMessage)
+            .where(InboxMessage.id == uuid.UUID(setup.ids["reply"]))
+            .values(thread_key=key, from_name="Sales", from_address="sales@acme.example")
+        )
+        db.commit()
+        setup.ids["followup"] = str(followup.id)
+
+    def rows(**params: str | int) -> list[tuple[Any, ...]]:
+        page = setup.owner.get(f"{API}/messages", params={"conversations": True} | params)
+        assert page.status_code == 200, page.text
+        return [
+            (m["subject"], m["seen"], m["thread_count"], [p["name"] for p in m["participants"]])
+            for m in page.json()["items"]
+        ]
+
+    hello, meeting = ("Hello again", False, 1, ["Ann"]), ("Meeting on Monday", True, 1, ["Client"])
+    assert rows() == [
+        ("Re: Invoice 42", False, 3, ["Client", "Sales"]),  # unread: the invoice is
+        hello,
+        meeting,
+    ]
+    assert rows(page_size=1)[0][0] == "Re: Invoice 42"
+    top = setup.owner.get(f"{API}/messages", params={"conversations": True, "page_size": 1})
+    assert top.json()["total"] == 4  # the folder's messages, as Outlook counts them
+    assert rows(page_size=1, cursor=top.json()["next_cursor"]) == [hello]
+    assert rows(unread=True) == [
+        hello,
+        ("Invoice 42", False, 3, ["Client", "Sales"]),  # the newest unread stands for it
+    ]
+    assert rows(folder_id=setup.ids["sent"]) == [("Re: Invoice 42", True, 3, ["Client", "Sales"])]
+    assert setup.subjects() == ["Re: Invoice 42", "Hello again", "Meeting on Monday", "Invoice 42"]
+
+    # Opened, it shows every message from every folder of the mailbox, newest first.
+    thread = setup.owner.get(f"{API}/messages/{setup.ids['followup']}/thread")
+    assert [(m["subject"], m["folder_id"]) for m in thread.json()] == [
+        ("Re: Invoice 42", setup.ids["sent"]),
+        ("Re: Invoice 42", setup.ids["inbox"]),
+        ("Invoice 42", setup.ids["inbox"]),
+    ]
+    alone = setup.owner.get(f"{API}/messages/{setup.ids['meeting']}/thread").json()
+    assert [m["subject"] for m in alone] == ["Meeting on Monday"]  # no Message-ID to go by
+    assert setup.owner.get(f"{API}/messages/{uuid.uuid4()}/thread").status_code == 404
+
+    # Its row's actions take the conversation in that folder; our reply stays in Sent.
+    assert _act(setup, "read", ["followup"], whole_threads=True).json() == {"changed": 1}
+    assert setup.pushed == [([uuid.UUID(setup.ids["invoice"])], ["seen"])]
+    _add_folders(api, setup, ("Trash", InboxFolderRole.TRASH))
+    assert _act(setup, "delete", ["followup"], whole_threads=True).json() == {"changed": 2}
+    assert setup.server.calls == [("move", "INBOX", [11, 14], "Trash")]
+    assert rows() == [hello, meeting]
+    assert _place(api, setup.ids["reply"]) == ("Sent", 5)
+
+
 def test_sync_now_starts_the_members_mailboxes_once_each(
     api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2287,6 +2287,119 @@ phases on `feature/master-inbox`, one commit each.
 - [ ] Existing paid plans have no AI summary limit, so they are unlimited on Inbox Fairy's
       key until one is set on Platform → Billing.
 - [ ] Own AI keys: no usage dashboard or spending cap (§20.6).
-- [ ] No composing new mail or forwarding (v1 is read and reply).
+- [x] No composing new mail or forwarding (v1 is read and reply). Done on 2026-12-24, see
+      the next section.
 - [ ] The privacy page promises to email account owners before a change in how data is
       used takes effect.
+
+---
+
+## Additional: Master inbox, Outlook-style (2026-12-24)
+
+The master inbox now works like Outlook Classic, in Inbox Fairy's own style: a three-pane
+layout, actions that change the real mailbox, new mail and forwarding with attachments,
+rich text and signatures, and conversations. This reverses v1's "replies only" decision
+(PROJECT_PLAN §1.2). Built in 4 phases on `feature/master-inbox`, one commit each.
+
+### What was built
+
+- **Layout and reading** (`components/inbox/`):
+  - A toolbar, and a folder pane with Favorites (All inboxes, Unread, Flagged) and a group
+    per mailbox. Folders are in Outlook's order, form a tree split on "/" and show unread
+    counts.
+  - A message list with filter pills, four sorts, date groups and infinite scroll.
+  - A reading pane on the right, at the bottom or off, and a status bar.
+  - Outlook's shortcuts. N and Ctrl+Shift+F stand in for Ctrl+N and Ctrl+F, which the
+    browser keeps.
+  - Pane sizes and the view are saved in `localStorage` (`inbox-layout`).
+  - The list API gained `sort`, `order`, `scope=all`, `has_attachments` and a cursor.
+    Sorted by date, the cursor is `(received_at, id)`, so new mail never shifts the pages.
+  - `POST /inbox/accounts/sync` syncs now. It takes the same lease as beat's runs and is
+    limited to 6 a minute per user.
+- **Mail actions** (`inbox/imap_client.py`, `inbox_mail_service.apply_action`,
+  `POST /inbox/messages/actions`, at most 200 ids):
+  - Read, flag, delete, archive, junk and not junk, and move within a mailbox.
+  - Delete moves mail to Trash. In Trash it deletes forever, after a confirmation.
+  - Archive uses the Archive folder, or Gmail's All Mail.
+  - A move is a `UID MOVE` with the new UIDs from `COPYUID`; without it, `COPY`, then
+    `\Deleted`, then `UID EXPUNGE`. Our rows move with their new UIDs, or are removed and
+    the destination is synced again.
+  - Actions need the reply permission, so viewers stay read-only. Deletes are audited
+    (count and folder).
+  - In the list: selection with click, Ctrl, Shift and Ctrl+A, a right-click menu, and drag
+    and drop onto folders. Rows leave at once; on an error a toast shows and the list
+    reloads.
+- **Writing mail** (migration `4681f7ff93b8`; `inbox/reply.build_mail`,
+  `inbox_mail_service.send_mail`, `POST /inbox/send`, `components/inbox/composer.tsx` and
+  `editor.tsx`):
+  - New mail, reply, reply all and forward. A forward's original attachments are fetched
+    from the mailbox when it is sent.
+  - TipTap writes the HTML, which is sanitized and sent with a plain-text part. Bcc goes
+    only to the envelope.
+  - Attachments are uploaded with the message (multipart, so `python-multipart` was
+    added): 25 MB in all, 2 MB from Microsoft mailboxes.
+  - Each member has a signature per mailbox (`inbox_signatures`). It is added when writing
+    starts and swapped when From changes.
+  - Addresses are suggested from senders and Sent recipients (`GET /inbox/contacts`).
+  - Gmail sends through its upload endpoint.
+  - The Sent copy is filed, and the original marked `\Answered` or `$Forwarded`.
+  - Unsent mail stays in `localStorage` (`inbox-draft:*`, without its files), and leaving
+    the page asks first.
+  - Limits: 1-50 recipients and 60 sends an hour per mailbox. Each send is audited without
+    its text.
+- **Conversations** (migration `2f6cb208519f`):
+  - `inbox_messages.thread_key` is the first Message-ID in References, else In-Reply-To,
+    else the message's own. The migration fills it with SQL.
+  - View → Show as conversations lists each conversation's newest message per folder, found
+    with a window function. A row is unread until all of its messages are read, and shows
+    their number and senders across the whole mailbox.
+  - `GET /inbox/messages/{id}/thread` returns the conversation from every folder, newest
+    first, 50 at most. The reading pane shows it with the other messages collapsed; each
+    expands in place.
+  - Actions with `whole_threads` also take the rest of each conversation in the same
+    folder.
+
+### Decisions
+
+- Actions change the real mailbox, as in Outlook. There is no undo; deleted mail goes to
+  Trash first.
+- Moving between mailboxes is refused: it would mean downloading and uploading the message.
+- Microsoft mailboxes attach 2 MB, not the planned 3 MB: Graph takes 4 MB per message,
+  counted after base64 encoding.
+- A conversation row names its senders, never "you": a shared mailbox has several members.
+- The status bar's "Items" still counts messages, as Outlook does.
+- The reading pane opens the clicked message, not the conversation's newest one (the plan
+  said newest); the others expand in place.
+
+### Verification (2026-12-24)
+
+- Backend: tests for every part above, including:
+  - MOVE with COPYUID and the COPY/EXPUNGE fallback, a changed UIDVALIDITY, and refused
+    moves and viewers;
+  - `build_mail`'s structure, Bcc and header injection;
+  - `send_mail`'s caps and rate limit, and Gmail's upload request;
+  - conversations and the thread route.
+
+  The tenant isolation suite covers the new routes. `tests/test_inbox_greenmail.py` moves
+  mail and sends it with attachments through GreenMail. The full suite passed: 576 tests.
+- Frontend: the full suite passed: 153 tests.
+- In the browser, each phase was checked against GreenMail in a throwaway organization:
+  moves, deletes and sends reached the server, and Sent copies matched what was sent.
+
+### Known issues and follow-ups
+
+- [ ] Only checked against GreenMail, not yet a real provider's mailbox.
+- [ ] Mail goes out without a display name when the mailbox has no Sent message with one
+      (the name comes from its newest Sent message).
+- [ ] The plain-text part of sent mail loses link addresses and list markers. Mail apps
+      show the HTML part.
+- [ ] Microsoft attachments over 2 MB need the Mail.ReadWrite permission and upload
+      sessions.
+- [ ] Conversations rank all the view's mail for each page; keep a table of conversations
+      if folders grow past about 100,000 messages.
+- [ ] A reply naming only its parent (In-Reply-To, no References) joins the conversation
+      only when that parent started it.
+- [ ] Phones can't turn conversations on: the View menu is hidden there.
+- [ ] A sent message reaches the worker that files it in Sent through Redis (up to 35 MB).
+- [ ] Not built: server-side drafts, undo, rules, categories, snooze, desktop alerts, and
+      inline images in mail you write.

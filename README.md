@@ -41,10 +41,15 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   English. Publish the optional `_smtp._tls` record from the domain's setup page to get
   them.
 - **Master inbox:** connect the organization's own mailboxes (Google or Microsoft sign-in,
-  or any IMAP server with an app password) and read, search and reply to all of them in
-  one inbox. The last 90 days of every folder are copied, or only mail from a chosen day or
-  from the moment of connecting; attachments are fetched when downloaded and never stored. Whoever connects a mailbox, and owners and admins, choose
-  which members can read it.
+  or any IMAP server with an app password) and work in all of them from one inbox, laid out
+  like Outlook: folders, a message list grouped by date, a reading pane on the right, at
+  the bottom or off, and Outlook's keyboard shortcuts. Read, search, sort and filter; mark,
+  flag, delete, archive, move and report junk (also by right-click or drag and drop), which
+  changes the real mailbox; write new mail, reply and forward, with rich text, attachments
+  and a signature per mailbox; and optionally show each conversation as one row. The last
+  90 days of every folder are copied, or only mail from a chosen day or from the moment of
+  connecting; attachments are fetched when downloaded and never stored. Whoever connects a
+  mailbox, and owners and admins, choose which members can read it.
 - **AI reply summaries** (off until an owner or admin turns them on under Settings → AI):
   each new reply in an Inbox gets a one or two sentence summary and a label such as
   Interested or Meeting request, and the inbox can be filtered by label. They use Inbox
@@ -133,7 +138,7 @@ person can be an owner in one and a viewer in another.
 | Role | Can do |
 | ---- | ------ |
 | `viewer`  | Read-only: dashboard, domains, reports, sending sources, and the mail of mailboxes shared with them. |
-| `analyst` | Everything a viewer can, plus running a DNS check, connecting mailboxes, and marking and replying to mail in the mailboxes they can read. |
+| `analyst` | Everything a viewer can, plus running a DNS check, connecting mailboxes, and marking, moving, deleting, writing and replying to mail in the mailboxes they can read. |
 | `admin`   | Everything an analyst can, plus managing domains, members, who can read each mailbox, and AI settings - but never owners. |
 | `owner`   | Everything: rename the organization, transfer ownership, view the audit log, delete a domain permanently. |
 

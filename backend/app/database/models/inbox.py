@@ -145,6 +145,7 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
         UniqueConstraint("organization_id", "id"),
         Index("ix_inbox_messages_account_id_received_at", "account_id", "received_at"),
         Index("ix_inbox_messages_folder_id_received_at", "folder_id", "received_at"),
+        Index("ix_inbox_messages_account_id_thread_key", "account_id", "thread_key"),
         Index("ix_inbox_messages_search", "search", postgresql_using="gin"),
     )
 
@@ -154,6 +155,7 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     message_id: Mapped[str | None] = mapped_column(String(998))
     in_reply_to: Mapped[str | None] = mapped_column(String(998))
     references_header: Mapped[str | None] = mapped_column(Text)
+    thread_key: Mapped[str | None] = mapped_column(String(998))  # ParsedMessage.thread_key
     from_name: Mapped[str | None] = mapped_column(String(300))
     from_address: Mapped[str | None] = mapped_column(String(320))
     # [{"name": ..., "address": ...}]

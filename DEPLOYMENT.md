@@ -387,14 +387,14 @@ files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
 
 ## 13. Master inbox
 
-Customers connect their own mailboxes and read and reply to them in one inbox. The
-`worker-mailsync` service copies their mail, files Sent copies of replies, and makes the
-AI reply summaries.
+Customers connect their own mailboxes and read, organize, reply to, forward and write mail
+in one inbox. The `worker-mailsync` service copies their mail, files Sent copies of what
+they send, and makes the AI reply summaries.
 
 ### Turning it on
 
 1. **Ask Linode to lift its block on outgoing mail ports** (a support ticket). Mailboxes
-   connected over IMAP send replies through their own SMTP server on port 465 or 587, and
+   connected over IMAP send mail through their own SMTP server on port 465 or 587, and
    Linode blocks those ports by default. Google and Microsoft mailboxes send over HTTPS and
    don't need it.
 2. On a server set up before the master inbox, add the encryption key (new servers get it
@@ -415,11 +415,23 @@ MAILBOX_ENCRYPTION_KEYS=%s
    that part off.
 4. Deploy (section 4). `$COMPOSE up -d` also starts `worker-mailsync`.
 
+### Attachments
+
+Mail written in the inbox can carry 25 MB of attachments in all, or 2 MB from a Microsoft
+mailbox: Microsoft Graph takes at most 4 MB per message, counted after base64 encoding,
+and more needs its upload sessions. Nginx lets only `POST /api/v1/inbox/send` through
+with up to 30 MB (`deploy/nginx/app.conf.template`); every other request keeps the 2 MB
+limit.
+
+Nginx reads its template only when its container starts, so after the first deploy that
+brings this route (or any later change to the template), run `$COMPOSE restart nginx`.
+Until then, mail with more than about 2 MB of attachments is refused with `413`.
+
 ### Google sign-in (optional)
 
 In the Google Cloud console, in a project of your own:
 
-1. Enable the **Gmail API**. Replies from Google mailboxes are sent through it.
+1. Enable the **Gmail API**. Mail from Google mailboxes is sent through it.
 2. Set up the OAuth consent screen: an external app with your support email, the privacy
    page `https://<APP_DOMAIN>/privacy`, your domain as an authorized domain, and the scope
    `https://mail.google.com/`.

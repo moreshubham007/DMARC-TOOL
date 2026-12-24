@@ -492,6 +492,7 @@ def _store(
                 "message_id": parsed.message_id,
                 "in_reply_to": parsed.in_reply_to,
                 "references_header": parsed.references,
+                "thread_key": parsed.thread_key,
                 "from_name": parsed.from_name,
                 "from_address": parsed.from_address,
                 "to_addresses": parsed.to,

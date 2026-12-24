@@ -191,6 +191,12 @@ export function sender(m: MailSummary): string {
   return m.from_name || m.from_address || "Unknown sender";
 }
 
+/** A conversation's row: who wrote it, first to last, by first name when there are several. */
+function writers(m: MailSummary): string {
+  if (m.participants.length < 2) return sender(m);
+  return m.participants.map((p) => (p.name || p.address || "").split(/[\s@]/)[0]).join(", ");
+}
+
 function recipients(m: MailSummary): string {
   const names = m.to_preview.map((a) => a.name || a.address).filter(Boolean).join(", ");
   const more = m.to_count - m.to_preview.length;
@@ -329,8 +335,13 @@ function Row({
         <span className="flex items-center gap-2 text-sm">
           <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold")}>
             {!m.seen && <span className="sr-only">Unread: </span>}
-            {toRecipients ? recipients(m) : sender(m)}
+            {toRecipients ? recipients(m) : writers(m)}
           </span>
+          {m.thread_count > 1 && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              ({m.thread_count})<span className="sr-only"> messages</span>
+            </span>
+          )}
           {showMailbox && <span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{m.mailbox}</span>}
           <time className="shrink-0 text-xs text-muted-foreground" dateTime={m.received_at}>
             {listDate(m.received_at)}

@@ -6,6 +6,7 @@ left out, and the message is still stored with the rest.
 
 import email
 import logging
+import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -52,6 +53,7 @@ _ATTRIBUTES = {
     "ol": {"start", "type"},
 }
 _URL_SCHEMES = {"http", "https", "mailto", "tel", "cid"}
+MESSAGE_ID = re.compile(r"<[^<>\s]+>")  # as Message-ID, In-Reply-To and References write one
 _CLEAN_CONTENT = {"script", "style", "title"}
 _BLOCKS = {"br", "p", "div", "tr", "li", "table", "blockquote", "hr", "pre"} | {
     f"h{n}" for n in range(1, 7)
@@ -74,6 +76,18 @@ class ParsedMessage:
     body_text: str | None = None
     body_html: str | None = None
     attachments: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def thread_key(self) -> str | None:
+        """The conversation it belongs to: the first message it refers to, or its own.
+
+        shortcut: a reply naming only its parent (In-Reply-To, no References) joins the
+        conversation only when that parent started it; following parents up would join all.
+        """
+        for header in (self.references, self.in_reply_to, self.message_id):
+            if found := MESSAGE_ID.search(header or ""):
+                return found.group()[:998]
+        return None
 
 
 def _clean(text: str) -> str:

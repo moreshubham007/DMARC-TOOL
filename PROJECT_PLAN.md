@@ -65,7 +65,12 @@ Deliver a secure SaaS application where customers can:
 -   Master inbox: organizations connect their own mailboxes (IMAP with
     an app password, Google or Microsoft sign-in) and read, search and
     reply to the last 90 days of their mail in one inbox. (Moved in
-    from §1.3 by the product owner, 2026-12-23.)
+    from §1.3 by the product owner, 2026-12-23.) Since 2026-12-24 it
+    works like Outlook: delete, archive, move and junk change the real
+    mailbox, and members can write new mail and forward, with
+    attachments, rich text and signatures, at most 50 recipients and 60
+    sends an hour per mailbox. (Product owner, 2026-12-24; v1 allowed
+    replies only.)
 -   AI reply summaries in the master inbox: a short summary and a label
     for each new reply, off until an organization turns them on, with
     the platform's key (a monthly limit per plan) or the organization's
@@ -1458,7 +1463,7 @@ approval too.
     through an HTTPS email API (recommended: Postmark) behind the
     existing `EmailSender` protocol in `backend/app/services/email.py`;
     keep SMTP as a fallback setting. The master inbox's IMAP mailboxes
-    also reply through their own SMTP servers on 465 or 587, so they
+    also send through their own SMTP servers on 465 or 587, so they
     need the block lifted (a Linode ticket; DEPLOYMENT.md section 13).
     Google and Microsoft mailboxes send over HTTPS.
 -   Incoming: IMAP (port 993) is not blocked and stays for now. Later,

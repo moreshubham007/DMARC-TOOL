@@ -11,7 +11,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 // (inbox_history_days) and the AI providers (backend/app/inbox/ai.py).
 const PRODUCT = "Inbox Fairy";
 const CONTACT = "support@voltradix.com";
-const UPDATED = "23 December 2026";
+const UPDATED = "24 December 2026";
 
 export const metadata: Metadata = {
   title: "Privacy and cookies",
@@ -42,6 +42,19 @@ const COOKIES = [
     kind: "Local storage",
     purpose: "Remembers whether you collapsed the sidebar.",
     lasts: "Until you clear your browser data",
+  },
+  {
+    name: "inbox-layout",
+    kind: "Local storage",
+    purpose: "Remembers how you arranged the master inbox: pane sizes, where the reading pane goes, and the view.",
+    lasts: "Until you clear your browser data",
+  },
+  {
+    name: "inbox-draft:…",
+    kind: "Local storage",
+    purpose:
+      "Keeps the recipients, subject and text of mail you are writing, so a reload doesn't lose it. Not the files you attach.",
+    lasts: "Until you send or discard that mail",
   },
 ];
 
@@ -106,6 +119,12 @@ export default function PrivacyPage() {
                 don&apos;t keep the attachments themselves; we fetch one from your mailbox when you download it.
               </li>
               <li>
+                <strong>Mail you write in the master inbox.</strong> It is sent from your mailbox, through its own
+                server or Google or Microsoft, and filed in its Sent folder, where we copy it like the rest of your
+                mail. We don&apos;t keep the files you attach once the message is sent. We also keep the signature you
+                set for each mailbox.
+              </li>
+              <li>
                 <strong>AI reply summaries, if your organization turns them on.</strong> A short summary and a
                 label for each new reply, and your organization&apos;s own AI provider key if it uses one.
               </li>
@@ -131,8 +150,9 @@ export default function PrivacyPage() {
             <ul>
               <li>To provide the service you signed up for: your dashboard, reports and support.</li>
               <li>
-                To show the mail of the mailboxes you connect, send the replies you write and, if your organization
-                turns them on, summarize new replies.
+                To show the mail of the mailboxes you connect, make the changes you ask for (such as moving or
+                deleting a message), send the mail you write and, if your organization turns them on, summarize new
+                replies.
               </li>
               <li>
                 To send the emails the service needs: email verification, password resets, invitations, notices
@@ -177,8 +197,8 @@ export default function PrivacyPage() {
               </li>
               <li>
                 <strong>Google and Microsoft</strong>, when you connect a Gmail, Google Workspace or Microsoft 365
-                mailbox by signing in with them. We use that access only to copy the mailbox&apos;s mail, keep read
-                and flag changes in step, and send the replies you write. You can end it at any time by removing
+                mailbox by signing in with them. We use that access only to copy the mailbox&apos;s mail, make the
+                changes you ask for (read and flag marks, moving and deleting), and send the mail you write. You can end it at any time by removing
                 the mailbox here, or in your Google or Microsoft account settings.
               </li>
               <li>
@@ -203,7 +223,7 @@ export default function PrivacyPage() {
                 Google API Services User Data Policy
               </a>
               , including the Limited Use requirements. We use mail from Google accounts only to show it to you,
-              send your replies and, if your organization turns them on, make AI reply summaries. We never use it
+              make the changes you ask for, send the mail you write and, if your organization turns them on, make AI reply summaries. We never use it
               to develop, improve or train AI or machine learning models, never sell it, and never use it for
               advertising.
             </p>
@@ -221,6 +241,7 @@ export default function PrivacyPage() {
                 deletes its copy and its sign-in details at once.
               </li>
               <li>AI reply summaries: as long as the message they summarize.</li>
+              <li>Signatures: until you change them, the mailbox is removed, or you leave the organization.</li>
               <li>Sign-in sessions: they end after 72 hours without use, and after 14 days at most.</li>
               <li>
                 Links we email you: email verification links expire after 48 hours, password reset links after 1
@@ -261,8 +282,8 @@ export default function PrivacyPage() {
 
           <Section title="Cookies and browser storage">
             <p>
-              We use two cookies, both needed to sign you in securely, and store two display preferences in your
-              browser. We use no analytics, advertising or tracking cookies. Cookies this necessary do not need
+              We use two cookies, both needed to sign you in securely, and keep your display preferences and the
+              mail you are still writing in your browser. We use no analytics, advertising or tracking cookies. Cookies this necessary do not need
               your consent, so we do not show a cookie banner.
             </p>
             <div className="divide-y rounded-lg border">
