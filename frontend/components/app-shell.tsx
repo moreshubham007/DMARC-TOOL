@@ -622,7 +622,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
         </aside>
         </TooltipProvider>
-        <main key={pathname} className="page-enter mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-6 p-4 md:p-8">
+        <main key={pathname} className="page-enter mx-auto w-full max-w-400 min-w-0 flex-1 space-y-6 p-4 md:p-8">
           {children}
         </main>
       </div>
