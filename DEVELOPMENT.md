@@ -2382,15 +2382,27 @@ rich text and signatures, and conversations. This reverses v1's "replies only" d
 
   The tenant isolation suite covers the new routes. `tests/test_inbox_greenmail.py` moves
   mail and sends it with attachments through GreenMail. The full suite passed: 576 tests.
-- Frontend: the full suite passed: 153 tests.
+- Frontend: the full suite passed: 154 tests.
 - In the browser, each phase was checked against GreenMail in a throwaway organization:
   moves, deletes and sends reached the server, and Sent copies matched what was sent.
+- Against a real mailbox (GoDaddy, through a throwaway organization):
+  - A message moved to Trash and back with `UID MOVE`, keeping its read mark, and our
+    copy followed it.
+  - New mail with bold text, a link, a list and an attachment arrived intact. GoDaddy
+    keeps no Sent copy of SMTP mail, so ours was filed, identical.
+  - A forward carried the original attachment, was filed in Sent, and the original got
+    `$Forwarded` (GoDaddy stores it lower-cased).
+
+  The check found two bugs, fixed the same day: text typed at a link's end joined the
+  link, and mail went out without a sender name (see below).
 
 ### Known issues and follow-ups
 
-- [ ] Only checked against GreenMail, not yet a real provider's mailbox.
-- [ ] Mail goes out without a display name when the mailbox has no Sent message with one
-      (the name comes from its newest Sent message).
+- [x] Only checked against GreenMail, not yet a real provider's mailbox. Checked against
+      GoDaddy on 2026-12-24 (above); Gmail and Microsoft 365 are still only mocked.
+- [x] Mail goes out without a display name when the mailbox has no Sent message with one
+      (the name comes from its newest Sent message). Fixed on 2026-12-24: the mailbox's
+      name from the Mailboxes page is used then.
 - [ ] The plain-text part of sent mail loses link addresses and list markers. Mail apps
       show the HTML part.
 - [ ] Microsoft attachments over 2 MB need the Mail.ReadWrite permission and upload

@@ -1,6 +1,7 @@
 "use client";
 
 import { generateHTML, generateJSON } from "@tiptap/core";
+import { Link } from "@tiptap/extension-link";
 import { Placeholder } from "@tiptap/extensions";
 import { type Editor, EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -15,8 +16,10 @@ import { cn } from "@/lib/utils";
 const SCHEMA = [
   StarterKit.configure({
     trailingNode: false, // the signature stays last, so changing From can swap it
-    link: { openOnClick: false, defaultProtocol: "https" },
+    link: false, // below
   }),
+  // Text typed at a link's end stays out of it, as in Outlook (autolink makes TipTap's links take it in).
+  Link.extend({ inclusive: false }).configure({ openOnClick: false, defaultProtocol: "https" }),
 ];
 
 /** `html` the way the editor writes it, so it can be found in what the editor holds. */

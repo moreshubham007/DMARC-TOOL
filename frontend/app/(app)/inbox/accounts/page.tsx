@@ -281,7 +281,7 @@ function MailboxForm({
             label="Name (optional)"
             name="display_name"
             autoComplete="off"
-            hint="Shown in the inbox instead of the address, such as Sales."
+            hint="Shown in the inbox instead of the address, such as Sales, and as the sender name when its sent mail has none."
           />
           <div className="space-y-1.5">
             <Label htmlFor="mailbox-provider">Provider</Label>

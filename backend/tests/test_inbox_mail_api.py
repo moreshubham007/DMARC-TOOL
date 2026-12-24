@@ -819,7 +819,8 @@ def test_new_mail_and_forwards_carry_files_and_the_originals_attachments(
     (_, recipients, raw) = setup.sent[-1]
     assert recipients == ["ann@other.example", "boss@acme.example"]
     new = _parse(raw)
-    assert (new["Subject"], new["To"], new["Bcc"]) == (
+    assert (new["From"], new["Subject"], new["To"], new["Bcc"]) == (
+        "Sales <sales@acme.example>",  # the mailbox's name: none of its Sent mail is from it
         "Hello",
         "Ann <ann@other.example>",
         "boss@acme.example",

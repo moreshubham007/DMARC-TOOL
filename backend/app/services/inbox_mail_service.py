@@ -769,18 +769,22 @@ def _mail_server(account: InboxAccount) -> Iterator[None]:
 
 
 def _sender_name(db: Session, account: InboxAccount) -> str | None:
-    """The name this mailbox's own mail goes out under, from its newest message in Sent."""
-    return db.scalar(
-        select(InboxMessage.from_name)
-        .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
-        .where(
-            InboxMessage.account_id == account.id,
-            InboxFolder.role == InboxFolderRole.SENT,
-            func.lower(InboxMessage.from_address) == account.email_address.lower(),
-            InboxMessage.from_name.is_not(None),
+    """The name this mailbox's own mail goes out under: from its newest message in Sent, else
+    the name it was given here."""
+    return (
+        db.scalar(
+            select(InboxMessage.from_name)
+            .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+            .where(
+                InboxMessage.account_id == account.id,
+                InboxFolder.role == InboxFolderRole.SENT,
+                func.lower(InboxMessage.from_address) == account.email_address.lower(),
+                InboxMessage.from_name.is_not(None),
+            )
+            .order_by(InboxMessage.received_at.desc())
+            .limit(1)
         )
-        .order_by(InboxMessage.received_at.desc())
-        .limit(1)
+        or account.display_name
     )
 
 

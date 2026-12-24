@@ -532,6 +532,23 @@ describe("master inbox", () => {
     expect(screen.getByRole("form", { name: "Reply" })).toBeInTheDocument();
   });
 
+  it("keeps text typed after a link out of it, as Outlook does", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    inboxApi("analyst", message({ seen: true }));
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    const pane = await screen.findByRole("article", { name: "Message" });
+    await user.click(await within(pane).findByRole("button", { name: "Reply" }));
+    const form = await screen.findByRole("form", { name: "Reply" });
+    await user.type(await within(form).findByRole("textbox", { name: "Message text" }), "See ");
+    await user.keyboard("{Control>}k{/Control}");
+    await user.type(within(form).getByRole("textbox", { name: "Link address" }), "example.com{Enter}");
+    await user.keyboard(" for details.");
+
+    expect((await editorOf(form)).getHTML()).toMatch(/href="https:\/\/example\.com">example\.com<\/a> for details\.<\/p>$/);
+  });
+
   it("addresses new mail with chips, suggesting people from earlier mail", async () => {
     const server = inboxApi();
     server.on("GET", "/inbox/contacts", (_, url) => ({ json: url.searchParams.get("q") === "pri" ? [PRIYA] : [] }));
