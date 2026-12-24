@@ -21,7 +21,7 @@ import { AI_LABELS, formatBytes } from "@/lib/format";
 import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import type { FlagChange } from "./message-list";
+import type { ActionChoice, ActionEntry } from "./mail-actions";
 
 export type ReplyMode = "reply" | "all";
 
@@ -39,14 +39,18 @@ function count(r: MailRecipients): number {
   return r.to.length + r.cc.length;
 }
 
+/** Why a mailbox can't send, or null when it can. */
+export function cantSendFrom(box: Mailbox | undefined): string | null {
+  return !box || (box.provider === "imap" && !box.smtp_host) // Google and Microsoft send over their APIs
+    ? "was connected without an SMTP server, so it can only read mail"
+    : box.status === "auth_failed"
+      ? "can't sign in, so it can't send replies until it's reconnected"
+      : null;
+}
+
 /** The replies `m` offers, or why its mailbox can't send any. */
 export function replyOptions(m: MailMessage, box: Mailbox | undefined) {
-  const cantSend =
-    !box || (box.provider === "imap" && !box.smtp_host) // Google and Microsoft send over their APIs
-      ? "was connected without an SMTP server, so it can only read mail"
-      : box.status === "auth_failed"
-        ? "can't sign in, so it can't send replies until it's reconnected"
-        : null;
+  const cantSend = cantSendFrom(box);
   return {
     cantSend,
     reply: !cantSend && count(m.reply_recipients) > 0,
@@ -199,7 +203,8 @@ export function ReadingPane({
   replying,
   onReply,
   onSent,
-  onChange,
+  entries,
+  onAction,
   onBack,
   backOnDesktop,
 }: {
@@ -209,7 +214,8 @@ export function ReadingPane({
   replying: ReplyMode | null;
   onReply: (mode: ReplyMode | null) => void;
   onSent: () => void;
-  onChange: (change: FlagChange) => void;
+  entries: ActionEntry[];
+  onAction: (choice: ActionChoice) => void;
   onBack: () => void;
   backOnDesktop: boolean; // the message fills the space of the list
 }) {
@@ -272,12 +278,12 @@ export function ReadingPane({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => onChange({ seen: !m.seen })}>
-                      {m.seen ? "Mark unread" : "Mark read"}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => onChange({ flagged: !m.flagged })}>
-                      {m.flagged ? "Unflag" : "Flag"}
-                    </DropdownMenuItem>
+                    {entries.map(({ choice, label, icon: Icon }) => (
+                      <DropdownMenuItem key={choice} onSelect={() => onAction(choice)}>
+                        <Icon aria-hidden />
+                        {label}
+                      </DropdownMenuItem>
+                    ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>

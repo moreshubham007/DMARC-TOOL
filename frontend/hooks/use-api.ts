@@ -41,20 +41,25 @@ function load<T>(key: string, fresh: boolean): Promise<T> {
 
 export interface ApiState<T> {
   data: T | undefined;
-  error: ApiError | undefined;
+  error: ApiError | undefined; // only when there is nothing to show
+  stale: boolean; // the last reload couldn't reach the server: `data` is from an earlier one
   loading: boolean;
   reload: () => void;
 }
+
+/** The server couldn't answer just now (offline, restarting, busy), as opposed to an answer. */
+const transient = (error: ApiError) => error.status === 0 || error.status === 429 || error.status >= 500;
 
 /**
  * Fetch `path` (GET) and re-fetch when the path or query changes. Pass `null` to skip.
  * Responses that arrive after a newer request started are ignored (no stale overwrite).
  * A cached response for the same URL is returned immediately and replaced when the new one
- * arrives (stale-while-revalidate).
+ * arrives (stale-while-revalidate). A reload that can't reach the server keeps what is shown
+ * (`stale`), so a polled page doesn't turn into an error; the next reload tries again.
  */
 export function useApi<T>(path: string | null, query?: Query): ApiState<T> {
   const key = path === null ? null : withQuery(path, query);
-  const [state, setState] = useState<{ key: string | null; data?: T; error?: ApiError }>({
+  const [state, setState] = useState<{ key: string | null; data?: T; error?: ApiError; stale?: boolean }>({
     key: null,
   });
   const [version, setVersion] = useState(0);
@@ -70,7 +75,9 @@ export function useApi<T>(path: string | null, query?: Query): ApiState<T> {
       .catch((error: unknown) => {
         if (request !== latest.current) return;
         const apiError = error instanceof ApiError ? error : new ApiError(0, "Request failed.");
-        setState({ key, error: apiError });
+        setState((s) =>
+          transient(apiError) && s.key === key && s.data !== undefined ? { ...s, stale: true } : { key, error: apiError },
+        );
       });
   }, [key, version]);
 
@@ -80,6 +87,7 @@ export function useApi<T>(path: string | null, query?: Query): ApiState<T> {
   return {
     data: current ? state.data : cached,
     error: current ? state.error : undefined,
+    stale: current && Boolean(state.stale),
     loading: key !== null && (!current || (state.data === undefined && state.error === undefined)),
     reload,
   };

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Flag, Keyboard, Mail, MailOpen, PanelsTopLeft, RefreshCw, Reply, ReplyAll } from "lucide-react";
+import { ChevronDown, Keyboard, PanelsTopLeft, RefreshCw, Reply, ReplyAll } from "lucide-react";
 import type { Ref } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -24,18 +24,18 @@ import {
 import { cn } from "@/lib/utils";
 
 import type { Density, InboxLayout, ReadingPanePosition } from "./layout";
-import type { FlagChange } from "./message-list";
+import { type ActionChoice, ActionButtons, type ActionEntry } from "./mail-actions";
 import type { ReplyMode } from "./reading-pane";
 
 export type SearchScope = "folder" | "all";
 
 export function Toolbar({
-  target,
+  entries,
+  onAction,
   canReply,
   canReplyAll,
   canChange,
   onReply,
-  onChange,
   q,
   scope,
   onSearch,
@@ -47,12 +47,12 @@ export function Toolbar({
   onSync,
   onHelp,
 }: {
-  target: { seen: boolean; flagged: boolean } | undefined; // the message Read and Flag act on
+  entries: ActionEntry[]; // for the open or selected messages
+  onAction: (choice: ActionChoice) => void;
   canReply: boolean;
   canReplyAll: boolean;
   canChange: boolean;
   onReply: (mode: ReplyMode) => void;
-  onChange: (change: FlagChange) => void;
   q: string;
   scope: SearchScope;
   onSearch: (q: string) => void;
@@ -69,28 +69,15 @@ export function Toolbar({
       {canChange && (
         // Phones show these in the message itself.
         <div role="group" aria-label="Message actions" className="flex items-center gap-0.5 max-md:hidden">
-          <Button variant="ghost" size="sm" disabled={!canReply} onClick={() => onReply("reply")}>
+          <Button variant="ghost" size="sm" disabled={!canReply} onClick={() => onReply("reply")} title="Reply">
             <Reply aria-hidden />
-            Reply
+            <span className="max-xl:sr-only">Reply</span>
           </Button>
-          <Button variant="ghost" size="sm" disabled={!canReplyAll} onClick={() => onReply("all")}>
+          <Button variant="ghost" size="sm" disabled={!canReplyAll} onClick={() => onReply("all")} title="Reply all">
             <ReplyAll aria-hidden />
-            Reply all
+            <span className="max-xl:sr-only">Reply all</span>
           </Button>
-          <Button variant="ghost" size="sm" disabled={!target} onClick={() => target && onChange({ seen: !target.seen })}>
-            {target?.seen === false ? <MailOpen aria-hidden /> : <Mail aria-hidden />}
-            {target?.seen === false ? "Mark read" : "Mark unread"}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!target}
-            aria-pressed={target?.flagged ?? false}
-            onClick={() => target && onChange({ flagged: !target.flagged })}
-          >
-            <Flag className={cn(target?.flagged && "fill-current text-status-critical")} aria-hidden />
-            {target?.flagged ? "Unflag" : "Flag"}
-          </Button>
+          <ActionButtons entries={entries} onAction={onAction} />
         </div>
       )}
       <form

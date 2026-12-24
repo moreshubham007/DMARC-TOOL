@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Flag, Mail, MailOpen, Paperclip, Reply } from "lucide-react";
+import { ArrowDown, ArrowUp, Flag, Mail, MailOpen, Paperclip, Reply, Trash2 } from "lucide-react";
 import {
   type CSSProperties,
   Fragment,
@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { ErrorState, LoadingState } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,6 +41,7 @@ import type { AiLabel, MailSummary, MessagePage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import type { Density } from "./layout";
+import type { ActionChoice } from "./mail-actions";
 
 export type Sort = "date" | "from" | "subject" | "size";
 export type Filter = "all" | "unread" | "flagged" | "attachments";
@@ -75,7 +77,8 @@ async function pagesAfter(query: Query, page: MessagePage, count: number): Promi
 /**
  * The list, a page at a time. Page 1 comes through useApi (cached, and reloaded by polling);
  * when it reloads, the pages shown after it are fetched again from its new end, so no message
- * is skipped or shown twice as mail arrives or leaves. `patch` shows a change at once.
+ * is skipped or shown twice as mail arrives or leaves. `patch` shows a change at once, and
+ * `take` takes rows out at once for an action that moves them away.
  */
 export function useMessageList(query: Query) {
   const first = useApi<MessagePage>("/inbox/messages", query);
@@ -84,7 +87,14 @@ export function useMessageList(query: Query) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [changes, setChanges] = useState<{ base?: MessagePage; rows: Record<string, FlagChange> }>({ rows: {} });
+  // Rows an action took out: null while it runs, then the page 1 shown when it ended. They stay
+  // out until page 1 is fetched again after that, so no reload in between shows them again.
+  const [taken, setTaken] = useState<Record<string, MessagePage | null>>({});
   const page1 = first.data;
+  const shown = useRef(page1);
+  useEffect(() => {
+    shown.current = page1;
+  }, [page1]);
   const extra = more?.key === key ? more : undefined;
   const fresh = !extra || extra.after === page1; // every page shown was fetched after page 1
   const last = extra?.pages.at(-1) ?? page1;
@@ -139,22 +149,41 @@ export function useMessageList(query: Query) {
     [page1, fresh],
   );
 
+  /** Take rows out of the list; call the returned function when the action has ended. */
+  const take = useCallback((ids: string[]) => {
+    setTaken((t) => ({ ...t, ...Object.fromEntries(ids.map((id) => [id, null])) }));
+    return (done: boolean) => {
+      const until = shown.current ?? null;
+      setTaken((t) => {
+        const next = { ...t };
+        for (const id of ids) {
+          if (done) next[id] = until;
+          else delete next[id]; // it failed: they come back
+        }
+        return next;
+      });
+    };
+  }, []);
+  const out = (id: string) => id in taken && (taken[id] === null || taken[id] === page1 || !fresh);
+
   const ids = new Set<string>();
-  const rows = (page1 ? [page1, ...(extra?.pages ?? [])] : [])
+  const loaded = (page1 ? [page1, ...(extra?.pages ?? [])] : [])
     .flatMap((p) => p.items)
-    .filter((m) => !ids.has(m.id) && Boolean(ids.add(m.id)))
-    .map((m) => (overlay[m.id] ? { ...m, ...overlay[m.id] } : m));
+    .filter((m) => !ids.has(m.id) && Boolean(ids.add(m.id)));
+  const rows = loaded.filter((m) => !out(m.id)).map((m) => (overlay[m.id] ? { ...m, ...overlay[m.id] } : m));
 
   return {
     rows,
-    total: page1?.total ?? null,
+    total: page1 ? page1.total - (loaded.length - rows.length) : null,
     error: first.error,
+    stale: first.stale,
     loading: !page1 && !first.error,
     hasMore: Boolean(last?.next_cursor),
     loadingMore,
     loadMore,
     reload: first.reload,
     patch,
+    take,
   };
 }
 
@@ -227,9 +256,13 @@ function SortMenu({ sort, ascending, onSort }: { sort: Sort; ascending: boolean;
   );
 }
 
+export type SelectHow = { add: boolean; range: boolean }; // Ctrl/Cmd+click, Shift+click
+
 function Row({
   m,
   active,
+  selected,
+  selecting,
   tabbable,
   density,
   toRecipients,
@@ -237,33 +270,59 @@ function Row({
   canChange,
   onSelect,
   onOpen,
-  onChange,
+  onAction,
+  onDrag,
 }: {
   m: MailSummary;
   active: boolean;
+  selected: boolean;
+  selecting: boolean; // several are selected, so every checkbox shows
   tabbable: boolean;
   density: Density;
   toRecipients: boolean;
   showMailbox: boolean;
   canChange: boolean;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, how: SelectHow) => void;
   onOpen: (id: string) => void;
-  onChange: (m: MailSummary, change: FlagChange) => void;
+  onAction: (choice: ActionChoice, m: MailSummary) => void;
+  onDrag: (id: string | null) => void;
 }) {
+  const subject = m.subject || "(no subject)";
   return (
     <li className="group relative border-b">
+      {canChange && (
+        <input
+          type="checkbox"
+          aria-label={`Select ${subject}`}
+          tabIndex={-1}
+          checked={selected}
+          onChange={() => onSelect(m.id, { add: true, range: false })}
+          className={cn(
+            "absolute top-3 left-3 z-10 size-4 accent-primary max-md:hidden",
+            !selecting && "opacity-0 group-hover:opacity-100 focus:opacity-100",
+          )}
+        />
+      )}
       <button
         type="button"
         data-row
         data-id={m.id}
         tabIndex={tabbable ? 0 : -1}
-        onClick={() => onSelect(m.id)}
+        onClick={(e) => onSelect(m.id, { add: e.ctrlKey || e.metaKey, range: e.shiftKey })}
         onDoubleClick={() => onOpen(m.id)}
+        draggable={canChange}
+        onDragStart={(e) => {
+          e.dataTransfer.setData("text/plain", subject); // Firefox drags nothing without data
+          e.dataTransfer.effectAllowed = "move";
+          onDrag(m.id);
+        }}
+        onDragEnd={() => onDrag(null)}
         aria-current={active ? "true" : undefined}
         className={cn(
-          "relative block w-full space-y-0.5 px-3 text-left outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          "relative block w-full space-y-0.5 px-3 text-left outline-none select-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           density === "compact" ? "py-1.5" : "py-2.5",
-          active && "bg-accent hover:bg-accent",
+          canChange && "md:pl-9",
+          selected && "bg-accent hover:bg-accent",
           !m.seen && "before:absolute before:inset-y-0 before:left-0 before:w-1 before:bg-primary",
         )}
       >
@@ -278,9 +337,7 @@ function Row({
           </time>
         </span>
         <span className="flex items-center gap-1.5 text-sm">
-          <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold text-primary")}>
-            {m.subject || "(no subject)"}
-          </span>
+          <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold text-primary")}>{subject}</span>
           {m.ai_label && (
             <Badge variant="secondary" className="shrink-0">
               {AI_LABELS[m.ai_label]}
@@ -299,15 +356,25 @@ function Row({
         )}
       </button>
       {canChange && (
-        // Mouse shortcuts; the keyboard has Ctrl+Q, Ctrl+U and Insert.
+        // Mouse shortcuts; the keyboard has Delete, Ctrl+Q, Ctrl+U and Insert.
         <span className="absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-md bg-background shadow-xs group-hover:flex">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            tabIndex={-1}
+            aria-label="Delete"
+            title="Delete"
+            onClick={() => onAction("delete", m)}
+          >
+            <Trash2 />
+          </Button>
           <Button
             variant="ghost"
             size="icon-xs"
             tabIndex={-1}
             aria-label={m.seen ? "Mark unread" : "Mark read"}
             title={m.seen ? "Mark unread" : "Mark read"}
-            onClick={() => onChange(m, { seen: !m.seen })}
+            onClick={() => onAction(m.seen ? "unread" : "read", m)}
           >
             {m.seen ? <Mail /> : <MailOpen />}
           </Button>
@@ -317,7 +384,7 @@ function Row({
             tabIndex={-1}
             aria-label={m.flagged ? "Unflag" : "Flag"}
             title={m.flagged ? "Unflag" : "Flag"}
-            onClick={() => onChange(m, { flagged: !m.flagged })}
+            onClick={() => onAction(m.flagged ? "unflag" : "flag", m)}
           >
             <Flag className={cn(m.flagged && "fill-current text-status-critical")} />
           </Button>
@@ -332,10 +399,14 @@ export function MessageList({
   list,
   viewKey,
   activeId,
+  chosen,
   onSelect,
   onOpen,
   canChange,
-  onChange,
+  onAction,
+  onDrag,
+  onContext,
+  menu,
   density,
   sort,
   ascending,
@@ -356,10 +427,14 @@ export function MessageList({
   list: ReturnType<typeof useMessageList>;
   viewKey: string; // the list scrolls back to the top when this changes
   activeId: string | null;
-  onSelect: (id: string) => void;
+  chosen: string[]; // the messages selected, when there are several
+  onSelect: (id: string, how: SelectHow) => void;
   onOpen: (id: string) => void;
   canChange: boolean;
-  onChange: (m: MailSummary, change: FlagChange) => void;
+  onAction: (choice: ActionChoice, m: MailSummary) => void;
+  onDrag: (id: string | null) => void;
+  onContext: (id: string) => void; // a row was right-clicked, or Shift+F10 pressed on it
+  menu: ReactNode; // the right-click menu's items
   density: Density;
   sort: Sort;
   ascending: boolean;
@@ -446,32 +521,52 @@ export function MessageList({
           </p>
         ) : (
           <>
-            <ul aria-label="Messages" ref={listRef}>
-              {rows.map((m, i) => {
-                const group = sort === "date" ? dateGroup(m.received_at) : null;
-                return (
-                  <Fragment key={m.id}>
-                    {group && (i === 0 || dateGroup(rows[i - 1].received_at) !== group) && (
-                      <li className="sticky top-0 z-10 border-b bg-card px-3 py-1">
-                        <h3 className="text-xs font-semibold text-muted-foreground">{group}</h3>
-                      </li>
-                    )}
-                    <Row
-                      m={m}
-                      active={m.id === activeId}
-                      tabbable={m.id === tabbable}
-                      density={density}
-                      toRecipients={toRecipients(m)}
-                      showMailbox={showMailbox}
-                      canChange={canChange}
-                      onSelect={onSelect}
-                      onOpen={onOpen}
-                      onChange={onChange}
-                    />
-                  </Fragment>
-                );
-              })}
-            </ul>
+            <ContextMenu>
+              <ContextMenuTrigger asChild disabled={!canChange}>
+                <ul
+                  aria-label="Messages"
+                  ref={listRef}
+                  onContextMenu={
+                    canChange
+                      ? (e) => {
+                          const row = (e.target as Element).closest("li")?.querySelector<HTMLElement>("[data-id]");
+                          if (row?.dataset.id) onContext(row.dataset.id);
+                          else e.preventDefault(); // a date heading: no menu
+                        }
+                      : undefined
+                  }
+                >
+                  {rows.map((m, i) => {
+                    const group = sort === "date" ? dateGroup(m.received_at) : null;
+                    return (
+                      <Fragment key={m.id}>
+                        {group && (i === 0 || dateGroup(rows[i - 1].received_at) !== group) && (
+                          <li className="sticky top-0 z-10 border-b bg-card px-3 py-1">
+                            <h3 className="text-xs font-semibold text-muted-foreground">{group}</h3>
+                          </li>
+                        )}
+                        <Row
+                          m={m}
+                          active={chosen.length === 0 && m.id === activeId}
+                          selected={chosen.length > 0 ? chosen.includes(m.id) : m.id === activeId}
+                          selecting={chosen.length > 0}
+                          tabbable={m.id === tabbable}
+                          density={density}
+                          toRecipients={toRecipients(m)}
+                          showMailbox={showMailbox}
+                          canChange={canChange}
+                          onSelect={onSelect}
+                          onOpen={onOpen}
+                          onAction={onAction}
+                          onDrag={onDrag}
+                        />
+                      </Fragment>
+                    );
+                  })}
+                </ul>
+              </ContextMenuTrigger>
+              <ContextMenuContent>{menu}</ContextMenuContent>
+            </ContextMenu>
             {hasMore && (
               <div className="p-2 text-center">
                 <Button ref={setEnd} variant="ghost" size="sm" disabled={loadingMore} onClick={() => loadMore()}>

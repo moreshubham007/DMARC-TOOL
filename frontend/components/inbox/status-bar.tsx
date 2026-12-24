@@ -8,11 +8,13 @@ export function StatusBar({
   unread,
   mailboxes,
   checking,
+  offline,
 }: {
   items: number | null;
   unread: number | null; // null: not known for a search or filter
   mailboxes: Mailbox[];
   checking: boolean; // "Check for new mail" is running
+  offline: boolean; // the last refresh couldn't reach the server: what is shown may be old
 }) {
   const names = (status: MailboxStatus) =>
     mailboxes
@@ -22,15 +24,17 @@ export function StatusBar({
   const signedOut = names("auth_failed");
   const copying = names("syncing");
   const failing = names("error");
-  const [Icon, text] = checking
-    ? [RefreshCw, "Checking for new mail…"]
-    : signedOut
-      ? [AlertTriangle, `${signedOut} can't sign in`]
-      : copying
-        ? [RefreshCw, `Copying mail from ${copying}…`]
-        : failing
-          ? [AlertTriangle, `Couldn't check ${failing}. Trying again soon.`]
-          : [CheckCircle2, "All mailboxes up to date"];
+  const [Icon, text] = offline
+    ? [AlertTriangle, "Can't reach the server. Trying again…"]
+    : checking
+      ? [RefreshCw, "Checking for new mail…"]
+      : signedOut
+        ? [AlertTriangle, `${signedOut} can't sign in`]
+        : copying
+          ? [RefreshCw, `Copying mail from ${copying}…`]
+          : failing
+            ? [AlertTriangle, `Couldn't check ${failing}. Trying again soon.`]
+            : [CheckCircle2, "All mailboxes up to date"];
 
   return (
     <div className="flex items-center gap-3 border-t px-3 py-1 text-xs text-muted-foreground">

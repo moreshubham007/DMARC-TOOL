@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from email import policy
 from email.message import EmailMessage
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
@@ -17,6 +18,7 @@ from sqlalchemy import select, update
 
 from app.api.v1.inbox import (
     get_flag_push,
+    get_mail_opener,
     get_mail_sender,
     get_mail_server_check,
     get_reply_filer,
@@ -33,7 +35,7 @@ from app.database.models.enums import (
     InboxProvider,
 )
 from app.inbox import sync
-from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError
+from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError, ImapError, Moved
 from app.inbox.reply import Reply
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
 from app.services import inbox_mail_service
@@ -79,16 +81,54 @@ class FakeSource:
         self.closed = True
 
 
+class FakeMailServer:
+    """Stands in for a mailbox's server in mail actions. Moved mail gets UIDs from 100 on."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.uidvalidity = 7  # every folder's, as seeded
+        self.copyuid: int | None = 7  # the UIDVALIDITY a move reports; None: it reports none
+        self.all_mail: str | None = None
+        self.broken = ""  # a folder that can't be opened
+        self.folder = ""
+        self.next_uid = 100
+        self.closed = 0
+
+    def select(self, name: str) -> FolderStatus:
+        if name == self.broken:
+            raise ImapError("Lost the connection to imap.example.com: timed out")
+        self.folder = name
+        return FolderStatus(self.uidvalidity, 1000, None)
+
+    def move(self, uids: list[int], name: str) -> Moved | None:
+        self.calls.append(("move", self.folder, uids, name))
+        new = dict(zip(uids, range(self.next_uid, self.next_uid + len(uids)), strict=True))
+        self.next_uid += len(uids)
+        return None if self.copyuid is None else Moved(self.copyuid, new)
+
+    def delete_forever(self, uids: list[int]) -> None:
+        self.calls.append(("delete_forever", self.folder, uids))
+
+    def all_mail_folder(self) -> str | None:
+        return self.all_mail
+
+    def close(self) -> None:
+        self.closed += 1
+
+
 class Setup:
     def __init__(self, api: ApiHarness, owner: TestClient, mailbox: dict) -> None:  # type: ignore[type-arg]
         self.api, self.owner, self.mailbox = api, owner, mailbox
-        self.pushed: list[tuple[uuid.UUID, list[str]]] = []
+        self.pushed: list[tuple[list[uuid.UUID], list[str]]] = []
         self.source = FakeSource(_pdf_mail())
         self.opener: Callable[[InboxAccount], FakeSource] = lambda _: self.source
         api.app.dependency_overrides[get_flag_push] = lambda: (
-            lambda message_id, fields: self.pushed.append((message_id, fields))
+            lambda message_ids, fields: self.pushed.append((message_ids, fields))
         )
         api.app.dependency_overrides[get_source_opener] = lambda: lambda a: self.opener(a)
+        self.server = FakeMailServer()
+        self.mail_opener: Callable[[InboxAccount], FakeMailServer] = lambda _: self.server
+        api.app.dependency_overrides[get_mail_opener] = lambda: lambda a: self.mail_opener(a)
         self.sent: list[tuple[str, list[str], bytes]] = []
         self.send_result: list[str] | Exception = []  # refused recipients, or what to raise
         self.filed: list[tuple[uuid.UUID, str]] = []
@@ -362,9 +402,9 @@ def test_reading_and_marks_and_the_unread_badge(setup: Setup) -> None:
 
     marked = setup.owner.patch(url, json={"seen": True})
     assert marked.status_code == 200 and marked.json()["seen"] is True
-    assert setup.pushed == [(uuid.UUID(setup.ids["invoice"]), ["seen"])]
+    assert setup.pushed == [([uuid.UUID(setup.ids["invoice"])], ["seen"])]
     setup.owner.patch(url, json={"seen": True, "flagged": True})
-    assert setup.pushed[-1] == (uuid.UUID(setup.ids["invoice"]), ["flagged"])  # only changes
+    assert setup.pushed[-1] == ([uuid.UUID(setup.ids["invoice"])], ["flagged"])  # only changes
     setup.owner.patch(url, json={})
     assert len(setup.pushed) == 2
     assert setup.owner.get("/api/v1/auth/me").json()["inbox_unread"] == 1
@@ -406,6 +446,10 @@ def test_only_members_given_access_see_the_mail(api: ApiHarness, setup: Setup) -
     assert setup.subjects(viewer) == ["Hello again", "Meeting on Monday", "Invoice 42"]
     assert viewer.get(message_url).status_code == 200
     assert viewer.patch(message_url, json={"seen": True}).status_code == 403
+    for action in ("read", "delete"):
+        body = {"ids": [setup.ids["invoice"]], "action": action}
+        assert viewer.post(f"{API}/messages/actions", json=body).status_code == 403
+    assert setup.server.calls == []
     assert viewer.get(mailbox_url).status_code == 403
     assert viewer.get("/api/v1/auth/me").json()["inbox_unread"] == 2
 
@@ -466,15 +510,16 @@ def test_attachments_are_downloaded_from_the_mail_server(api: ApiHarness, setup:
 class FakeFlagServer:
     def __init__(self, uidvalidity: int = 7) -> None:
         self.uidvalidity = uidvalidity
-        self.stored: list[tuple[str, int, str, bool]] = []
+        self.stored: list[tuple[str, list[int], str, bool]] = []
         self.folder = ""
+        self.signed_in = 0
 
     def select(self, name: str) -> FolderStatus:
         self.folder = name
         return FolderStatus(self.uidvalidity, 100, None)
 
-    def store(self, uid: int, flag: str, on: bool) -> None:
-        self.stored.append((self.folder, uid, flag, on))
+    def store(self, uids: list[int], flag: str, on: bool) -> None:
+        self.stored.append((self.folder, sorted(uids), flag, on))
 
     def close(self) -> None:
         pass
@@ -482,25 +527,44 @@ class FakeFlagServer:
 
 def test_marks_are_copied_to_the_mail_server(api: ApiHarness, setup: Setup) -> None:
     server = FakeFlagServer()
+
+    def sign_in(_: InboxAccount) -> FakeFlagServer:
+        server.signed_in += 1
+        return server
+
     message_id = uuid.UUID(setup.ids["meeting"])
-    sync.push_flags(api.sessions, message_id, ["seen", "flagged"], lambda _: server)
-    assert server.stored == [("INBOX", 12, "\\Seen", True), ("INBOX", 12, "\\Flagged", True)]
+    sync.push_flags(api.sessions, [message_id], ["seen", "flagged"], sign_in)
+    assert server.stored == [
+        ("INBOX", [12], "\\Seen", True),
+        ("INBOX", [12], "\\Flagged", True),
+    ]
 
     setup.owner.patch(f"{API}/messages/{message_id}", json={"flagged": False})
     server.stored.clear()
-    sync.push_flags(api.sessions, message_id, ["flagged"], lambda _: server)
-    assert server.stored == [("INBOX", 12, "\\Flagged", False)]  # the value it has now
+    sync.push_flags(api.sessions, [message_id], ["flagged"], sign_in)
+    assert server.stored == [("INBOX", [12], "\\Flagged", False)]  # the value it has now
+
+    # Many messages: one sign-in, one change per folder and value.
+    server.stored.clear()
+    many = [uuid.UUID(setup.ids[name]) for name in ("invoice", "meeting", "hello", "reply")]
+    sync.push_flags(api.sessions, many, ["seen"], sign_in)
+    assert sorted(server.stored) == [
+        ("INBOX", [11, 13], "\\Seen", False),
+        ("INBOX", [12], "\\Seen", True),
+        ("Sent", [5], "\\Seen", True),
+    ]
+    assert server.signed_in == 3
 
     renumbered = FakeFlagServer(uidvalidity=8)  # the UID may now name another message
-    sync.push_flags(api.sessions, message_id, ["seen"], lambda _: renumbered)
+    sync.push_flags(api.sessions, [message_id], ["seen"], lambda _: renumbered)
     assert renumbered.stored == []
 
     server.stored.clear()
     with api.sessions() as db:
         db.execute(update(InboxAccount).values(status=InboxAccountStatus.PAUSED))
         db.commit()
-    sync.push_flags(api.sessions, message_id, ["seen"], lambda _: server)
-    sync.push_flags(api.sessions, uuid.uuid4(), ["seen"], lambda _: server)  # deleted since
+    sync.push_flags(api.sessions, [message_id], ["seen"], sign_in)
+    sync.push_flags(api.sessions, [uuid.uuid4()], ["seen"], sign_in)  # deleted since
     assert server.stored == []
 
 
@@ -648,14 +712,14 @@ def test_a_sent_reply_is_filed_in_sent_and_its_message_marked_answered(
     sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: server)
     assert server.searched == [("Sent", 'HEADER Message-ID "<r1.2@acme.example>"')]
     assert server.appended == [("Sent", b"raw")]
-    assert server.stored == [("INBOX", 11, "\\Answered", True)]
+    assert server.stored == [("INBOX", [11], "\\Answered", True)]
     with api.sessions() as db:
         sent = db.get(InboxFolder, uuid.UUID(sent_id))
         assert sent is not None and sent.last_synced_at is None  # copied at the next sync
 
     kept = FakeReplyServer(has_copy=True)  # the server kept its own copy (Gmail does)
     sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: kept)
-    assert kept.appended == [] and kept.stored == [("INBOX", 11, "\\Answered", True)]
+    assert kept.appended == [] and kept.stored == [("INBOX", [11], "\\Answered", True)]
 
     renumbered = FakeReplyServer(uidvalidity=8)  # the UID may now name another message
     sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: renumbered)
@@ -673,4 +737,232 @@ def test_a_sent_reply_is_filed_in_sent_and_its_message_marked_answered(
     gmail = FakeReplyServer()  # the Gmail API filed it already, under its own Message-ID
     sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: gmail)
     assert gmail.searched == [] and gmail.appended == []
-    assert gmail.stored == [("INBOX", 11, "\\Answered", True)]
+    assert gmail.stored == [("INBOX", [11], "\\Answered", True)]
+
+
+def _act(setup: Setup, action: str, names: list[str], **body: object) -> Any:
+    ids = [setup.ids[name] for name in names]
+    return setup.owner.post(f"{API}/messages/actions", json={"ids": ids, "action": action} | body)
+
+
+def _add_folders(api: ApiHarness, setup: Setup, *folders: tuple[str, InboxFolderRole]) -> None:
+    with api.sessions() as db:
+        account = db.get(InboxAccount, uuid.UUID(setup.mailbox["id"]))
+        assert account is not None
+        for name, role in folders:
+            folder = InboxFolder(
+                organization_id=account.organization_id,
+                account_id=account.id,
+                name=name,
+                display_name=name,
+                role=role,
+                uidvalidity=7,
+                last_synced_at=NOW,
+            )
+            db.add(folder)
+            db.flush()
+            setup.ids[name.lower()] = str(folder.id)
+        db.commit()
+
+
+def _place(api: ApiHarness, message_id: str) -> tuple[str, int] | None:
+    """Where our copy of a message is: its folder's name on the server, and its UID there."""
+    with api.sessions() as db:
+        row = db.execute(
+            select(InboxFolder.name, InboxMessage.uid)
+            .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+            .where(InboxMessage.id == uuid.UUID(message_id))
+        ).first()
+    return (row[0], row[1]) if row else None
+
+
+def test_marks_change_many_messages_and_are_pushed_once_per_mailbox(setup: Setup) -> None:
+    read = _act(setup, "read", ["invoice", "meeting", "hello"])
+    assert read.status_code == 200 and read.json() == {"changed": 2}  # the meeting was read
+    ((pushed, fields),) = setup.pushed
+    assert set(pushed) == {uuid.UUID(setup.ids["invoice"]), uuid.UUID(setup.ids["hello"])}
+    assert fields == ["seen"]
+    assert _act(setup, "flag", ["invoice", "meeting"]).json() == {"changed": 1}
+    assert setup.pushed[-1] == ([uuid.UUID(setup.ids["invoice"])], ["flagged"])
+    assert _act(setup, "unread", ["hello"]).json() == {"changed": 1}
+    hello = setup.owner.get(f"{API}/messages/{setup.ids['hello']}").json()
+    assert hello["seen"] is False
+    assert setup.server.closed == 0  # marks reach the server in the background
+
+    url = f"{API}/messages/actions"
+    missing = [setup.ids["invoice"], str(uuid.uuid4())]
+    assert setup.owner.post(url, json={"ids": missing, "action": "read"}).status_code == 404
+    too_many = [str(uuid.uuid4()) for _ in range(201)]
+    assert setup.owner.post(url, json={"ids": too_many, "action": "read"}).status_code == 422
+    odd = {"ids": [setup.ids["invoice"]], "action": "explode"}
+    assert setup.owner.post(url, json=odd).status_code == 422
+
+
+def test_delete_moves_mail_to_trash_and_deletes_it_forever_from_there(
+    api: ApiHarness, setup: Setup
+) -> None:
+    _add_folders(api, setup, ("Trash", InboxFolderRole.TRASH))
+    deleted = _act(setup, "delete", ["invoice", "hello", "reply"])
+    assert deleted.status_code == 200 and deleted.json() == {"changed": 3}
+    assert setup.server.calls == [
+        ("move", "INBOX", [11, 13], "Trash"),
+        ("move", "Sent", [5], "Trash"),
+    ]
+    assert setup.server.closed == 1  # one sign-in for the mailbox
+    # Our copy follows, under the UIDs the server gave them, with all it had.
+    assert _place(api, setup.ids["invoice"]) == ("Trash", 100)
+    assert _place(api, setup.ids["hello"]) == ("Trash", 101)
+    assert _place(api, setup.ids["reply"]) == ("Trash", 102)
+    assert setup.subjects(folder_id=setup.ids["trash"]) == [
+        "Re: Invoice 42",
+        "Hello again",
+        "Invoice 42",
+    ]
+    assert setup.subjects() == ["Meeting on Monday"]
+    # Moved to Trash by hand (Move to..., or dragged there), it is deleted all the same.
+    to_trash = _act(setup, "move", ["meeting"], folder_id=setup.ids["trash"])
+    assert to_trash.json() == {"changed": 1}
+    invoice = setup.owner.get(f"{API}/messages/{setup.ids['invoice']}").json()
+    assert invoice["folder"] == "Trash" and invoice["attachments"][0]["filename"] == "Fä.pdf"
+
+    # Mail already in Trash stays there; deleting it forever is a separate, explicit action.
+    setup.server.calls.clear()
+    assert _act(setup, "delete", ["invoice"]).json() == {"changed": 0}
+    assert setup.server.calls == []
+    assert _act(setup, "delete_forever", ["invoice", "hello"]).json() == {"changed": 2}
+    assert setup.server.calls == [("delete_forever", "Trash", [100, 101])]
+    assert setup.owner.get(f"{API}/messages/{setup.ids['invoice']}").status_code == 404
+
+    with api.sessions() as db:
+        audit = db.scalars(select(AuditLog.details).where(AuditLog.action == "inbox.mail_deleted"))
+        assert sorted((d["folder"], d["count"], d["forever"]) for d in audit) == [
+            ("Inbox", 1, False),
+            ("Inbox", 2, False),
+            ("Sent", 1, False),
+            ("Trash", 2, True),
+        ]
+
+
+def test_junk_and_not_junk_and_mail_the_server_gave_no_new_uid(
+    api: ApiHarness, setup: Setup
+) -> None:
+    _add_folders(api, setup, ("Junk", InboxFolderRole.JUNK))
+    setup.server.copyuid = None  # the server didn't say where the mail went
+    assert _act(setup, "junk", ["invoice"]).json() == {"changed": 1}
+    assert setup.server.calls == [("move", "INBOX", [11], "Junk")]
+    assert _place(api, setup.ids["invoice"]) is None  # copied there again at the next sync
+    with api.sessions() as db:
+        junk = db.get(InboxFolder, uuid.UUID(setup.ids["junk"]))
+        assert junk is not None and junk.last_synced_at is None
+        # A sync already copied the next one there, under the UID the move will report.
+        synced = InboxMessage(
+            organization_id=junk.organization_id,
+            account_id=junk.account_id,
+            folder_id=junk.id,
+            uid=101,
+            subject="Hello again",
+            received_at=NOW,
+            size=500,
+        )
+        db.add(synced)
+        db.commit()
+        setup.ids["synced"] = str(synced.id)
+    setup.server.copyuid = 7
+    assert _act(setup, "junk", ["hello"]).json() == {"changed": 1}
+    assert _place(api, setup.ids["hello"]) is None  # the sync's copy stands for it
+    assert setup.subjects(folder_id=setup.ids["junk"]) == ["Hello again"]
+
+    setup.server.copyuid = 9  # another UIDVALIDITY than ours: the new UIDs can't be used
+    assert _act(setup, "junk", ["meeting"]).json() == {"changed": 1}
+    assert _place(api, setup.ids["meeting"]) is None
+
+    setup.server.copyuid = 7
+    setup.server.calls.clear()
+    assert _act(setup, "not_junk", ["synced", "reply"]).json() == {"changed": 2}
+    assert setup.server.calls == [
+        ("move", "Junk", [101], "INBOX"),
+        ("move", "Sent", [5], "INBOX"),
+    ]
+    assert _place(api, setup.ids["synced"]) == ("INBOX", 103)
+    assert _act(setup, "not_junk", ["synced"]).json() == {"changed": 0}  # in the Inbox now
+
+
+def test_archive_uses_the_archive_folder_or_gmails_all_mail(api: ApiHarness, setup: Setup) -> None:
+    refused = _act(setup, "archive", ["invoice"])
+    assert refused.status_code == 400 and "has no Archive folder" in refused.json()["detail"]
+    assert setup.server.closed == 0  # refused before signing in
+
+    with api.sessions() as db:
+        db.execute(update(InboxAccount).values(provider=InboxProvider.GOOGLE))
+        db.commit()
+    setup.server.all_mail = "[Gmail]/All Mail"
+    assert _act(setup, "archive", ["invoice"]).json() == {"changed": 1}
+    assert setup.server.calls == [("move", "INBOX", [11], "[Gmail]/All Mail")]
+    assert _place(api, setup.ids["invoice"]) is None  # All Mail isn't copied
+    setup.server.all_mail = None
+    assert _act(setup, "archive", ["hello"]).status_code == 400
+
+    _add_folders(api, setup, ("Archive", InboxFolderRole.ARCHIVE))
+    setup.server.calls.clear()
+    assert _act(setup, "archive", ["hello"]).json() == {"changed": 1}
+    assert setup.server.calls == [("move", "INBOX", [13], "Archive")]
+    assert _place(api, setup.ids["hello"]) == ("Archive", 101)
+
+
+def test_moves_stay_in_the_mailbox_and_what_was_done_stays_done(
+    api: ApiHarness, setup: Setup
+) -> None:
+    _add_folders(api, setup, ("Projects", InboxFolderRole.OTHER))
+    other = _connect(setup.owner, email_address="support@acme.example")
+    with api.sessions() as db:
+        support = db.get(InboxAccount, uuid.UUID(other["id"]))
+        assert support is not None
+        elsewhere = InboxFolder(
+            organization_id=support.organization_id,
+            account_id=support.id,
+            name="INBOX",
+            display_name="Inbox",
+            role=InboxFolderRole.INBOX,
+            uidvalidity=7,
+        )
+        db.add(elsewhere)
+        db.commit()
+        setup.ids["elsewhere"] = str(elsewhere.id)
+    for folder_id in (setup.ids["elsewhere"], str(uuid.uuid4()), None):
+        moved = _act(setup, "move", ["invoice"], folder_id=folder_id)
+        assert moved.status_code == 400 and "its own mailbox" in moved.json()["detail"]
+
+    to_projects = {"folder_id": setup.ids["projects"]}
+    assert _act(setup, "move", ["invoice"], **to_projects).json() == {"changed": 1}
+    assert _place(api, setup.ids["invoice"]) == ("Projects", 100)
+
+    setup.server.uidvalidity = 8  # the server renumbered its folders: our UIDs mean nothing
+    renumbered = _act(setup, "move", ["hello"], **to_projects)
+    assert renumbered.status_code == 409 and _place(api, setup.ids["hello"]) == ("INBOX", 13)
+    setup.server.uidvalidity = 7
+
+    setup.server.broken = "Sent"  # the Inbox's mail moves, then Sent fails
+    failed = _act(setup, "move", ["hello", "reply"], **to_projects)
+    assert failed.status_code == 503 and "timed out" in failed.json()["detail"]
+    assert _place(api, setup.ids["hello"]) == ("Projects", 101)
+    assert _place(api, setup.ids["reply"]) == ("Sent", 5)
+
+    def refuse(_: InboxAccount) -> FakeMailServer:
+        raise ImapAuthError("refused")
+
+    setup.mail_opener = refuse
+    signed_out = _act(setup, "move", ["reply"], **to_projects)
+    assert signed_out.status_code == 400 and "Reconnect the mailbox" in signed_out.json()["detail"]
+
+    setup.mail_opener = lambda _: setup.server
+    setup.server.broken, setup.server.calls = "", []
+    for status, words in (
+        (InboxAccountStatus.PAUSED, "is paused"),
+        (InboxAccountStatus.AUTH_FAILED, "can't sign in"),
+    ):
+        with api.sessions() as db:
+            db.execute(update(InboxAccount).values(status=status))
+            db.commit()
+        refused = _act(setup, "delete_forever", ["reply"])
+        assert refused.status_code == 400 and words in refused.json()["detail"]
+    assert setup.server.calls == [] and _place(api, setup.ids["reply"]) == ("Sent", 5)

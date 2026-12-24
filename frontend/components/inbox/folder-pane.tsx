@@ -17,7 +17,7 @@ import {
   Send,
   Trash2,
 } from "lucide-react";
-import type { CSSProperties } from "react";
+import { type CSSProperties, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { MailFolder, MailFolderRole, Mailbox } from "@/lib/types";
@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 
 export type Favorite = "inboxes" | "unread" | "flagged";
 
-const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon]> = {
+export const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon]> = {
   inbox: [0, Inbox],
   drafts: [1, FileText],
   sent: [2, Send],
@@ -75,6 +75,7 @@ function FolderButton({
   depth = 0,
   active,
   railed = false,
+  drop,
   onClick,
 }: {
   icon: LucideIcon;
@@ -84,12 +85,32 @@ function FolderButton({
   depth?: number;
   active: boolean;
   railed?: boolean;
+  drop?: { allowed: boolean; onDrop: () => void }; // while messages are dragged
   onClick: () => void;
 }) {
+  const [over, setOver] = useState(false);
+  const target = drop?.allowed ? drop : undefined;
   return (
     <button
       type="button"
       onClick={onClick}
+      onDragOver={
+        target &&
+        ((e) => {
+          e.preventDefault(); // without this the browser shows the drop as not allowed
+          e.dataTransfer.dropEffect = "move";
+        })
+      }
+      onDragEnter={target && (() => setOver(true))}
+      onDragLeave={target && (() => setOver(false))}
+      onDrop={
+        target &&
+        ((e) => {
+          e.preventDefault();
+          setOver(false);
+          target.onDrop();
+        })
+      }
       aria-current={active ? "true" : undefined}
       aria-label={railed ? (count > 0 ? `${label}, ${count} unread` : label) : undefined}
       title={railed ? label : undefined}
@@ -98,6 +119,9 @@ function FolderButton({
         "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent",
         railed && "justify-center",
         active && "bg-accent font-medium",
+        drop && "*:pointer-events-none", // entering the icon or label isn't leaving the folder
+        drop && !drop.allowed && "opacity-40",
+        target && over && "bg-accent ring-2 ring-primary ring-inset",
       )}
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -127,6 +151,8 @@ export function FolderPane({
   onFavorite,
   onToggleMailbox,
   onRail,
+  dragging,
+  onDropTo,
   className,
   style,
 }: {
@@ -140,6 +166,8 @@ export function FolderPane({
   onFavorite: (favorite: Favorite) => void;
   onToggleMailbox: (id: string) => void;
   onRail: (railed: boolean) => void;
+  dragging: string | null; // the mailbox of the messages being dragged ("" for several)
+  onDropTo: (folderId: string) => void;
   className?: string;
   style?: CSSProperties;
 }) {
@@ -207,6 +235,12 @@ export function FolderPane({
                       items={folder.role === "drafts"}
                       depth={depth}
                       active={folderId === folder.id}
+                      // Mail moves only within its own mailbox, as on the mail server.
+                      drop={
+                        dragging === null
+                          ? undefined
+                          : { allowed: dragging === folder.account_id, onDrop: () => onDropTo(folder.id) }
+                      }
                       onClick={() => onFolder(folder.id)}
                     />
                   ))}

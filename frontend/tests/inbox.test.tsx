@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import InboxPage from "@/app/(app)/inbox/page";
 import { AppShell } from "@/components/app-shell";
+import { mailActions, moving } from "@/components/inbox/mail-actions";
 import { dateGroup } from "@/components/inbox/message-list";
 import type { MailFolder, Mailbox, MailMessage, MailSummary, Role } from "@/lib/types";
 
@@ -37,6 +38,12 @@ const MAILBOX: Mailbox = {
 const FOLDERS: MailFolder[] = [
   { id: "f1", account_id: "m1", name: "Inbox", role: "inbox", unread: 2, total: 3 },
   { id: "f2", account_id: "m1", name: "Sent", role: "sent", unread: 0, total: 1 },
+];
+const ALL_FOLDERS: MailFolder[] = [
+  ...FOLDERS,
+  { id: "f7", account_id: "m1", name: "Trash", role: "trash", unread: 0, total: 0 },
+  { id: "f8", account_id: "m1", name: "Archive", role: "archive", unread: 0, total: 0 },
+  { id: "f9", account_id: "m1", name: "Junk", role: "junk", unread: 0, total: 0 },
 ];
 
 const PRIYA = { name: "Priya Patel", address: "priya@client.example" };
@@ -84,27 +91,41 @@ function message(overrides: Partial<MailMessage> = {}): MailMessage {
   };
 }
 
-/** One readable mailbox; msg1 is `opened`, PATCH changes it and a reply marks it answered. */
+const MARKS: Record<string, Partial<MailMessage>> = {
+  read: { seen: true },
+  unread: { seen: false },
+  flag: { flagged: true },
+  unflag: { flagged: false },
+};
+
+/**
+ * One readable mailbox; msg1 is `opened`, PATCH and marks change it, a reply marks it answered,
+ * and mail moved or deleted leaves the list.
+ */
 function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailbox: Mailbox = MAILBOX) {
   const server = fakeApi();
   let current = opened;
+  const gone = new Set<string>();
   server.on("GET", "/auth/me", { json: { ...me(role), inbox_unread: 5 } });
   server.on("GET", "/inbox/accounts", { json: [mailbox] });
   server.on("GET", "/inbox/folders", { json: FOLDERS });
-  server.on("GET", "/inbox/messages", () => ({
-    json: {
-      items: [
-        summary({ seen: current.seen, flagged: current.flagged, answered: current.answered }),
-        summary({ id: "msg2", from_name: "Ben", subject: "Lunch?", seen: true, flagged: true, has_attachments: false }),
-      ],
-      total: 2,
-      next_cursor: null,
-    },
-  }));
+  server.on("GET", "/inbox/messages", () => {
+    const items = [
+      summary({ seen: current.seen, flagged: current.flagged, answered: current.answered }),
+      summary({ id: "msg2", from_name: "Ben", subject: "Lunch?", seen: true, flagged: true, has_attachments: false }),
+    ].filter((m) => !gone.has(m.id));
+    return { json: { items, total: items.length, next_cursor: null } };
+  });
   server.on("GET", "/inbox/messages/msg1", () => ({ json: current }));
   server.on("PATCH", "/inbox/messages/msg1", (body) => {
     current = { ...current, ...(body as Partial<MailMessage>) };
     return { json: current };
+  });
+  server.on("POST", "/inbox/messages/actions", (body) => {
+    const { ids, action } = body as { ids: string[]; action: string };
+    if (!MARKS[action]) ids.forEach((id) => gone.add(id));
+    else if (ids.includes(current.id)) current = { ...current, ...MARKS[action] };
+    return { json: { changed: ids.length } };
   });
   server.on("POST", "/inbox/messages/msg1/reply", () => {
     current = { ...current, answered: true };
@@ -116,7 +137,9 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailb
 const patches = (server: ReturnType<typeof fakeApi>) =>
   server.calls.filter((c) => c.method === "PATCH").map((c) => c.body);
 const replies = (server: ReturnType<typeof fakeApi>) =>
-  server.calls.filter((c) => c.method === "POST").map((c) => c.body);
+  server.calls.filter((c) => c.path.endsWith("/reply")).map((c) => c.body);
+const actions = (server: ReturnType<typeof fakeApi>) =>
+  server.calls.filter((c) => c.path === "/inbox/messages/actions").map((c) => c.body);
 /** A message's row in the list, found by its text. */
 const findRow = async (name: RegExp) =>
   within(await screen.findByRole("list", { name: "Messages" })).getByRole("button", { name });
@@ -379,20 +402,26 @@ describe("master inbox", () => {
       "aria-pressed",
       "true",
     );
-    await waitFor(() => expect(patches(server)).toEqual([{ seen: true }, { seen: false }, { flagged: true }]));
+    await waitFor(() =>
+      expect(actions(server)).toEqual([
+        { ids: ["msg1"], action: "unread" },
+        { ids: ["msg1"], action: "flag" },
+      ]),
+    );
+    expect(patches(server)).toEqual([{ seen: true }]);
   });
 
   it("flags and marks a row from its own buttons, and puts it back if that fails", async () => {
     const server = inboxApi("analyst", message({ seen: true }));
-    server.on("PATCH", "/inbox/messages/msg2", { status: 503, json: { detail: "Couldn't reach mail.acme.example." } });
     renderWithAuth(<InboxPage />);
     const user = userEvent.setup();
 
     const invoice = (await findRow(/Invoice 42/)).closest("li")!;
     await user.click(within(invoice).getByRole("button", { name: "Flag" }));
     expect(await within(invoice).findByRole("img", { name: "Flagged" })).toBeInTheDocument();
-    await waitFor(() => expect(patches(server)).toEqual([{ flagged: true }]));
+    await waitFor(() => expect(actions(server)).toEqual([{ ids: ["msg1"], action: "flag" }]));
 
+    server.on("POST", "/inbox/messages/actions", { status: 503, json: { detail: "Couldn't reach mail.acme.example." } });
     const lunch = (await findRow(/Lunch\?/)).closest("li")!;
     await user.click(within(lunch).getByRole("button", { name: "Mark unread" }));
     expect(await screen.findByText("Couldn't reach mail.acme.example.")).toBeInTheDocument();
@@ -546,11 +575,16 @@ describe("master inbox", () => {
     await user.keyboard("{ArrowDown}");
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
     await user.keyboard("{Control>}u{/Control}{Insert}");
-    await waitFor(() => expect(patches(server)).toEqual([{ seen: false }, { flagged: true }]));
+    await waitFor(() =>
+      expect(actions(server)).toEqual([
+        { ids: ["msg1"], action: "unread" },
+        { ids: ["msg1"], action: "flag" },
+      ]),
+    );
 
     await user.keyboard("{F9}");
     expect(await screen.findByText("Checking for new mail…")).toBeInTheDocument();
-    expect(server.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/inbox/accounts/sync"]);
+    expect(server.calls.filter((c) => c.path === "/inbox/accounts/sync")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Check for new mail" })).toBeDisabled();
 
     await user.keyboard("?");
@@ -559,6 +593,156 @@ describe("master inbox", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await user.keyboard("{Control>}r{/Control}");
     expect(await screen.findByRole("form", { name: "Reply" })).toBeInTheDocument();
+  });
+
+  it("selects several messages with Shift, Ctrl, the checkboxes or Ctrl+A, and acts on them together", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const server = inboxApi("analyst", message({ seen: true }));
+    server.on("GET", "/inbox/folders", { json: ALL_FOLDERS });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
+    const pane = screen.getByRole("article", { name: "Message" });
+    await user.keyboard("{Shift>}");
+    await user.click(await findRow(/Lunch\?/));
+    await user.keyboard("{/Shift}");
+    expect(within(pane).getByText("2 items selected")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select Invoice 42" })).toBeChecked();
+    expect(within(messageActions()).getByRole("button", { name: "Reply" })).toBeDisabled();
+
+    // Ctrl+click takes one out again, and the other is simply open; its checkbox puts it back.
+    await user.keyboard("{Control>}");
+    await user.click(await findRow(/Lunch\?/));
+    await user.keyboard("{/Control}");
+    expect(within(pane).queryByText(/items selected/)).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select Lunch?" })).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "Select Lunch?" }));
+    expect(within(pane).getByText("2 items selected")).toBeInTheDocument();
+    await user.click(within(pane).getByRole("button", { name: "Clear selection" }));
+    expect(within(pane).queryByText(/items selected/)).not.toBeInTheDocument();
+    await user.keyboard("{Control>}a{/Control}");
+    expect(within(pane).getByText("2 items selected")).toBeInTheDocument();
+
+    await user.click(within(pane).getByRole("button", { name: "Mark unread" }));
+    await waitFor(() => expect(actions(server)).toEqual([{ ids: ["msg1", "msg2"], action: "unread" }]));
+    await user.click(within(pane).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("No messages here.")).toBeInTheDocument();
+    expect(actions(server).at(-1)).toEqual({ ids: ["msg1", "msg2"], action: "delete" });
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox", { scroll: false });
+  });
+
+  it("deletes from the keyboard and opens the next message, and asks before deleting forever", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const server = inboxApi("analyst", message({ seen: true }));
+    server.on("GET", "/inbox/folders", { json: ALL_FOLDERS });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
+    await user.keyboard("{Shift>}{Delete}{/Shift}");
+    const dialog = await screen.findByRole("dialog", { name: "Delete this message forever?" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(actions(server)).toEqual([]);
+
+    await user.keyboard("{Delete}");
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
+    const list = screen.getByRole("list", { name: "Messages" });
+    expect(within(list).queryByRole("button", { name: /Invoice 42/ })).not.toBeInTheDocument();
+    expect(screen.getByText("Items: 1 · Unread: 2")).toBeInTheDocument();
+    await waitFor(() => expect(actions(server)).toEqual([{ ids: ["msg1"], action: "delete" }]));
+  });
+
+  it("moves mail from the right-click menu, or by dragging it onto a folder of its mailbox", async () => {
+    const server = inboxApi("analyst", message({ seen: true }));
+    server.on("GET", "/inbox/folders", { json: ALL_FOLDERS });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await user.pointer({ keys: "[MouseRight]", target: await findRow(/Lunch\?/) });
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Reply",
+      "Reply all",
+      "Archive",
+      "Move to…",
+      "Junk",
+      "Mark unread",
+      "Unflag",
+      "Delete",
+    ]);
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false }); // and it opens
+    await user.click(within(menu).getByRole("menuitem", { name: "Move to…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move 1 message" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Search folders" }), "arch{Enter}");
+    await waitFor(() => expect(actions(server)).toEqual([{ ids: ["msg2"], action: "move", folder_id: "f8" }]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+    fireEvent.dragStart(await findRow(/Invoice 42/), { dataTransfer });
+    const junk = within(screen.getByRole("navigation", { name: "Folders" })).getByRole("button", { name: "Junk" });
+    fireEvent.dragOver(junk, { dataTransfer });
+    fireEvent.drop(junk, { dataTransfer });
+    await waitFor(() => expect(actions(server).at(-1)).toEqual({ ids: ["msg1"], action: "move", folder_id: "f9" }));
+    expect(await screen.findByText("No messages here.")).toBeInTheDocument();
+  });
+
+  it("asks before deleting mail in Trash for good, and brings it back when the server refuses", async () => {
+    resetNavigation("/inbox", "folder=f7");
+    const server = inboxApi("analyst");
+    server.on("GET", "/inbox/folders", { json: ALL_FOLDERS });
+    server.on("GET", "/inbox/messages", {
+      json: { items: [summary({ folder_id: "f7", seen: true })], total: 1, next_cursor: null },
+    });
+    server.on("POST", "/inbox/messages/actions", { status: 503, json: { detail: "mail.acme.example didn't answer. Try again." } });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    const row = (await findRow(/Invoice 42/)).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this message forever?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete forever" }));
+    expect(await screen.findByText("mail.acme.example didn't answer. Try again.")).toBeInTheDocument();
+    expect(actions(server)).toEqual([{ ids: ["msg1"], action: "delete_forever" }]);
+    expect(await findRow(/Invoice 42/)).toBeInTheDocument();
+  });
+
+  it("keeps the inbox when a refresh can't reach the server, and says so", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const server = inboxApi("analyst", message({ seen: true }));
+    server.on("GET", "/inbox/folders", { json: ALL_FOLDERS });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
+    for (const path of ["/inbox/accounts", "/inbox/folders", "/inbox/messages"]) {
+      server.on("GET", path, { status: 502, json: {} }); // the API restarting behind the proxy
+    }
+    await user.keyboard("{Delete}"); // its refresh afterwards fails
+    expect(await screen.findByText("Can't reach the server. Trying again…")).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Messages" });
+    expect(within(list).getByRole("button", { name: /Lunch\?/ })).toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: /Invoice 42/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("offers Outlook's actions for what is selected", () => {
+    const gmail: Mailbox = { ...MAILBOX, id: "m2", provider: "google" };
+    const folders: MailFolder[] = [...ALL_FOLDERS, { id: "g1", account_id: "m2", name: "INBOX", role: "inbox", unread: 0, total: 0 }];
+    const labels = (targets: MailSummary[]) => mailActions(targets, folders, [MAILBOX, gmail]).map((e) => e.label);
+    const fromGmail = summary({ id: "g", account_id: "m2", folder_id: "g1" });
+    const inJunk = summary({ id: "j", folder_id: "f9", seen: true, flagged: true });
+
+    expect(labels([summary()])).toEqual(["Delete", "Archive", "Move to…", "Junk", "Mark read", "Flag"]);
+    expect(labels([inJunk])).toEqual(["Delete", "Archive", "Move to…", "Not junk", "Mark unread", "Unflag"]);
+    // Gmail archives to All Mail; mail moves only within its mailbox; Gmail here has no Junk folder.
+    expect(labels([summary(), fromGmail])).toEqual(["Delete", "Archive", "Mark read", "Flag"]);
+    // Mail already where an action puts it stays; Not junk takes only mail in Junk.
+    const ids = (list: MailSummary[]) => list.map((m) => m.id);
+    expect(ids(moving("not_junk", [summary(), inJunk], folders))).toEqual(["j"]);
+    expect(ids(moving("junk", [summary(), inJunk], folders))).toEqual(["msg1"]);
+    expect(ids(moving("move", [summary(), inJunk], folders, "f1"))).toEqual(["j"]);
+    expect(ids(moving("delete_forever", [summary(), inJunk], folders))).toEqual(["msg1", "j"]);
   });
 
   it("explains an empty inbox", async () => {

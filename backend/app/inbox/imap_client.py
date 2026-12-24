@@ -4,7 +4,7 @@
   certificate is still verified against the server's name.
 - A sync is read-only: folders are opened with EXAMINE and bodies fetched with BODY.PEEK,
   so it never marks mail as read or changes anything else in the customer's mailbox. Only
-  what someone does in the inbox writes to it (select, store, append).
+  what someone does in the inbox writes to it (select, store, move, expunge, append).
 """
 
 import base64
@@ -14,6 +14,7 @@ import re
 import socket
 import ssl
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -64,6 +65,14 @@ class FetchedMessage:
     received_at: datetime | None  # INTERNALDATE
     size: int
     raw: bytes  # at most MAX_MESSAGE_BYTES; empty for a flags-only fetch
+
+
+@dataclass(frozen=True)
+class Moved:
+    """Where moved messages are now, as the server said (UIDPLUS's COPYUID)."""
+
+    uidvalidity: int  # the destination folder's
+    uids: dict[int, int]  # old UID -> new UID
 
 
 # --------------------------------------------------------------------------- folders
@@ -135,9 +144,8 @@ def _folder(name: str, delimiter: str, attrs: set[str]) -> RemoteFolder:
     return RemoteFolder(name, display, role or InboxFolderRole.OTHER)
 
 
-def parse_list(lines: list[Any]) -> list[RemoteFolder]:
-    """Parse LIST responses, skipping what can't be opened or only mirrors other folders."""
-    folders = []
+def _listed(lines: list[Any]) -> Iterator[tuple[set[str], str, str]]:
+    """Each LIST response's attributes (lower case), delimiter and name."""
     for line in lines:
         if isinstance(line, tuple):  # the name came as a literal
             match, raw_name = _LIST_RE.match(line[0]), line[1]
@@ -148,17 +156,28 @@ def parse_list(lines: list[Any]) -> list[RemoteFolder]:
             continue
         if match is None or not raw_name:
             continue
-        attrs = {a.lower() for a in match.group("attrs").decode("ascii", "replace").split()}
-        if attrs & _SKIP:
-            continue
         try:
             name = raw_name.decode("ascii")  # 8-bit names break the protocol: skip them
         except UnicodeDecodeError:
             continue
+        attrs = {a.lower() for a in match.group("attrs").decode("ascii", "replace").split()}
         delim = match.group("delim")
         delimiter = "" if delim == b"NIL" else _unquote(delim).decode("ascii", "replace")
-        folders.append(_folder(name, delimiter, attrs))
-    return folders
+        yield attrs, delimiter, name
+
+
+def parse_list(lines: list[Any]) -> list[RemoteFolder]:
+    """Parse LIST responses, skipping what can't be opened or only mirrors other folders."""
+    return [
+        _folder(name, delimiter, attrs)
+        for attrs, delimiter, name in _listed(lines)
+        if not attrs & _SKIP
+    ]
+
+
+def all_mail(lines: list[Any]) -> str | None:
+    """Gmail's All Mail (the \\All folder): archiving moves mail there. It isn't copied."""
+    return next((name for attrs, _, name in _listed(lines) if "\\all" in attrs), None)
 
 
 # --------------------------------------------------------------------------- messages
@@ -224,6 +243,37 @@ def parse_fetch(data: list[Any]) -> list[FetchedMessage]:
     return messages
 
 
+def _uid_set(uids: list[int]) -> str:
+    return ",".join(map(str, uids))
+
+
+def _uid_list(uid_set: bytes, limit: int = 10_000) -> list[int]:
+    """A UID set such as "3,5:7" as [3, 5, 6, 7]. ValueError for nonsense, or for more UIDs
+    than any move makes."""
+    uids: list[int] = []
+    for part in uid_set.split(b","):
+        first, _, last = part.partition(b":")
+        low, high = sorted((int(first), int(last or first)))
+        if len(uids) + high - low >= limit:
+            raise ValueError("too many UIDs")
+        uids.extend(range(low, high + 1))
+    return uids
+
+
+def parse_copyuid(data: list[Any]) -> Moved | None:
+    """COPYUID's "uidvalidity old-uids new-uids" (RFC 4315), paired in order. GreenMail
+    repeats UIDs ("79,79:80 1,1:2"), which pairs the same. None if absent or unclear."""
+    text = data[-1] if data and isinstance(data[-1], bytes) else b""
+    parts = text.split()
+    if len(parts) != 3:
+        return None
+    try:
+        pairs = zip(_uid_list(parts[1]), _uid_list(parts[2]), strict=True)
+        return Moved(int(parts[0]), dict(pairs))
+    except ValueError:
+        return None
+
+
 # --------------------------------------------------------------------------- client
 
 
@@ -259,7 +309,10 @@ class ImapClient:
         self._conn = conn
         typ, data = conn.capability()  # again after login: servers add capabilities then
         words = b" ".join(d for d in data if isinstance(d, bytes)).upper().split()
-        self.condstore = typ == "OK" and b"CONDSTORE" in words
+        self.capabilities = (
+            frozenset(w.decode("ascii", "replace") for w in words) if typ == "OK" else frozenset()
+        )
+        self.condstore = "CONDSTORE" in self.capabilities
 
     @classmethod
     def open(
@@ -326,6 +379,11 @@ class ImapClient:
         self._ok(typ, data, "to list the folders")
         return parse_list(data)
 
+    def all_mail_folder(self) -> str | None:
+        typ, data = self._conn.list()
+        self._ok(typ, data, "to list the folders")
+        return all_mail(data)
+
     def examine(self, name: str) -> FolderStatus:
         """Open a folder read-only."""
         return self._open(name, readonly=True)
@@ -382,12 +440,35 @@ class ImapClient:
         self._ok(typ, data, "to send flags")
         return {m.uid: m.flags for m in parse_fetch(data)}
 
-    def store(self, uid: int, flag: str, on: bool) -> None:
-        """Set or clear one flag (such as \\Seen) in the folder opened with select()."""
+    def store(self, uids: list[int], flag: str, on: bool) -> None:
+        """Set or clear one flag (such as \\Seen) on messages in the folder opened with select()."""
         typ, data = self._conn.uid(
-            "STORE", str(uid), "+FLAGS.SILENT" if on else "-FLAGS.SILENT", f"({flag})"
+            "STORE", _uid_set(uids), "+FLAGS.SILENT" if on else "-FLAGS.SILENT", f"({flag})"
         )
         self._ok(typ, data, "to change a flag")
+
+    def move(self, uids: list[int], name: str) -> Moved | None:
+        """Move messages from the folder opened with select() to folder `name`. Returns their
+        new UIDs when the server says (UIDPLUS), else None."""
+        command = "MOVE" if "MOVE" in self.capabilities else "COPY"
+        self._conn.response("COPYUID")  # forget one an earlier command left
+        typ, data = self._conn.uid(command, _uid_set(uids), quote(name))
+        self._ok(typ, data, "to move the messages")
+        moved = parse_copyuid(self._conn.response("COPYUID")[1])
+        if command == "COPY":
+            self.delete_forever(uids)
+        return moved
+
+    def delete_forever(self, uids: list[int]) -> None:
+        """Delete messages in the folder opened with select(), without a copy in Trash."""
+        self.store(uids, "\\Deleted", True)
+        if "UIDPLUS" in self.capabilities:
+            typ, data = self._conn.uid("EXPUNGE", _uid_set(uids))
+        else:
+            # shortcut: plain EXPUNGE also removes mail another app marked \Deleted here and
+            # left; servers without UIDPLUS are rare, so this isn't worked around.
+            typ, data = self._conn.expunge()
+        self._ok(typ, data, "to delete the messages")
 
     def append(self, name: str, raw: bytes) -> None:
         """Save a message we sent into a folder, marked as read."""

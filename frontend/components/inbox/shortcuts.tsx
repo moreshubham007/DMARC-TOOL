@@ -20,6 +20,10 @@ export type InboxAction =
   | "read"
   | "unread"
   | "flag"
+  | "delete"
+  | "deleteForever"
+  | "move"
+  | "selectAll"
   | "reply"
   | "replyAll"
   | "search"
@@ -37,6 +41,10 @@ export const SHORTCUTS: [keys: string, action: InboxAction, label: string][] = [
   ["Ctrl+Q", "read", "Mark as read"],
   ["Ctrl+U", "unread", "Mark as unread"],
   ["Insert", "flag", "Flag or unflag"],
+  ["Delete", "delete", "Delete"],
+  ["Shift+Delete", "deleteForever", "Delete forever"],
+  ["Ctrl+Shift+V", "move", "Move to a folder"],
+  ["Ctrl+A", "selectAll", "Select every message shown"],
   ["Ctrl+R", "reply", "Reply"],
   ["Ctrl+Shift+R", "replyAll", "Reply all"],
   ["Ctrl+E or /", "search", "Search mail"],
@@ -52,6 +60,8 @@ const KEYS = new Map<string, InboxAction>([
   ["Enter", "open"],
   ["Escape", "close"],
   ["Insert", "flag"],
+  ["Delete", "delete"],
+  ["Backspace", "delete"],
   ["/", "search"],
   ["F9", "sync"],
   ["?", "help"],
@@ -63,8 +73,10 @@ const CTRL_KEYS = new Map<string, InboxAction>([
   ["u", "unread"],
   ["r", "reply"],
   ["e", "search"],
+  ["v", "move"],
+  ["a", "selectAll"],
 ]);
-const MOVES = new Set<InboxAction>(["next", "previous", "first", "last", "open"]);
+const MOVES = new Set<InboxAction>(["next", "previous", "first", "last", "open", "selectAll"]);
 
 /**
  * The inbox action a key press asks for, or null. Keys typed into a field, or pressed in a
@@ -75,11 +87,13 @@ export function shortcutFor(event: KeyboardEvent): InboxAction | null {
   const mod = event.ctrlKey || event.metaKey;
   let action = mod ? CTRL_KEYS.get(event.key.toLowerCase()) : KEYS.get(event.key);
   if (action === "reply" && event.shiftKey) action = "replyAll";
-  if (!action) return null;
+  if (action === "delete" && event.shiftKey) action = "deleteForever";
+  if (action === "move" && !event.shiftKey) return null; // Ctrl+V pastes
+  if (!action || (action === "delete" && event.repeat)) return null; // a held key deletes one message
   const target = event.target instanceof Element ? event.target : null;
   if (
     target?.closest(
-      "input, textarea, select, [contenteditable=''], [contenteditable=true], [role=dialog], [role=menu], [role=listbox], [role=combobox]",
+      "input:not([type=checkbox]), textarea, select, [contenteditable=''], [contenteditable=true], [role=dialog], [role=menu], [role=listbox], [role=combobox]",
     )
   ) {
     return null;

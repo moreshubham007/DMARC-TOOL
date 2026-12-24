@@ -224,6 +224,16 @@ def test_other_tenant_cannot_reach_objects_by_id(victim: Victim, attacker: TestC
     assert message["answered"] is False
 
 
+def test_other_tenant_cannot_act_on_the_victims_mail(victim: Victim, attacker: TestClient) -> None:
+    # Mail actions name their messages in the body, which the checks above don't reach.
+    for action in ("read", "delete_forever"):
+        body = {"ids": [victim.ids["message_id"]], "action": action}
+        resp = attacker.post(f"{API}/inbox/messages/actions", json=body)
+        assert resp.status_code == 404, action
+    message = victim.client.get(f"{API}/inbox/messages/{victim.ids['message_id']}").json()
+    assert message["seen"] is False
+
+
 def test_other_tenant_lists_never_mention_the_victim(victim: Victim, attacker: TestClient) -> None:
     reads = [
         path

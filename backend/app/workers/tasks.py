@@ -203,10 +203,11 @@ def sync_mailbox(account_id: str) -> None:
 
 
 @celery_app.task(name=PUSH_FLAGS_TASK_NAME, bind=True, max_retries=3)  # type: ignore[untyped-decorator]
-def push_message_flags(self: Task, message_id: str, fields: list[str]) -> None:
-    """Copy a read or flagged mark set in the inbox to the mailbox."""
+def push_message_flags(self: Task, message_ids: list[str], fields: list[str]) -> None:
+    """Copy read or flagged marks set in the inbox to the mailbox."""
     try:
-        sync.push_flags(get_sessionmaker(), uuid.UUID(message_id), fields, open_mailbox)
+        ids = [uuid.UUID(i) for i in message_ids]
+        sync.push_flags(get_sessionmaker(), ids, fields, open_mailbox)
     except (ImapAuthError, ImapFolderError, DecryptionError, ServiceError) as exc:
         # Retrying won't help; the mailbox's own status shows what is wrong.
         logger.info("Could not copy a flag to the mailbox: %s", exc)

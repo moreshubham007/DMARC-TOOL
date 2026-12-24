@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Reply, ReplyAll } from "lucide-react";
 import Link from "next/link";
 import { type CSSProperties, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -11,20 +11,24 @@ import { useFilters } from "@/components/filter-bar";
 import { type Favorite, FolderPane } from "@/components/inbox/folder-pane";
 import { useInboxLayout } from "@/components/inbox/layout";
 import {
-  type Filter,
-  type FlagChange,
-  MessageList,
-  type Sort,
-  SORTS,
-  useMessageList,
-} from "@/components/inbox/message-list";
-import { ReadingPane, type ReplyMode, replyOptions } from "@/components/inbox/reading-pane";
+  type ActionChoice,
+  ActionButtons,
+  type ActionEntry,
+  DeleteForeverDialog,
+  deletesForever,
+  mailActions,
+  MoveDialog,
+  moving,
+} from "@/components/inbox/mail-actions";
+import { type Filter, MessageList, type SelectHow, type Sort, SORTS, useMessageList } from "@/components/inbox/message-list";
+import { cantSendFrom, ReadingPane, type ReplyMode, replyOptions } from "@/components/inbox/reading-pane";
 import { shortcutFor, ShortcutsDialog } from "@/components/inbox/shortcuts";
 import { Splitter } from "@/components/inbox/splitter";
 import { StatusBar } from "@/components/inbox/status-bar";
 import { Toolbar } from "@/components/inbox/toolbar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Button } from "@/components/ui/button";
+import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import {
   Select,
   SelectContent,
@@ -36,7 +40,7 @@ import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { AI_LABELS } from "@/lib/format";
 import { can } from "@/lib/permissions";
-import type { AiLabel, MailFolder, Mailbox, MailMessage } from "@/lib/types";
+import type { AiLabel, MailAction, MailFolder, Mailbox, MailMessage, MailSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000; // the server copies new mail every minute
@@ -97,7 +101,7 @@ function InboxPage() {
   const message = useApi<MailMessage>(openId ? `/inbox/messages/${openId}` : null);
   const { reload: reloadMailboxes } = mailboxes;
   const { reload: reloadFolders } = folders;
-  const { reload: reloadList, patch: patchRow } = list;
+  const { reload: reloadList, patch: patchRow, take: takeRows } = list;
   const { reload: reloadMessage } = message;
   const reloadAll = useCallback(() => {
     reloadMailboxes();
@@ -113,6 +117,7 @@ function InboxPage() {
   }, [folders.data, inboxUnread, me, setMe]);
 
   const readable = (mailboxes.data ?? []).filter((m) => m.has_access);
+  const allFolders = folders.data ?? [];
   const rows = list.rows;
   const opened = message.data?.id === openId ? message.data : undefined;
   const openedBox = readable.find((b) => b.id === opened?.account_id);
@@ -123,6 +128,25 @@ function InboxPage() {
   const paneOff = layout.pane === "off";
   const activeId = paneOff ? (openId ?? picked) : openId;
   const target = rows.find((m) => m.id === activeId) ?? (opened?.id === activeId ? opened : undefined);
+
+  // Several messages chosen with Ctrl/Shift+click, the checkboxes or Ctrl+A, in this view only.
+  // With one, the message is simply open (or picked, with the reading pane off).
+  const viewKey = JSON.stringify(query);
+  const [selection, setSelection] = useState<{ key: string; ids: string[]; anchor: string | null }>({
+    key: "",
+    ids: [],
+    anchor: null,
+  });
+  const chosen = selection.key === viewKey ? selection.ids.filter((id) => rows.some((m) => m.id === id)) : [];
+  const many = chosen.length > 1;
+  const anchor = (selection.key === viewKey && selection.anchor) || activeId; // where Shift+click starts
+  const targets: MailSummary[] = many ? rows.filter((m) => chosen.includes(m.id)) : target ? [target] : [];
+  const entries = canChange ? mailActions(targets, allFolders, readable) : [];
+  const clearSelection = () => setSelection({ key: viewKey, ids: [], anchor: null });
+  const [toMove, setToMove] = useState<MailSummary[] | null>(null);
+  const [toDelete, setToDelete] = useState<MailSummary[] | null>(null); // forever, once confirmed
+  const [dragged, setDragged] = useState<MailSummary[] | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null); // the row right-clicked
 
   const [replying, setReplying] = useState<{ id: string; mode: ReplyMode } | null>(null);
   const replyMode = replying && replying.id === openId ? replying.mode : null;
@@ -150,25 +174,6 @@ function InboxPage() {
       toast.error(err instanceof ApiError ? err.message : "Could not check for new mail.");
     }
   }
-
-  /** Read and flag marks show at once, then go to the mailbox; a failure puts them back. */
-  const change = useCallback(
-    (m: { id: string; seen: boolean; flagged: boolean }, body: FlagChange) => {
-      patchRow(m.id, body);
-      api(`/inbox/messages/${m.id}`, { method: "PATCH", body }).then(
-        () => {
-          reloadFolders();
-          reloadList();
-          if (m.id === openId) reloadMessage();
-        },
-        (err: unknown) => {
-          patchRow(m.id, { seen: m.seen, flagged: m.flagged });
-          toast.error(err instanceof ApiError ? err.message : "Could not change the message.");
-        },
-      );
-    },
-    [patchRow, reloadFolders, reloadList, reloadMessage, openId],
-  );
 
   // Opening a message marks it read, in the mailbox too (best effort). Only on opening, so
   // "Mark unread" sticks.
@@ -199,15 +204,96 @@ function InboxPage() {
   // Phones always open the message: they show the list or the message, never both.
   const select = (id: string) =>
     paneOff && !window.matchMedia("(max-width: 47.99rem)").matches ? setPicked(id) : update({ message: id });
+  const replyTo = (id: string, mode: ReplyMode) => {
+    open(id);
+    setReplying({ id, mode });
+  };
+
+  /** A click picks one message, Ctrl+click adds or removes one, Shift+click picks a range. */
+  function selectRow(id: string, { add, range }: SelectHow) {
+    const at = (x: string | null) => rows.findIndex((m) => m.id === x);
+    let ids = [id];
+    if (range) {
+      const [a, b] = [at(anchor) < 0 ? at(id) : at(anchor), at(id)];
+      ids = rows.slice(Math.min(a, b), Math.max(a, b) + 1).map((m) => m.id);
+    } else if (add) {
+      const base = many ? chosen : activeId ? [activeId] : [];
+      ids = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+    }
+    setSelection({ key: viewKey, ids: ids.length > 1 ? ids : [], anchor: range ? anchor : id });
+    if (ids.length === 1) select(ids[0]);
+    if (ids.length === 0) {
+      setPicked(null); // its last message was taken out of the selection
+      update({ message: null });
+    }
+  }
 
   const listRef = useRef<HTMLUListElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [help, setHelp] = useState(false);
-  function moveTo(id: string | undefined) {
+  function moveTo(id: string | undefined, focus = true) {
     if (!id) return;
+    clearSelection();
     if (paneOff && !openId) setPicked(id);
     else update({ message: id });
-    listRef.current?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.focus();
+    if (focus) listRef.current?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.focus();
+  }
+
+  /** Read and flag marks show at once, then go to the mailbox; a failure puts them back. */
+  function mark(action: "read" | "unread" | "flag" | "unflag", targets: MailSummary[]) {
+    const seen = action === "read" || action === "unread";
+    const on = action === "read" || action === "flag";
+    for (const m of targets) patchRow(m.id, seen ? { seen: on } : { flagged: on });
+    api("/inbox/messages/actions", { method: "POST", body: { ids: targets.map((m) => m.id), action } }).then(
+      () => {
+        reloadFolders();
+        reloadList();
+        if (targets.some((m) => m.id === openId)) reloadMessage();
+      },
+      (err: unknown) => {
+        for (const m of targets) patchRow(m.id, seen ? { seen: m.seen } : { flagged: m.flagged });
+        toast.error(err instanceof ApiError ? err.message : "Could not change the messages.");
+      },
+    );
+  }
+
+  /** As in Outlook, mail leaves the list at once and the next message opens; an error brings it back. */
+  function act(action: MailAction, targets: MailSummary[], folderId?: string) {
+    const ids = moving(action, targets, allFolders, folderId).map((m) => m.id);
+    if (ids.length === 0) return;
+    clearSelection();
+    if (activeId && ids.includes(activeId)) {
+      const at = rows.findIndex((m) => m.id === activeId);
+      const stays = (m: MailSummary) => !ids.includes(m.id);
+      const next = rows.slice(at + 1).find(stays) ?? rows.slice(0, Math.max(at, 0)).reverse().find(stays);
+      if (next) moveTo(next.id, Boolean(listRef.current?.contains(document.activeElement)));
+      else {
+        setPicked(null);
+        update({ message: null });
+      }
+    }
+    const settle = takeRows(ids);
+    api("/inbox/messages/actions", { method: "POST", body: { ids, action, folder_id: folderId } }).then(
+      () => {
+        settle(true);
+        reloadAll();
+      },
+      (err: unknown) => {
+        settle(false);
+        toast.error(err instanceof ApiError ? err.message : "Could not change the messages.");
+        reloadAll();
+      },
+    );
+  }
+
+  /** A button, menu item or key asked for `choice` on these messages. */
+  function run(choice: ActionChoice, targets: MailSummary[]) {
+    if (targets.length === 0) return;
+    if (choice === "read" || choice === "unread" || choice === "flag" || choice === "unflag") mark(choice, targets);
+    else if (choice === "move") {
+      if (targets.every((m) => m.account_id === targets[0].account_id)) setToMove(targets);
+    } else if (choice === "delete" && deletesForever(targets, allFolders)) setToDelete(targets);
+    else act(choice, targets);
   }
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -237,14 +323,27 @@ function InboxPage() {
         break;
       case "read":
       case "unread":
-        if (target && canChange) change(target, { seen: action === "read" });
+        if (canChange) run(action, targets);
         break;
       case "flag":
-        if (target && canChange) change(target, { flagged: !target.flagged });
+        if (canChange) run(targets.every((m) => m.flagged) ? "unflag" : "flag", targets);
+        break;
+      case "delete":
+      case "move":
+        if (!canChange || targets.length === 0) return;
+        run(action, targets);
+        break;
+      case "deleteForever":
+        if (!canChange || targets.length === 0) return;
+        setToDelete(targets);
+        break;
+      case "selectAll":
+        if (!canChange || rows.length === 0) return;
+        setSelection({ key: viewKey, ids: rows.map((m) => m.id), anchor: null });
         break;
       case "reply":
       case "replyAll":
-        if (opened && replies?.[action === "reply" ? "reply" : "all"]) {
+        if (!many && opened && replies?.[action === "reply" ? "reply" : "all"]) {
           setReplying({ id: opened.id, mode: action === "reply" ? "reply" : "all" });
         }
         break; // Ctrl+R never reloads the page here
@@ -302,7 +401,6 @@ function InboxPage() {
     );
   }
 
-  const allFolders = folders.data ?? [];
   const folder = allFolders.find((f) => f.id === folderId);
   const favorite: Favorite | null = q
     ? null
@@ -337,6 +435,48 @@ function InboxPage() {
           ? (folder?.unread ?? null)
           : inboxUnread;
   const fullMessage = paneOff && openId !== null; // the message takes the list's place
+  const boxName = (id: string) => {
+    const box = readable.find((b) => b.id === id);
+    return box?.display_name ?? box?.email_address ?? "";
+  };
+  // The right-click menu acts on the selection when the row is in it, otherwise on the row.
+  const menuTargets = menuFor && many && chosen.includes(menuFor) ? targets : rows.filter((m) => m.id === menuFor);
+  const menuActions = mailActions(menuTargets, allFolders, readable);
+  const menuDelete = menuActions.find((e) => e.choice === "delete"); // last, as in Outlook: away from the pointer
+  const menuItem = ({ choice, label, icon: Icon }: ActionEntry) => (
+    <ContextMenuItem
+      key={choice}
+      variant={choice === "delete" ? "destructive" : "default"}
+      onSelect={() => run(choice, menuTargets)}
+    >
+      <Icon aria-hidden />
+      {label}
+    </ContextMenuItem>
+  );
+  const menu = (
+    <>
+      {menuTargets.length === 1 && !cantSendFrom(readable.find((b) => b.id === menuTargets[0].account_id)) && (
+        <>
+          <ContextMenuItem onSelect={() => replyTo(menuTargets[0].id, "reply")}>
+            <Reply aria-hidden />
+            Reply
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => replyTo(menuTargets[0].id, "all")}>
+            <ReplyAll aria-hidden />
+            Reply all
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      )}
+      {menuActions.filter((e) => e !== menuDelete).map(menuItem)}
+      {menuDelete && (
+        <>
+          <ContextMenuSeparator />
+          {menuItem(menuDelete)}
+        </>
+      )}
+    </>
+  );
 
   return (
     <>
@@ -352,12 +492,12 @@ function InboxPage() {
         }
       >
         <Toolbar
-          target={target}
-          canReply={Boolean(replies?.reply) && !replyMode}
-          canReplyAll={Boolean(replies?.all) && !replyMode}
+          entries={entries}
+          onAction={(choice) => run(choice, targets)}
+          canReply={Boolean(replies?.reply) && !replyMode && !many}
+          canReplyAll={Boolean(replies?.all) && !replyMode && !many}
           canChange={canChange}
           onReply={(mode) => opened && setReplying({ id: opened.id, mode })}
-          onChange={(body) => target && change(target, body)}
           q={q}
           scope={everywhere ? "all" : "folder"}
           onSearch={(text) => view({ q: text || null })}
@@ -401,6 +541,12 @@ function InboxPage() {
               })
             }
             onRail={(railed) => setLayout({ railed })}
+            // Mail moves only within its mailbox: "" when the dragged messages are in several.
+            dragging={dragged && (dragged.every((m) => m.account_id === dragged[0].account_id) ? dragged[0].account_id : "")}
+            onDropTo={(id) => {
+              if (dragged) act("move", dragged, id);
+              setDragged(null);
+            }}
           />
           {!layout.railed && (
             <Splitter
@@ -423,12 +569,21 @@ function InboxPage() {
               )}
               title={title}
               list={list}
-              viewKey={JSON.stringify(query)}
+              viewKey={viewKey}
               activeId={activeId}
-              onSelect={select}
+              chosen={many ? chosen : []}
+              onSelect={selectRow}
               onOpen={open}
               canChange={canChange}
-              onChange={change}
+              onAction={(choice, m) => run(choice, [m])}
+              onDrag={(id) =>
+                setDragged(id === null ? null : many && chosen.includes(id) ? targets : rows.filter((m) => m.id === id))
+              }
+              onContext={(id) => {
+                if (!(many && chosen.includes(id))) selectRow(id, { add: false, range: false });
+                setMenuFor(id);
+              }}
+              menu={menu}
               density={layout.density}
               sort={sort}
               ascending={ascending}
@@ -491,7 +646,17 @@ function InboxPage() {
                 paneOff && !openId && "md:hidden",
               )}
             >
-              {openId ? (
+              {many ? (
+                <div className="m-auto space-y-3 p-6 text-center">
+                  <p className="font-medium">{chosen.length} items selected</p>
+                  <div className="flex flex-wrap justify-center gap-1">
+                    <ActionButtons labels entries={entries} onAction={(choice) => run(choice, targets)} />
+                  </div>
+                  <Button variant="link" size="sm" onClick={clearSelection}>
+                    Clear selection
+                  </Button>
+                </div>
+              ) : openId ? (
                 <ReadingPane
                   key={openId}
                   message={message}
@@ -506,7 +671,8 @@ function InboxPage() {
                     reloadFolders();
                     reloadList();
                   }}
-                  onChange={(body) => opened && change(opened, body)}
+                  entries={opened && canChange ? mailActions([opened], allFolders, readable) : []}
+                  onAction={(choice) => opened && run(choice, [opened])}
                   onBack={close}
                   backOnDesktop={paneOff}
                 />
@@ -516,9 +682,37 @@ function InboxPage() {
             </article>
           </div>
         </div>
-        <StatusBar items={list.total} unread={unread} mailboxes={readable} checking={stillChecking} />
+        <StatusBar
+          items={list.total}
+          unread={unread}
+          mailboxes={readable}
+          checking={stillChecking}
+          offline={mailboxes.stale || folders.stale || list.stale} // each refresh reloads these three
+        />
       </div>
       <ShortcutsDialog open={help} onOpenChange={setHelp} />
+      {toMove && (
+        <MoveDialog
+          count={toMove.length}
+          mailbox={boxName(toMove[0].account_id)}
+          folders={allFolders.filter((f) => f.account_id === toMove[0].account_id)}
+          onMove={(id) => {
+            setToMove(null);
+            act("move", toMove, id);
+          }}
+          onClose={() => setToMove(null)}
+        />
+      )}
+      {toDelete && (
+        <DeleteForeverDialog
+          count={toDelete.length}
+          onDelete={() => {
+            setToDelete(null);
+            act("delete_forever", toDelete);
+          }}
+          onClose={() => setToDelete(null)}
+        />
+      )}
     </>
   );
 }

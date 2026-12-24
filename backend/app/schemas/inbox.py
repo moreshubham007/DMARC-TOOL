@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, SecretStr
 
@@ -154,6 +155,32 @@ class MessageOut(MessageSummaryOut):
 class UpdateMessageRequest(BaseModel):
     seen: bool | None = None
     flagged: bool | None = None
+
+
+# What a mail action does, as Outlook would: delete moves to Trash; archive to Archive (or
+# Gmail's All Mail); junk to Junk; not_junk back to the Inbox; move to `folder_id`.
+MailAction = Literal[
+    "read",
+    "unread",
+    "flag",
+    "unflag",
+    "delete",
+    "delete_forever",
+    "archive",
+    "junk",
+    "not_junk",
+    "move",
+]
+
+
+class MessageActionRequest(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    action: MailAction
+    folder_id: uuid.UUID | None = None  # where "move" puts them: a folder of their mailbox
+
+
+class ActionOut(BaseModel):
+    changed: int  # those already where the action puts them are left as they are
 
 
 class ReplyRequest(BaseModel):

@@ -163,9 +163,9 @@ def test_flags_are_changed_and_a_download_fetches_the_whole_message(
     try:
         client.select("INBOX")
         (uid,) = client.search("ALL")
-        client.store(uid, "\\Seen", True)
-        client.store(uid, "\\Flagged", True)
-        client.store(uid, "\\Flagged", False)
+        client.store([uid], "\\Seen", True)
+        client.store([uid], "\\Flagged", True)
+        client.store([uid], "\\Flagged", False)
         assert client.flags(str(uid)) == {uid: frozenset({"\\seen"})}
         (cut,) = client.fetch([uid])
         (whole,) = client.fetch([uid], limit=DOWNLOAD_LIMIT)
@@ -197,6 +197,37 @@ def _sync(session_factory: sessionmaker[Session], account_id: uuid.UUID, at: dat
     sync.sync_account(
         session_factory, account_id, lambda _: _open(), history_days=90, now=lambda: at
     )
+
+
+def test_mail_is_moved_under_new_uids_and_deleted_forever(server: imaplib.IMAP4_SSL) -> None:
+    server.create(quote("Trash"))
+    for subject in ("one", "two", "three"):
+        _append(server, subject)
+
+    client = _open()
+    try:
+        assert {"MOVE", "UIDPLUS"} <= client.capabilities
+        trash = client.examine("Trash")
+        client.select("INBOX")
+        uids = client.search("ALL")
+        moved = client.move(uids[:2], "Trash")
+        assert moved is not None and moved.uidvalidity == trash.uidvalidity
+        assert sorted(moved.uids) == uids[:2]
+        assert client.search("ALL") == uids[2:]
+
+        # A server without MOVE: copied, then deleted here (UID EXPUNGE, from UIDPLUS).
+        client.capabilities -= {"MOVE"}
+        copied = client.move(uids[2:], "Trash")
+        assert copied is not None and list(copied.uids) == uids[2:]
+        assert client.search("ALL") == []
+
+        client.select("Trash")
+        assert client.search("ALL") == sorted([*moved.uids.values(), *copied.uids.values()])
+        client.delete_forever([moved.uids[uids[0]]])
+        kept = client.search("ALL")
+        assert [parse_message(m.raw).subject for m in client.fetch(kept)] == ["two", "three"]
+    finally:
+        client.close()
 
 
 def test_a_full_sync_against_a_real_server(

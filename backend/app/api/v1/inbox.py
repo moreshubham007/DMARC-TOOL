@@ -22,10 +22,12 @@ from app.inbox.imap_client import open_mailbox
 from app.inbox.send import send as send_reply
 from app.schemas.inbox import (
     AccessMemberOut,
+    ActionOut,
     ConnectMailboxRequest,
     FolderOut,
     MailboxOut,
     MailServerIn,
+    MessageActionRequest,
     MessageOut,
     MessagePage,
     ReconnectMailboxRequest,
@@ -42,6 +44,7 @@ from app.services import inbox_mail_service, inbox_service
 from app.services.errors import ServiceError
 from app.services.inbox_mail_service import (
     FlagPush,
+    MailOpener,
     MailSender,
     ReplyFiler,
     Sort,
@@ -72,6 +75,10 @@ def get_flag_push() -> FlagPush:
 
 
 def get_source_opener() -> SourceOpener:
+    return open_mailbox
+
+
+def get_mail_opener() -> MailOpener:
     return open_mailbox
 
 
@@ -356,8 +363,33 @@ def update_message(
     )
     db.commit()
     if changed:
-        push(message_id, changed)
+        push([message_id], changed)
     return message
+
+
+@router.post("/messages/actions", response_model=ActionOut)
+def act_on_messages(
+    body: MessageActionRequest,
+    ctx: CurrentOrg,
+    db: DbSession,
+    limiter: Limiter,
+    push: Annotated[FlagPush, Depends(get_flag_push)],
+    open_client: Annotated[MailOpener, Depends(get_mail_opener)],
+) -> ActionOut:
+    """Outlook's mail actions on up to 200 messages: read, flag, delete, archive, junk, move."""
+    changed, pushes = inbox_mail_service.apply_action(
+        db,
+        ctx,
+        body.ids,
+        body.action,
+        folder_id=body.folder_id,
+        open_client=open_client,
+        limiter=limiter,
+    )
+    db.commit()
+    for message_ids, fields in pushes:
+        push(message_ids, fields)
+    return ActionOut(changed=changed)
 
 
 @router.post("/messages/{message_id}/reply", response_model=ReplyOut)

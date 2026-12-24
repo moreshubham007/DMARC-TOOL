@@ -13,7 +13,8 @@ When the organization has AI on, new replies in an Inbox are marked for a summar
 queued (app/services/ai_service.py). Copied older mail never is.
 
 Folders are opened read-only, so a sync never changes anything on the mail server. Only
-push_flags() and file_reply() write to it, for what someone did in the inbox.
+push_flags() and file_reply() write to it, and the inbox's mail actions
+(app/services/inbox_mail_service.py), for what someone did in the inbox.
 """
 
 import imaplib
@@ -527,40 +528,48 @@ _REPLY_ID = re.compile(r"<[\w.+-]+@[\w.-]+>")  # the Message-IDs make_msgid() wr
 
 class FlagClient(Protocol):
     def select(self, name: str) -> FolderStatus: ...
-    def store(self, uid: int, flag: str, on: bool) -> None: ...
+    def store(self, uids: list[int], flag: str, on: bool) -> None: ...
     def close(self) -> None: ...
 
 
 def push_flags(
     sessions: sessionmaker[Session],
-    message_id: uuid.UUID,
+    message_ids: list[uuid.UUID],
     fields: list[str],
     open_client: Callable[[InboxAccount], FlagClient],
 ) -> None:
-    """Copy a message's current read or flagged mark (`fields`) to its mailbox.
+    """Copy messages' current read or flagged marks (`fields`) to their mailboxes: one
+    sign-in per mailbox, one change per folder and value.
 
-    Sends the value the message has now, so changes pushed out of order still end right.
+    Sends the values the messages have now, so changes pushed out of order still end right.
     """
     with sessions() as db:
-        row = db.execute(
+        rows = db.execute(
             select(InboxMessage, InboxFolder, InboxAccount)
             .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
             .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
-            .where(InboxMessage.id == message_id)
-        ).first()
-        if row is None:
-            return  # deleted since
-        message, folder, account = row
-        if account.status not in SYNCABLE:
-            return  # paused or signed out: the server's flags win at the next sync
-        client = open_client(account)
-        try:
-            if client.select(folder.name).uidvalidity != folder.uidvalidity:
-                return  # renumbered: the UID may now name another message
-            for name in fields:
-                client.store(message.uid, FLAGS[name], bool(getattr(message, name)))
-        finally:
-            client.close()
+            .where(InboxMessage.id.in_(message_ids))  # any deleted since are left out
+        ).all()
+        grouped: dict[InboxAccount, dict[InboxFolder, list[InboxMessage]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for message, folder, account in rows:
+            grouped[account][folder].append(message)
+        for account, folders in grouped.items():
+            if account.status not in SYNCABLE:
+                continue  # paused or signed out: the server's flags win at the next sync
+            client = open_client(account)
+            try:
+                for folder, messages in folders.items():
+                    if client.select(folder.name).uidvalidity != folder.uidvalidity:
+                        continue  # renumbered: the UIDs may now name other messages
+                    for name in fields:
+                        for on in (True, False):
+                            uids = [m.uid for m in messages if bool(getattr(m, name)) is on]
+                            if uids:
+                                client.store(uids, FLAGS[name], on)
+            finally:
+                client.close()
 
 
 class ReplyClient(FlagClient, Protocol):
@@ -610,7 +619,7 @@ def file_reply(
             if sent is not None:
                 sent.last_synced_at = None  # copied into the inbox at the next sync
             if client.select(folder.name).uidvalidity == folder.uidvalidity:
-                client.store(message.uid, ANSWERED, True)
+                client.store([message.uid], ANSWERED, True)
         finally:
             client.close()
         db.commit()

@@ -1,7 +1,8 @@
-"""The master inbox's mail: folders, lists and search, reading, flags, attachments, replies.
+"""The master inbox's mail: folders, lists and search, reading, flags, mail actions
+(delete, archive, junk, move), attachments, replies.
 
 Only members given access to a mailbox see its mail; anyone else gets 404, as for another
-organization's data. Changing a read or flagged mark, or replying, also needs INBOX_REPLY
+organization's data. Changing mail (a mark, a move) or replying also needs INBOX_REPLY
 (analysts and above): it acts on the mailbox itself, for everyone who uses it.
 """
 
@@ -11,7 +12,9 @@ import logging
 import mimetypes
 import re
 import uuid
-from collections.abc import Callable
+from collections import defaultdict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
@@ -35,6 +38,7 @@ from app.inbox.imap_client import (
     ImapAuthError,
     ImapError,
     ImapFolderError,
+    Moved,
 )
 from app.inbox.mime import find_attachment
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
@@ -43,6 +47,7 @@ from app.schemas.inbox import (
     AddressOut,
     AttachmentOut,
     FolderOut,
+    MailAction,
     MessageOut,
     MessagePage,
     MessageSummaryOut,
@@ -62,6 +67,19 @@ DOWNLOAD_LIMIT = 50 * 1024 * 1024
 MAX_SEARCH_TERMS = 8
 REPLIES_PER_HOUR = 60  # per mailbox
 SYNCS_PER_MINUTE = 6  # per member: each one signs in to every mailbox they may read
+ACTIONS_PER_MINUTE = 120  # moves and deletes, per member: each one signs in to mail servers
+MARKS = {
+    "read": ("seen", True),
+    "unread": ("seen", False),
+    "flag": ("flagged", True),
+    "unflag": ("flagged", False),
+}
+DESTINATIONS = {  # the role of the folder an action moves mail to; "move" names its own
+    "delete": InboxFolderRole.TRASH,
+    "archive": InboxFolderRole.ARCHIVE,
+    "junk": InboxFolderRole.JUNK,
+    "not_junk": InboxFolderRole.INBOX,
+}
 TO_PREVIEW = 3  # To addresses in a list row
 Sort = Literal["date", "from", "subject", "size"]
 SORTS: dict[str, Any] = {
@@ -80,7 +98,21 @@ class MessageSource(Protocol):
 
 
 SourceOpener = Callable[[InboxAccount], MessageSource]
-FlagPush = Callable[[uuid.UUID, list[str]], None]  # copies changed marks to the mail server
+
+
+class MailClient(Protocol):
+    """What mail actions need of a mailbox's server (app/inbox/imap_client.py)."""
+
+    def select(self, name: str) -> FolderStatus: ...
+    def move(self, uids: list[int], name: str) -> Moved | None: ...
+    def delete_forever(self, uids: list[int]) -> None: ...
+    def all_mail_folder(self) -> str | None: ...
+    def close(self) -> None: ...
+
+
+MailOpener = Callable[[InboxAccount], MailClient]
+# Copies messages' changed marks to their mail server: one mailbox's messages per call.
+FlagPush = Callable[[list[uuid.UUID], list[str]], None]
 # Sends a message from the mailbox; returns the recipients its server refused.
 MailSender = Callable[[InboxAccount, list[str], bytes], list[str]]
 # After a reply went out: its copy in Sent and the answered mark, on the mail server.
@@ -88,12 +120,14 @@ ReplyFiler = Callable[[uuid.UUID, reply_mail.Reply], None]
 SyncQueue = Callable[[list[uuid.UUID]], None]  # starts the syncs of mailboxes just leased
 
 
-def queue_flag_push(message_id: uuid.UUID, fields: list[str]) -> None:
+def queue_flag_push(message_ids: list[uuid.UUID], fields: list[str]) -> None:
     from app.workers.celery_app import MAILSYNC_QUEUE, PUSH_FLAGS_TASK_NAME, celery_app
 
     try:
         celery_app.send_task(
-            PUSH_FLAGS_TASK_NAME, args=[str(message_id), fields], queue=MAILSYNC_QUEUE
+            PUSH_FLAGS_TASK_NAME,
+            args=[[str(i) for i in message_ids], fields],
+            queue=MAILSYNC_QUEUE,
         )
     except Exception:  # the change is saved here; the mail server just won't hear of it
         logger.warning("Could not queue a flag change for the mail server", exc_info=True)
@@ -383,6 +417,191 @@ def update_message(
             changed.append(name)
     db.flush()
     return _out(message, folder, account), changed
+
+
+Pushes = list[tuple[list[uuid.UUID], list[str]]]  # FlagPush's calls still to make
+
+
+def apply_action(
+    db: Session,
+    ctx: OrgContext,
+    ids: list[uuid.UUID],
+    action: MailAction,
+    *,
+    folder_id: uuid.UUID | None = None,
+    open_client: MailOpener,
+    limiter: RateLimiter,
+) -> tuple[int, Pushes]:
+    """Do what Outlook's buttons do to these messages. Returns how many changed.
+
+    Read and flagged marks change here at once and are returned to push (FlagPush), one
+    mailbox each. Moves and deletes happen on the mail server first, one folder at a time;
+    each folder's change is saved here as soon as its server made it, so when a later one
+    fails, the error is raised and what was done stays done.
+    """
+    rows = db.execute(
+        select(InboxMessage, InboxFolder)
+        .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+        .where(
+            InboxMessage.id.in_(ids),
+            InboxMessage.organization_id == ctx.organization.id,
+            InboxMessage.account_id.in_(granted_accounts(db, ctx)),
+        )
+        .order_by(InboxFolder.name, InboxMessage.uid)  # each folder in turn, in a known order
+    ).all()
+    if len(rows) != len(set(ids)):
+        raise NotFoundError("Message not found.")
+    ctx.require(Permission.INBOX_REPLY)
+    if action in MARKS:
+        name, value = MARKS[action]
+        marked: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+        for message, _ in rows:
+            if getattr(message, name) != value:
+                setattr(message, name, value)
+                marked[message.account_id].append(message.id)
+        db.flush()
+        return sum(map(len, marked.values())), [(group, [name]) for group in marked.values()]
+
+    limiter.hit("inbox-action", str(ctx.user.id), limit=ACTIONS_PER_MINUTE, window_seconds=60)
+    groups: dict[uuid.UUID, dict[InboxFolder, list[InboxMessage]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for message, folder in rows:
+        groups[message.account_id][folder].append(message)
+    accounts = list(
+        db.scalars(
+            select(InboxAccount)
+            .where(InboxAccount.id.in_(groups))
+            .order_by(InboxAccount.email_address)
+        )
+    )
+    targets = {account.id: _target(db, account, action, folder_id) for account in accounts}
+    changed = 0
+    for account in accounts:
+        with _mail_server(account):
+            client = open_client(account)
+            try:
+                target = targets[account.id]
+                into = target.name if target else None
+                if action == "archive" and into is None:
+                    into = client.all_mail_folder()  # Gmail: archived mail leaves the Inbox
+                    if into is None:
+                        raise ValidationError(f"{account.email_address} has no Archive folder.")
+                role = DESTINATIONS.get(action)
+                # Mail put in Trash, by Delete or by moving it there, is audited as deleted.
+                deleting = action == "delete_forever" or (
+                    target is not None and target.role == InboxFolderRole.TRASH
+                )
+                for folder, messages in groups[account.id].items():
+                    if folder.role == role or (target is not None and folder.id == target.id):
+                        continue  # already there
+                    if client.select(folder.name).uidvalidity != folder.uidvalidity:
+                        raise ConflictError(
+                            "This folder changed on the mail server. Try again in a minute."
+                        )
+                    uids = [m.uid for m in messages]
+                    if into is None:  # delete_forever
+                        client.delete_forever(uids)
+                        for message in messages:
+                            db.delete(message)
+                    else:
+                        _relocate(db, messages, target, client.move(uids, into))
+                    if deleting:
+                        record_audit(
+                            db,
+                            action="inbox.mail_deleted",
+                            organization_id=ctx.organization.id,
+                            actor_user_id=ctx.user.id,
+                            target_type="inbox_account",
+                            target_id=account.id,
+                            details={
+                                "email_address": account.email_address,
+                                "folder": folder.display_name,
+                                "count": len(messages),
+                                "forever": action == "delete_forever",
+                            },
+                        )
+                    db.commit()  # the mail server has done it: keep our copy in step
+                    changed += len(messages)
+            finally:
+                client.close()
+    return changed, []
+
+
+def _target(
+    db: Session, account: InboxAccount, action: MailAction, folder_id: uuid.UUID | None
+) -> InboxFolder | None:
+    """The folder an action moves this mailbox's mail to. None: delete it forever, or (for
+    archive) Gmail's All Mail, which isn't copied. Checked before anything is changed."""
+    if account.status == InboxAccountStatus.PAUSED:
+        raise ValidationError(f"{account.email_address} is paused. Resume it to change its mail.")
+    if account.status == InboxAccountStatus.AUTH_FAILED:
+        raise ValidationError(
+            f"{account.email_address} can't sign in, so its mail can't be changed. "
+            "Reconnect the mailbox."
+        )
+    if action == "delete_forever":
+        return None
+    if action == "move":
+        target = db.get(InboxFolder, folder_id) if folder_id else None
+        if target is None or target.account_id != account.id:
+            raise ValidationError("Mail can only be moved to a folder of its own mailbox.")
+        return target
+    role = DESTINATIONS[action]
+    target = db.scalar(
+        select(InboxFolder)
+        .where(InboxFolder.account_id == account.id, InboxFolder.role == role)
+        .order_by(InboxFolder.name)
+        .limit(1)
+    )
+    if target is None and not (action == "archive" and account.provider == InboxProvider.GOOGLE):
+        hint = " Delete the mail forever instead." if action == "delete" else ""
+        raise ValidationError(f"{account.email_address} has no {role.title()} folder.{hint}")
+    return target
+
+
+def _relocate(
+    db: Session, messages: list[InboxMessage], target: InboxFolder | None, moved: Moved | None
+) -> None:
+    """Our copy of moved mail: in its new folder, under the UIDs the server gave it there.
+    Without them, it is left out and the folder copied again at the next sync."""
+    if target is None or moved is None or moved.uidvalidity != target.uidvalidity:
+        for message in messages:
+            db.delete(message)
+        if target is not None:
+            target.last_synced_at = None
+        return
+    taken = set(  # a sync may have copied some there already
+        db.scalars(
+            select(InboxMessage.uid).where(
+                InboxMessage.folder_id == target.id, InboxMessage.uid.in_(moved.uids.values())
+            )
+        )
+    )
+    for message in messages:
+        uid = moved.uids.get(message.uid)
+        if uid is None or uid in taken:
+            db.delete(message)
+            if uid is None:
+                target.last_synced_at = None
+        else:
+            message.folder_id, message.uid = target.id, uid
+
+
+@contextmanager
+def _mail_server(account: InboxAccount) -> Iterator[None]:
+    """A mail server's failures as errors to show."""
+    address, host = account.email_address, account.imap_host
+    try:
+        yield
+    except (ImapAuthError, DecryptionError) as exc:
+        raise ValidationError(f"{address} can't sign in. Reconnect the mailbox.") from exc
+    except ImapFolderError as exc:
+        raise NotFoundError("This folder is no longer in the mailbox.") from exc
+    except ImapError as exc:
+        raise UnavailableError(str(exc)) from exc
+    except (imaplib.IMAP4.error, OSError) as exc:
+        raise UnavailableError(f"Lost the connection to {host}. Try again.") from exc
 
 
 def _sender_name(db: Session, account: InboxAccount) -> str | None:

@@ -3,7 +3,15 @@
 from datetime import UTC, datetime
 
 from app.database.models.enums import InboxFolderRole
-from app.inbox.imap_client import decode_mutf7, parse_fetch, parse_list, quote
+from app.inbox.imap_client import (
+    Moved,
+    all_mail,
+    decode_mutf7,
+    parse_copyuid,
+    parse_fetch,
+    parse_list,
+    quote,
+)
 
 
 def test_folder_names_in_modified_utf7_are_decoded() -> None:
@@ -89,3 +97,23 @@ def test_fetch_responses_with_items_before_and_after_the_body() -> None:
 def test_flags_only_fetch() -> None:
     messages = parse_fetch([b"1 (UID 5 FLAGS () MODSEQ (12))", b"2 (UID 6 FLAGS (\\Seen))"])
     assert {m.uid: m.flags for m in messages} == {5: frozenset(), 6: frozenset({"\\seen"})}
+
+
+def test_new_uids_are_read_from_copyuid() -> None:
+    assert parse_copyuid([b"38505 304,319:320 3956:3958"]) == Moved(
+        38505, {304: 3956, 319: 3957, 320: 3958}
+    )
+    assert parse_copyuid([b"7 79,79:80 1,1:2"]) == Moved(7, {79: 1, 80: 2})  # GreenMail
+    assert parse_copyuid([None]) is None  # the server didn't say
+    assert parse_copyuid([b"7 1:3 4:5"]) is None  # not one new UID each
+    assert parse_copyuid([b"7 1:4000000000 1:4000000000"]) is None  # no huge lists
+    assert parse_copyuid([b"7 a b"]) is None
+
+
+def test_gmails_all_mail_is_found_for_archiving() -> None:
+    listed = [
+        b'(\\HasNoChildren) "/" "INBOX"',
+        b'(\\All \\HasNoChildren) "/" "[Gmail]/All Mail"',
+    ]
+    assert all_mail(listed) == "[Gmail]/All Mail"
+    assert all_mail(listed[:1]) is None

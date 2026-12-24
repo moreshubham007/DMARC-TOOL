@@ -660,6 +660,22 @@ export interface MailSummary {
   to_count: number;
 }
 
+/**
+ * POST /inbox/messages/actions, as Outlook's buttons: delete moves to Trash, archive to Archive
+ * (or Gmail's All Mail), junk to Junk, not_junk back to the Inbox, move to a chosen folder.
+ */
+export type MailAction =
+  | "read"
+  | "unread"
+  | "flag"
+  | "unflag"
+  | "delete"
+  | "delete_forever"
+  | "archive"
+  | "junk"
+  | "not_junk"
+  | "move";
+
 /** One page of GET /inbox/messages; `next_cursor` asks for the page after it. */
 export interface MessagePage {
   items: MailSummary[];
