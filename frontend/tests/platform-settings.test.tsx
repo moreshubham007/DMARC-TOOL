@@ -51,4 +51,78 @@ describe("platform settings", () => {
 
     expect(await screen.findByText("Enter an address like reports@example.com.")).toBeInTheDocument();
   });
+
+  it("saves Inbox Fairy AI's own key over the environment's, then removes it", async () => {
+    const server = fakeApi();
+    const fromEnvironment = {
+      saved: false,
+      environment_key: true,
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      updated_at: null,
+    };
+    let ai: object = fromEnvironment;
+    server.on("GET", "/platform/reporting-address", { json: { current: "reports@old.example", previous: [] } });
+    server.on("GET", "/platform/ai", () => ({ json: ai }));
+    server.on("PUT", "/platform/ai", (body) => {
+      const { provider, model } = body as { provider: string; model: string };
+      ai = { ...fromEnvironment, saved: true, provider, model, updated_at: "2026-12-25T10:00:00Z" };
+      return { json: ai };
+    });
+    server.on("DELETE", "/platform/ai", () => ({ json: (ai = fromEnvironment) }));
+    renderWithAuth(<PlatformSettingsPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText(/from the server's environment/)).toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "Provider" }));
+    await user.click(await screen.findByRole("option", { name: "OpenAI" }));
+    await user.type(screen.getByLabelText("Model"), "gpt-5");
+    await user.type(screen.getByLabelText("API key"), "sk-panel");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/In use: OpenAI, model gpt-5, saved here on 25 Dec 2026/)).toBeInTheDocument();
+    expect(server.calls.find((c) => c.method === "PUT")?.body).toEqual({
+      provider: "openai",
+      model: "gpt-5",
+      api_key: "sk-panel",
+    });
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+    expect(screen.getByLabelText("API key")).toHaveAttribute("placeholder", "Saved. Leave empty to keep it.");
+
+    await user.click(screen.getByRole("button", { name: "Remove saved key" }));
+    expect(screen.getByText(/goes back to the key in the server's environment/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove key" }));
+    expect(await screen.findByText(/from the server's environment/)).toBeInTheDocument();
+    expect(server.calls.some((c) => c.method === "DELETE")).toBe(true);
+  }, 15_000);
+
+  it("tries a key without saving it, and shows a refused one", async () => {
+    const server = fakeApi();
+    server.on("GET", "/platform/reporting-address", { json: { current: "reports@old.example", previous: [] } });
+    server.on("GET", "/platform/ai", {
+      json: { saved: false, environment_key: false, provider: null, model: null, updated_at: null },
+    });
+    server.on("POST", "/platform/ai/test", { json: { summary: "Wants a call on Tuesday.", label: "meeting_request" } });
+    server.on("PUT", "/platform/ai", {
+      status: 400,
+      json: { detail: "The AI provider refused the API key: Incorrect API key" },
+    });
+    renderWithAuth(<PlatformSettingsPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText(/Not set up: organizations can only use their own API keys/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("API key"), "sk-try");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "It works. Sample summary: Wants a call on Tuesday. (Meeting request)",
+    );
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      api_key: "sk-try",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("The AI provider refused the API key: Incorrect API key")).toBeInTheDocument();
+  }, 15_000);
 });

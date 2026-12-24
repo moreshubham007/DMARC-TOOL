@@ -143,7 +143,8 @@ class Settings(BaseSettings):
     microsoft_oauth_client_id: str = ""
     microsoft_oauth_client_secret: SecretStr = SecretStr("")
     # "Inbox Fairy AI": the key that summarizes replies for organizations that choose it,
-    # counted against their plan's monthly limit. Empty = only their own keys can be used.
+    # counted against their plan's monthly limit. A key saved by a platform admin
+    # (Platform → Settings) replaces these. With neither, only their own keys can be used.
     ai_platform_provider: AiProvider = AiProvider.ANTHROPIC
     ai_platform_model: str = "claude-sonnet-5-5"
     ai_platform_api_key: SecretStr = SecretStr("")

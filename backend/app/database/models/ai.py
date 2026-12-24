@@ -6,6 +6,7 @@ from datetime import date
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
+    Index,
     LargeBinary,
     String,
     UniqueConstraint,
@@ -46,6 +47,22 @@ class AiSettings(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     provider: Mapped[AiProvider | None] = mapped_column(str_enum(AiProvider, "ai_provider"))
     model: Mapped[str | None] = mapped_column(String(100))
     api_key_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class PlatformAiSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Inbox Fairy AI's provider, model and key, saved by a platform admin: they replace
+    AI_PLATFORM_* from the environment. Platform-wide, one row at most; the key is
+    encrypted and never returned."""
+
+    __tablename__ = "platform_ai_settings"
+    __table_args__ = (Index("uq_platform_ai_settings_one_row", text("(true)"), unique=True),)
+
+    provider: Mapped[AiProvider] = mapped_column(str_enum(AiProvider, "ai_provider"))
+    model: Mapped[str] = mapped_column(String(100))
+    api_key_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )

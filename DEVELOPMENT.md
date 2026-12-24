@@ -2419,3 +2419,35 @@ rich text and signatures, and conversations. This reverses v1's "replies only" d
 - [ ] A sent message reaches the worker that files it in Sent through Redis (up to 35 MB).
 - [ ] Not built: server-side drafts, undo, rules, categories, snooze, desktop alerts, and
       inline images in mail you write.
+
+## Additional: Inbox Fairy AI's key in the platform admin panel (2026-12-25)
+
+Platform admins set Inbox Fairy AI's provider, model and API key under Platform → Settings,
+instead of only `AI_PLATFORM_*` in the server's environment.
+
+### What was built
+
+- **Storage** (migration `003b92659616`): `platform_ai_settings`, one row at most. The key
+  is encrypted with `MAILBOX_ENCRYPTION_KEYS` like organizations' own keys, never returned,
+  and re-encrypted by `rotate-mailbox-keys`.
+- **Which key is used** (`ai_service.platform_key`): the saved one, else the environment's,
+  else none (organizations can then only use their own keys). Workers read it for each
+  summary, so a change applies without a restart.
+- **API** (`/api/v1/platform/ai`, platform admins only): GET, PUT, DELETE, and POST `/test`.
+  A new key, provider or model is tried on the sample email before it is saved; Test tries
+  one without saving. Both count toward the 10 key tries an hour, shared by all platform
+  admins. Saving and removing are audited (`platform.ai_settings_updated`,
+  `platform.ai_settings_removed`), without the key.
+- **Page**: an "Inbox Fairy AI" card under the reporting address, saying which key is in
+  use, with Save, Test and Remove saved key.
+- **Docs**: README, DEPLOYMENT.md, the `.env` examples and the privacy page, which no
+  longer says Inbox Fairy AI always uses Anthropic.
+
+### Verification (2026-12-25)
+
+- Backend: 580 tests pass, with new ones for the panel without an environment key, the
+  saved key staying with its provider, summaries using the saved key, key rotation, and
+  platform-only access. The database refuses a second settings row.
+- Frontend: 159 tests pass, with new ones for saving over the environment's key, removing
+  it, trying a key and a refused key. Browser check of the card in light and dark
+  themes; no key was saved, so no AI call was made.

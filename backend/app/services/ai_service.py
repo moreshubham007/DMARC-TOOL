@@ -1,5 +1,6 @@
-"""AI reply summaries for the master inbox: each organization's AI settings, the monthly
-quota on Inbox Fairy's key, and summarizing one message. app/inbox/ai.py talks to providers.
+"""AI reply summaries for the master inbox: each organization's AI settings, Inbox Fairy's
+own key (Inbox Fairy AI) and its monthly quota, and summarizing one message.
+app/inbox/ai.py talks to providers.
 
 AI is off until an owner or admin turns it on: it sends mail content to an AI provider.
 """
@@ -17,10 +18,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core import crypto
 from app.core.config import get_settings
 from app.core.rate_limit import RateLimiter, get_rate_limiter
-from app.database.models import AiSettings, AiUsage, InboxMessage, Organization
+from app.database.models import (
+    AiSettings,
+    AiUsage,
+    InboxMessage,
+    Organization,
+    PlatformAiSettings,
+    User,
+)
 from app.database.models.enums import AiMode, AiProvider, AiStatus, OrganizationStatus
 from app.inbox import ai
-from app.schemas.ai import AiSettingsOut, AiTestOut
+from app.schemas.ai import AiSettingsOut, AiTestOut, PlatformAiOut
 from app.services import billing_service
 from app.services.audit import record_audit
 from app.services.errors import ValidationError
@@ -69,14 +77,14 @@ def get_ai_settings(db: Session, ctx: OrgContext) -> AiSettingsOut:
         provider=row.provider if row else None,
         model=row.model if row else None,
         has_key=bool(row and row.api_key_encrypted),
-        platform_available=bool(get_settings().ai_platform_api_key.get_secret_value()),
+        platform_available=platform_key(db) is not None,
         used_this_month=used or 0,
         monthly_limit=billing_service.limits_for(db, org_id).max_ai_summaries_per_month,
         resets_at=_next_month(now),
     )
 
 
-def _saved_key(row: AiSettings | None, provider: AiProvider) -> str | None:
+def _saved_key(row: AiSettings | PlatformAiSettings | None, provider: AiProvider) -> str | None:
     if row is None or row.api_key_encrypted is None or row.provider != provider:
         return None  # a key is only good for the provider it was given for
     try:
@@ -86,16 +94,14 @@ def _saved_key(row: AiSettings | None, provider: AiProvider) -> str | None:
 
 
 def _check(
-    ctx: OrgContext,
+    who: str,  # an organization's id, or "platform"
     provider: AiProvider,
     model: str,
     api_key: str,
     make_summarizer: SummarizerFactory,
     limiter: RateLimiter,
 ) -> ai.ReplySummary:
-    limiter.hit(
-        "ai-key-test", str(ctx.organization.id), limit=KEY_TESTS_PER_HOUR, window_seconds=3600
-    )
+    limiter.hit("ai-key-test", who, limit=KEY_TESTS_PER_HOUR, window_seconds=3600)
     assert TEST_EMAIL is not None  # noqa: S101  # a fixed, non-empty email
     try:
         return ai.summarize(make_summarizer(provider, model, api_key), TEST_EMAIL)
@@ -113,10 +119,24 @@ def try_key(
     make_summarizer: SummarizerFactory = ai.summarizer_for,
     limiter: RateLimiter | None = None,
 ) -> AiTestOut:
-    key = api_key or _saved_key(_row(db, ctx.organization.id), provider)
+    org_id = ctx.organization.id
+    return _try(_row(db, org_id), str(org_id), provider, model, api_key, make_summarizer, limiter)
+
+
+def _try(
+    row: AiSettings | PlatformAiSettings | None,
+    who: str,
+    provider: AiProvider,
+    model: str,
+    api_key: str | None,
+    make_summarizer: SummarizerFactory,
+    limiter: RateLimiter | None,
+) -> AiTestOut:
+    """Summarize the sample email with this key, or the saved one."""
+    key = api_key or _saved_key(row, provider)
     if not key:
         raise ValidationError("Paste your API key.")
-    result = _check(ctx, provider, model, key, make_summarizer, limiter or get_rate_limiter())
+    result = _check(who, provider, model, key, make_summarizer, limiter or get_rate_limiter())
     return AiTestOut(summary=_shorten(result.summary), label=result.label)
 
 
@@ -146,12 +166,13 @@ def update_ai_settings(
             raise ValidationError("Paste your API key.")
         if api_key or (provider, model) != (row.provider, row.model):
             # Saved only once it has worked.
-            _check(ctx, provider, model, key, make_summarizer, limiter or get_rate_limiter())
+            who = str(ctx.organization.id)
+            _check(who, provider, model, key, make_summarizer, limiter or get_rate_limiter())
         if api_key:
             row.api_key_encrypted = crypto.encrypt(api_key)
         row.provider, row.model = provider, model
     else:
-        if enabled and not get_settings().ai_platform_api_key.get_secret_value():
+        if enabled and platform_key(db) is None:
             raise ValidationError(
                 "Inbox Fairy AI isn't set up on this server. Use your own API key instead."
             )
@@ -176,6 +197,112 @@ def update_ai_settings(
     )
     db.flush()
     return get_ai_settings(db, ctx)
+
+
+# --------------------------------------------------------------------------- Inbox Fairy AI
+
+
+def _platform_row(db: Session) -> PlatformAiSettings | None:
+    return db.scalar(select(PlatformAiSettings))  # one row at most
+
+
+def platform_key(db: Session) -> tuple[AiProvider, str, str] | None:
+    """Inbox Fairy AI's provider, model and key: as saved by a platform admin, else
+    AI_PLATFORM_* from the environment. None while neither has a key."""
+    row = _platform_row(db)
+    if row is not None:
+        key = _saved_key(row, row.provider)
+        if key is None:
+            logger.warning("Cannot decrypt the saved Inbox Fairy AI key: save it again")
+            return None
+        return row.provider, row.model, key
+    config = get_settings()
+    key = config.ai_platform_api_key.get_secret_value()
+    return (config.ai_platform_provider, config.ai_platform_model, key) if key else None
+
+
+def get_platform_ai(db: Session) -> PlatformAiOut:
+    row = _platform_row(db)
+    config = get_settings()
+    environment_key = bool(config.ai_platform_api_key.get_secret_value())
+    provider: AiProvider | None = None
+    model: str | None = None
+    if row is not None:
+        provider, model = row.provider, row.model
+    elif environment_key:
+        provider, model = config.ai_platform_provider, config.ai_platform_model
+    return PlatformAiOut(
+        saved=row is not None,
+        environment_key=environment_key,
+        provider=provider,
+        model=model,
+        updated_at=row.updated_at if row is not None else None,
+    )
+
+
+def try_platform_key(
+    db: Session,
+    *,
+    provider: AiProvider,
+    model: str,
+    api_key: str | None,
+    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    limiter: RateLimiter | None = None,
+) -> AiTestOut:
+    return _try(_platform_row(db), "platform", provider, model, api_key, make_summarizer, limiter)
+
+
+def update_platform_ai(
+    db: Session,
+    *,
+    provider: AiProvider,
+    model: str,
+    api_key: str | None,
+    actor: User,
+    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    limiter: RateLimiter | None = None,
+) -> PlatformAiOut:
+    """Save Inbox Fairy AI's provider, model and key; without a new key the saved one stays."""
+    row = _platform_row(db)
+    key = api_key or _saved_key(row, provider)
+    if not key:
+        raise ValidationError("Paste your API key.")
+    if row is None or api_key or (provider, model) != (row.provider, row.model):
+        # Saved only once it has worked: every organization on Inbox Fairy AI uses it.
+        _check("platform", provider, model, key, make_summarizer, limiter or get_rate_limiter())
+    if row is None:
+        row = PlatformAiSettings()
+        db.add(row)
+    if api_key:
+        row.api_key_encrypted = crypto.encrypt(api_key)
+    row.provider, row.model, row.updated_by_user_id = provider, model, actor.id
+    db.flush()
+    record_audit(
+        db,
+        action="platform.ai_settings_updated",
+        organization_id=None,
+        actor_user_id=actor.id,
+        target_type="platform_ai_settings",
+        details={"provider": provider.value, "model": model, "new_key": bool(api_key)},
+    )
+    return get_platform_ai(db)
+
+
+def remove_platform_ai(db: Session, *, actor: User) -> PlatformAiOut:
+    """Back to AI_PLATFORM_* from the environment, or no Inbox Fairy AI without a key there."""
+    row = _platform_row(db)
+    if row is not None:
+        db.delete(row)
+        db.flush()
+        record_audit(
+            db,
+            action="platform.ai_settings_removed",
+            organization_id=None,
+            actor_user_id=actor.id,
+            target_type="platform_ai_settings",
+            details={"provider": row.provider.value, "model": row.model},
+        )
+    return get_platform_ai(db)
 
 
 # --------------------------------------------------------------------------- summaries
@@ -274,12 +401,11 @@ def summarize_message(
 
         month = _month(now())
         if settings.mode == AiMode.PLATFORM:
-            config = get_settings()
-            key = config.ai_platform_api_key.get_secret_value()
-            provider, model = config.ai_platform_provider, config.ai_platform_model
-            if not key:
+            platform = platform_key(db)
+            if platform is None:
                 _finish(db, message_id, AiStatus.SKIPPED)
                 return
+            provider, model, key = platform
             limit = billing_service.limits_for(db, org_id).max_ai_summaries_per_month
             if not _claim(db, org_id, month, limit):
                 _finish(db, message_id, AiStatus.OVER_QUOTA)

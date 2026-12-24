@@ -10,6 +10,8 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from app.api.deps import DbSession, PlatformAdmin
+from app.api.v1.organizations import Limiter, Summarizers
+from app.schemas.ai import AiTestOut, PlatformAiOut, TestAiRequest, UpdatePlatformAiRequest
 from app.schemas.analytics import Page
 from app.schemas.auth import Message
 from app.schemas.platform import (
@@ -25,8 +27,8 @@ from app.schemas.platform import (
     ReportingAddressOut,
     SetReportingAddressRequest,
 )
+from app.services import ai_service, reporting_addresses
 from app.services import platform_admin_service as platform
-from app.services import reporting_addresses
 from app.services.email import EmailSender, get_email_sender, send_safely
 
 router = APIRouter(prefix="/platform", tags=["platform-admin"])
@@ -246,3 +248,60 @@ def set_reporting_address(
     reporting_addresses.set_current(db, body.address, actor=admin)
     db.commit()
     return _reporting_address_out(db)
+
+
+# --------------------------------------------------------------------------- Inbox Fairy AI
+
+
+@router.get("/ai", response_model=PlatformAiOut)
+def get_platform_ai(admin: PlatformAdmin, db: DbSession) -> PlatformAiOut:
+    return ai_service.get_platform_ai(db)
+
+
+@router.put("/ai", response_model=PlatformAiOut)
+def set_platform_ai(
+    body: UpdatePlatformAiRequest,
+    admin: PlatformAdmin,
+    db: DbSession,
+    limiter: Limiter,
+    summarizers: Summarizers,
+) -> PlatformAiOut:
+    """A new key, provider or model is tried on a sample email before it is saved."""
+    settings = ai_service.update_platform_ai(
+        db,
+        provider=body.provider,
+        model=body.model,
+        api_key=body.api_key.get_secret_value() if body.api_key else None,
+        actor=admin,
+        make_summarizer=summarizers,
+        limiter=limiter,
+    )
+    db.commit()
+    return settings
+
+
+@router.post("/ai/test", response_model=AiTestOut)
+def try_platform_ai(
+    body: TestAiRequest,
+    admin: PlatformAdmin,
+    db: DbSession,
+    limiter: Limiter,
+    summarizers: Summarizers,
+) -> AiTestOut:
+    """Summarize a sample email with this provider, model and key, without saving them."""
+    return ai_service.try_platform_key(
+        db,
+        provider=body.provider,
+        model=body.model,
+        api_key=body.api_key.get_secret_value() if body.api_key else None,
+        make_summarizer=summarizers,
+        limiter=limiter,
+    )
+
+
+@router.delete("/ai", response_model=PlatformAiOut)
+def remove_platform_ai(admin: PlatformAdmin, db: DbSession) -> PlatformAiOut:
+    """Back to AI_PLATFORM_* from the environment."""
+    settings = ai_service.remove_platform_ai(db, actor=admin)
+    db.commit()
+    return settings

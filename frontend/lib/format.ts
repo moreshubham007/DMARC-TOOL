@@ -1,4 +1,4 @@
-import type { AiLabel, Currency } from "@/lib/types";
+import type { AiLabel, AiProvider, Currency } from "@/lib/types";
 
 const integer = new Intl.NumberFormat("en-US");
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -83,6 +83,15 @@ export function formatPrices(prices: Partial<Record<Currency, number>>): string 
 export function formatLimit(value: number | null, unit = ""): string {
   return value === null ? "Unlimited" : `${formatCount(value)}${unit ? ` ${unit}` : ""}`;
 }
+
+// Each one's API terms say it doesn't train on data sent through its API.
+export const AI_PROVIDERS: Record<AiProvider, string> = {
+  anthropic: "Anthropic (Claude)",
+  openai: "OpenAI",
+  xai: "xAI (Grok)",
+  groq: "Groq",
+};
+export const DEFAULT_AI_MODEL: Partial<Record<AiProvider, string>> = { anthropic: "claude-sonnet-5-5" };
 
 export const AI_LABELS: Record<AiLabel, string> = {
   interested: "Interested",

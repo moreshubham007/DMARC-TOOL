@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
-import { AI_LABELS, formatDate } from "@/lib/format";
+import { AI_LABELS, AI_PROVIDERS, DEFAULT_AI_MODEL, formatDate } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import type { AiMode, AiProvider, AiSettings, AiTestResult } from "@/lib/types";
 
@@ -24,14 +24,6 @@ const CHOICES: Record<Choice, string> = {
   platform: "Inbox Fairy AI",
   own: "Your own API key",
 };
-// Each one's API terms say it doesn't train on data sent through its API.
-const PROVIDERS: Record<AiProvider, string> = {
-  anthropic: "Anthropic (Claude)",
-  openai: "OpenAI",
-  xai: "xAI (Grok)",
-  groq: "Groq",
-};
-const DEFAULT_MODEL: Partial<Record<AiProvider, string>> = { anthropic: "claude-sonnet-5-5" };
 
 function Usage({ settings }: { settings: AiSettings }) {
   const { used_this_month: used, monthly_limit: limit } = settings;
@@ -55,7 +47,7 @@ function Usage({ settings }: { settings: AiSettings }) {
 function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings: AiSettings) => void }) {
   const [choice, setChoice] = useState<Choice>(initial.enabled ? initial.mode : "off");
   const [provider, setProvider] = useState<AiProvider>(initial.provider ?? "anthropic");
-  const [model, setModel] = useState(initial.model ?? DEFAULT_MODEL.anthropic ?? "");
+  const [model, setModel] = useState(initial.model ?? DEFAULT_AI_MODEL.anthropic ?? "");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +56,7 @@ function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings:
 
   function pickProvider(value: AiProvider) {
     setProvider(value);
-    setModel(value === initial.provider ? (initial.model ?? "") : (DEFAULT_MODEL[value] ?? ""));
+    setModel(value === initial.provider ? (initial.model ?? "") : (DEFAULT_AI_MODEL[value] ?? ""));
     setTested(null);
   }
 
@@ -137,9 +129,9 @@ function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings:
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {(Object.keys(PROVIDERS) as AiProvider[]).map((key) => (
+                {(Object.keys(AI_PROVIDERS) as AiProvider[]).map((key) => (
                   <SelectItem key={key} value={key}>
-                    {PROVIDERS[key]}
+                    {AI_PROVIDERS[key]}
                   </SelectItem>
                 ))}
               </SelectContent>

@@ -30,6 +30,8 @@ GLOBAL_TABLES = {
     "support_messages",
     # The shared reporting address every customer publishes, set by a platform admin.
     "reporting_addresses",
+    # Inbox Fairy AI's own key, set by a platform admin.
+    "platform_ai_settings",
     # Names of public sending IPs from reverse DNS: facts about the IP, shared by everyone.
     "sender_names",
 }

@@ -20,7 +20,7 @@ import uuid
 from sqlalchemy import select
 
 from app.core import crypto
-from app.database.models import AiSettings, InboxAccount, User
+from app.database.models import AiSettings, InboxAccount, PlatformAiSettings, User
 from app.database.session import get_sessionmaker, session_scope
 from app.services.audit import record_audit
 from app.services.email_address import normalize_email
@@ -154,6 +154,14 @@ def rotate_mailbox_keys() -> int:
                     f"Cannot decrypt the AI key of organization {settings.organization_id}.",
                     file=sys.stderr,
                 )
+        platform_ai = db.scalar(select(PlatformAiSettings).with_for_update())
+        if platform_ai is not None:
+            try:
+                platform_ai.api_key_encrypted = crypto.rotate(platform_ai.api_key_encrypted)
+                rotated_keys += 1
+            except crypto.DecryptionError:
+                failed += 1
+                print("Cannot decrypt the Inbox Fairy AI key.", file=sys.stderr)
     print(f"Re-encrypted {rotated} mailbox(es) and {rotated_keys} AI key(s) with the first key.")
     if failed:
         print(

@@ -59,6 +59,10 @@ def test_only_platform_admins_can_use_any_platform_route(owner_a: TestClient) ->
         ("POST", "/platform/users"),
         ("POST", "/platform/organizations/00000000-0000-0000-0000-000000000000/members"),
         ("DELETE", "/platform/organizations/00000000-0000-0000-0000-000000000000/members/x"),
+        ("GET", "/platform/ai"),
+        ("PUT", "/platform/ai"),
+        ("POST", "/platform/ai/test"),
+        ("DELETE", "/platform/ai"),
     ]:
         assert owner_a.request(method, f"{API}{path}", json={}).status_code == 403
 

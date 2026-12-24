@@ -42,3 +42,17 @@ class TestAiRequest(BaseModel):
 class AiTestOut(BaseModel):
     summary: str
     label: AiLabel
+
+
+class PlatformAiOut(BaseModel):
+    """Inbox Fairy AI, for platform admins. The key itself is never returned."""
+
+    saved: bool  # set in the admin panel: it replaces AI_PLATFORM_* from the environment
+    environment_key: bool  # the environment has a key, used while none is saved
+    provider: AiProvider | None  # in use; None when neither has a key
+    model: str | None
+    updated_at: datetime | None  # when it was saved
+
+
+class UpdatePlatformAiRequest(TestAiRequest):
+    """Without api_key, the saved key is kept (same provider only)."""

@@ -742,3 +742,12 @@ export interface AiTestResult {
   summary: string;
   label: AiLabel;
 }
+
+/** Inbox Fairy AI's own key, for platform admins. The key itself is never returned. */
+export interface PlatformAiSettings {
+  saved: boolean; // set in the admin panel: replaces AI_PLATFORM_* from the server's environment
+  environment_key: boolean; // the environment has a key, used while none is saved
+  provider: AiProvider | null; // in use; null when neither has a key
+  model: string | null;
+  updated_at: string | null; // when it was saved
+}

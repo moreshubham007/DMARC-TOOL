@@ -472,9 +472,11 @@ sign-in error that says to ask their Microsoft 365 admin.
 ### AI reply summaries (optional)
 
 Organizations turn summaries on under Settings → AI, with their own key or with Inbox
-Fairy's. Ours is `AI_PLATFORM_API_KEY`: an Anthropic API key from the Claude Console, used
-with `AI_PLATFORM_MODEL` (default `claude-sonnet-5-5`). Leave it empty to offer only
-organizations' own keys.
+Fairy's. Set ours in the platform admin panel under Settings → Inbox Fairy AI: the provider,
+the model and the API key, which is tried on a sample email before it is saved and is
+stored encrypted. Until one is saved there, `AI_PLATFORM_API_KEY` is used: an Anthropic API
+key from the Claude Console, with `AI_PLATFORM_MODEL` (default `claude-sonnet-5-5`). With
+neither, only organizations' own keys are offered.
 
 **Before you set the key, give every paid plan an "AI summaries / month" limit** on
 Platform → Billing. A plan without one gets unlimited summaries on your key. Organizations

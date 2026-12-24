@@ -11,7 +11,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 // (inbox_history_days) and the AI providers (backend/app/inbox/ai.py).
 const PRODUCT = "Inbox Fairy";
 const CONTACT = "support@voltradix.com";
-const UPDATED = "24 December 2026";
+const UPDATED = "25 December 2026";
 
 export const metadata: Metadata = {
   title: "Privacy and cookies",
@@ -191,9 +191,10 @@ export default function PrivacyPage() {
               <li>
                 <strong>AI providers</strong>, only if your organization turns on AI reply summaries. For each new
                 reply, the provider receives its sender, subject and new text (not the earlier messages quoted
-                below it) and sends back the summary. With Inbox Fairy AI the provider is Anthropic. With your
-                organization&apos;s own key, it is the provider you chose: Anthropic, OpenAI, xAI or Groq. Each of
-                them says in its API terms that it does not use data sent through its API to train its models.
+                below it) and sends back the summary. With Inbox Fairy AI it is the provider we use; with your
+                organization&apos;s own key, the one you chose. Either way it is Anthropic, OpenAI, xAI or Groq, and
+                each of them says in its API terms that it does not use data sent through its API to train its
+                models.
               </li>
               <li>
                 <strong>Google and Microsoft</strong>, when you connect a Gmail, Google Workspace or Microsoft 365

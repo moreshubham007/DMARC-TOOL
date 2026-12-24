@@ -12,6 +12,7 @@ import httpx2
 import openai
 import pytest
 from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,6 +29,7 @@ from app.database.models import (
     InboxFolder,
     InboxMessage,
     Organization,
+    PlatformAiSettings,
 )
 from app.database.models.enums import (
     AiLabel,
@@ -43,6 +45,7 @@ from app.services.errors import RateLimitedError
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
 from tests.test_domains_api import _join
+from tests.test_platform_admin_api import _promote
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 SETTINGS_URL = "/api/v1/organizations/current/ai-settings"
@@ -599,3 +602,114 @@ def test_inbox_fairy_ai_needs_the_server_key(
     assert owner.get(SETTINGS_URL).json()["platform_available"] is False
     refused = owner.put(SETTINGS_URL, json={"enabled": True, "mode": "platform"})
     assert refused.status_code == 400 and "isn't set up" in refused.text
+
+
+# --------------------------------------------------------------------------- Inbox Fairy AI
+
+PLATFORM_URL = "/api/v1/platform/ai"
+
+
+@pytest.fixture
+def platform_admin(ai_api: ApiHarness) -> TestClient:
+    client = ai_api.signup("root@platform.example", "Root")
+    _promote(ai_api, "root@platform.example")
+    return client
+
+
+@pytest.mark.integration
+def test_a_platform_admin_sets_up_inbox_fairy_ai_without_the_environment(
+    ai_api: ApiHarness,
+    platform_admin: TestClient,
+    provider: Provider,
+    config: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    without = config.model_copy(update={"ai_platform_api_key": SecretStr("")})
+    monkeypatch.setattr(ai_service, "get_settings", lambda: without)
+    owner = ai_api.signup("owner@acme.example", "Acme")
+    nothing = {"saved": False, "environment_key": False, "provider": None, "model": None}
+    assert platform_admin.get(PLATFORM_URL).json() == nothing | {"updated_at": None}
+    assert owner.get(SETTINGS_URL).json()["platform_available"] is False
+
+    body = {"provider": "openai", "model": "gpt-5", "api_key": "sk-panel"}
+    provider.answers = [ai.AiKeyError("The AI provider refused the API key: Incorrect API key")]
+    refused = platform_admin.put(PLATFORM_URL, json=body)
+    assert refused.status_code == 400 and "Incorrect API key" in refused.text
+    assert platform_admin.get(PLATFORM_URL).json()["saved"] is False  # saved only once it works
+
+    saved = platform_admin.put(PLATFORM_URL, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["updated_at"] is not None
+    assert saved.json() | {"updated_at": None} == {
+        "saved": True,
+        "environment_key": False,
+        "provider": "openai",
+        "model": "gpt-5",
+        "updated_at": None,
+    }
+    assert "sk-panel" not in saved.text + platform_admin.get(PLATFORM_URL).text
+    assert provider.made == [(AiProvider.OPENAI, "gpt-5", "sk-panel")] * 2
+    assert owner.get(SETTINGS_URL).json()["platform_available"] is True
+    assert owner.put(SETTINGS_URL, json={"enabled": True, "mode": "platform"}).status_code == 200
+
+    removed = platform_admin.delete(PLATFORM_URL)
+    assert removed.status_code == 200 and removed.json() == nothing | {"updated_at": None}
+    assert owner.get(SETTINGS_URL).json()["platform_available"] is False
+    with ai_api.sessions() as db:
+        entries = {
+            e.action: e.details
+            for e in db.scalars(select(AuditLog).where(AuditLog.action.like("platform.ai%")))
+        }
+    assert entries == {
+        "platform.ai_settings_updated": {"provider": "openai", "model": "gpt-5", "new_key": True},
+        "platform.ai_settings_removed": {"provider": "openai", "model": "gpt-5"},
+    }
+
+
+@pytest.mark.integration
+def test_the_saved_platform_key_stays_with_its_provider_and_can_be_tried(
+    ai_api: ApiHarness, platform_admin: TestClient, provider: Provider
+) -> None:
+    assert platform_admin.get(PLATFORM_URL).json() == {
+        "saved": False,
+        "environment_key": True,  # the environment's key is used meanwhile
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "updated_at": None,
+    }
+    first = {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key": "sk-ant-panel"}
+    assert platform_admin.put(PLATFORM_URL, json=first).status_code == 200
+
+    renamed = platform_admin.put(
+        PLATFORM_URL, json=first | {"model": "claude-opus-5-5"} | {"api_key": None}
+    )
+    assert renamed.status_code == 200 and renamed.json()["model"] == "claude-opus-5-5"
+    assert provider.made[-1] == (AiProvider.ANTHROPIC, "claude-opus-5-5", "sk-ant-panel")
+    moved = platform_admin.put(PLATFORM_URL, json={"provider": "groq", "model": "llama-x"})
+    assert (
+        moved.status_code == 400 and "Paste your API key" in moved.text
+    )  # not for another provider
+
+    url = f"{PLATFORM_URL}/test"
+    tried = platform_admin.post(url, json={"provider": "anthropic", "model": "claude-opus-5-5"})
+    assert tried.json() == ANSWER and provider.made[-1][2] == "sk-ant-panel"
+    with ai_api.sessions() as db:
+        stored = db.scalars(select(PlatformAiSettings.api_key_encrypted)).one()
+    assert b"sk-ant-panel" not in stored and crypto.decrypt(stored) == "sk-ant-panel"
+
+
+@pytest.mark.integration
+def test_summaries_use_the_key_saved_by_a_platform_admin(inbox: Inbox, provider: Provider) -> None:
+    with inbox.sessions() as db:
+        db.add(
+            PlatformAiSettings(
+                provider=AiProvider.GROQ,
+                model="llama-x",
+                api_key_encrypted=crypto.encrypt("gsk-panel"),
+            )
+        )
+        db.commit()
+    message_id = inbox.reply()
+    inbox.run(message_id, provider)
+    assert provider.made == [(AiProvider.GROQ, "llama-x", "gsk-panel")]  # not the environment's
+    assert inbox.statuses(message_id) == [AiStatus.DONE] and inbox.used() == 1

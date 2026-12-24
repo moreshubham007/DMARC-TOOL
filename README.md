@@ -92,7 +92,9 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   their DMARC and TLS records. Earlier addresses stay accepted and keep verifying domains,
   so reports keep arriving while customers update their DNS; their setup page tells them
   about the change. `REPORTING_LOCAL_PART` and `REPORTING_DOMAIN` only set the first
-  address.
+  address. Set Inbox Fairy AI's provider, model and API key: the key is tried on a sample
+  email before it is saved, is never shown again, and replaces `AI_PLATFORM_*` from the
+  environment.
 
 **Production and operations** (Phase 8; how-to in [DEPLOYMENT.md](DEPLOYMENT.md)):
 
@@ -221,8 +223,8 @@ make a key) so organizations can connect mailboxes. "Connect with Google" and "C
 Microsoft" appear only once their `*_OAUTH_CLIENT_*` settings are set. App setup is in
 [DEPLOYMENT.md](DEPLOYMENT.md) section 13; for development, register
 `http://localhost:3000/api/v1/inbox/oauth/google/callback` (or `.../microsoft/callback`) as
-the redirect URI. AI summaries with Inbox Fairy's key need `AI_PLATFORM_API_KEY`;
-organizations' own keys work without it. Mail is copied only while the mailsync worker and
+the redirect URI. AI summaries with Inbox Fairy's key need a key saved under Platform →
+Settings, or `AI_PLATFORM_API_KEY`; organizations' own keys work without either. Mail is copied only while the mailsync worker and
 beat run (see *Background services*).
 
 Keep `127.0.0.1` (not `localhost`) as the host in `DATABASE_URL` and `REDIS_URL`. On
