@@ -56,8 +56,9 @@ describe("mailboxes", () => {
     const user = userEvent.setup();
 
     expect(await screen.findByText("No mailboxes yet")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Connect with Google" })).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: "Connect mailbox" })[0]);
+    expect(await screen.findByRole("radio", { name: /^Google/ })).toBeChecked();
+    expect(screen.queryByRole("button", { name: /Continue to Google/ })).not.toBeInTheDocument();
     await user.type(await screen.findByLabelText("Email address"), "sales@acme.example");
     await user.type(screen.getByLabelText("Password"), "app-pass");
     expect(screen.getByText(/2-Step Verification/)).toBeInTheDocument();
@@ -90,9 +91,8 @@ describe("mailboxes", () => {
     const user = userEvent.setup();
 
     await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.click(await screen.findByRole("radio", { name: "Other" }));
     await user.type(await screen.findByLabelText("Email address"), "sales@acme.example");
-    await user.click(screen.getByRole("combobox", { name: "Provider" }));
-    await user.click(await screen.findByRole("option", { name: "Other (IMAP)" }));
     await user.type(screen.getByLabelText("IMAP server"), "mail.acme.example");
     await user.type(screen.getByLabelText("Password"), "secret");
     await user.click(screen.getByRole("button", { name: "Connect" }));
@@ -163,7 +163,8 @@ describe("mailboxes", () => {
     renderWithAuth(<MailboxesPage />);
     const user = userEvent.setup();
 
-    await user.click((await screen.findAllByRole("button", { name: `Connect with ${label}` }))[0]);
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.click(await screen.findByRole("radio", { name: new RegExp(`^${label}`) }));
     await user.click(await screen.findByRole("combobox", { name: "Mail to copy" }));
     await user.click(await screen.findByRole("option", { name: "Only new mail, from now on" }));
     const before = Date.now();
@@ -172,6 +173,54 @@ describe("mailboxes", () => {
     const body = server.calls.find((c) => c.method === "POST")?.body;
     expect(body).toEqual({ account_id: null, sync_from: expect.any(String) });
     expect(Date.parse((body as { sync_from: string }).sync_from)).toBeGreaterThanOrEqual(before);
+  }, 15_000);
+
+  it("connects Zoho in India, and explains Microsoft when its sign-in isn't set up", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    server.on("GET", "/inbox/oauth/providers", { json: ["google"] });
+    server.on("POST", "/inbox/accounts", { status: 201, json: mailbox() });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    expect(await screen.findByRole("button", { name: /Continue to Google/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: /^Microsoft.*Not set up/ }));
+    expect(screen.getByText("Microsoft sign-in isn't set up yet")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue to/ })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: "Zoho Mail" }));
+    await user.type(await screen.findByLabelText("Email address"), "sales@acme.example");
+    await user.click(screen.getByRole("combobox", { name: "Data centre" }));
+    await user.click(await screen.findByRole("option", { name: "India (zoho.in)" }));
+    expect(screen.getByLabelText("Email address")).toHaveValue("sales@acme.example"); // kept
+    await user.type(screen.getByLabelText("Password"), "app-pass");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(server.calls.find((c) => c.method === "POST")?.body).toMatchObject({
+        imap_host: "imappro.zoho.in",
+        smtp_host: "smtppro.zoho.in",
+        smtp_port: 465,
+      }),
+    );
+  }, 15_000);
+
+  it("offers Gmail's app password when Google sign-in is set up, and back", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    server.on("GET", "/inbox/oauth/providers", { json: ["google"] });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Use an app password" }));
+    expect(screen.getByText(/2-Step Verification/)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /^Google/ })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Sign in with Google instead" }));
+    expect(screen.getByRole("button", { name: /Continue to Google/ })).toBeInTheDocument();
   }, 15_000);
 
   it("copies mail from a chosen day, counted from midnight where the user is", async () => {

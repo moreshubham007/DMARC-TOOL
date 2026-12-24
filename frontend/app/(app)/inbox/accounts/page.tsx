@@ -1,17 +1,20 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Check, ExternalLink, Info, Plus } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
+import { BrandMark } from "@/components/common";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
 import { FormDialog } from "@/components/form-dialog";
+import { ProviderLogo } from "@/components/inbox/provider-logos";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { MailboxStatusBadge } from "@/components/status";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DialogClose,
@@ -41,7 +44,7 @@ import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { can, ROLE_LABELS } from "@/lib/permissions";
 import type { Mailbox, MailboxMember } from "@/lib/types";
-import { leaveTo } from "@/lib/utils";
+import { cn, leaveTo } from "@/lib/utils";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
 
@@ -126,8 +129,63 @@ function SyncStartField({ value, onChange }: { value: string; onChange: (value: 
   );
 }
 
+/** A provider's mark on a white tile, which every mark is drawn for, in light and dark themes. */
+function LogoTile({ provider, className }: { provider: string; className?: string }) {
+  return (
+    <span
+      className={cn(
+        "grid shrink-0 place-items-center rounded-xl bg-white shadow-xs ring-1 ring-black/5 dark:ring-white/10",
+        className,
+      )}
+    >
+      <ProviderLogo provider={provider} className="size-[55%]" />
+    </span>
+  );
+}
+
+/** The top of the dialog's right side: the provider joined to Inbox Fairy, then what to do. */
+function PanelHeader({ provider, title, children }: { provider: string; title: string; children: React.ReactNode }) {
+  const dashes = <span className="w-6 border-t-2 border-dashed border-muted-foreground/30 sm:w-10" />;
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2" aria-hidden>
+        <LogoTile provider={provider} className="size-11" />
+        {dashes}
+        <span className="grid size-7 place-items-center rounded-full border bg-background text-muted-foreground">
+          <ArrowLeftRight className="size-3.5" />
+        </span>
+        {dashes}
+        <BrandMark className="size-11 rounded-xl" />
+      </div>
+      <div className="space-y-1">
+        <h3 className="font-heading text-base font-medium">{title}</h3>
+        <p className="text-sm text-muted-foreground">{children}</p>
+      </div>
+    </div>
+  );
+}
+
+/** Cancel, then the given action, at the bottom of the dialog's right side. */
+function PanelButtons({ children }: { children?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <DialogClose asChild>
+        <Button type="button" variant="outline">
+          {children ? "Cancel" : "Close"}
+        </Button>
+      </DialogClose>
+      {children}
+    </div>
+  );
+}
+
+const SIGN_IN_MAILBOXES = {
+  google: "Gmail and Google Workspace mailboxes.",
+  microsoft: "Outlook and Microsoft 365 mailboxes of work or school accounts.", // the API signs in at /organizations
+};
+
 /** Asks which mail to copy, then sends the browser to the provider's sign-in page. */
-function SignInForm({ provider }: { provider: Mailbox["provider"] }) {
+function SignInForm({ provider }: { provider: "google" | "microsoft" }) {
   const [start, setStart] = useState("history");
   const label = SIGN_IN_LABELS[provider];
   return (
@@ -136,36 +194,46 @@ function SignInForm({ provider }: { provider: Mailbox["provider"] }) {
         event.preventDefault();
         void signIn(provider, undefined, syncFrom(start, new FormData(event.currentTarget)));
       }}
-      className="space-y-4"
+      className="space-y-5"
     >
-      <DialogHeader>
-        <DialogTitle>Connect with {label}</DialogTitle>
-        <DialogDescription>
-          Choose which mail to copy, then sign in with {label} and allow access to your mail.
-        </DialogDescription>
-      </DialogHeader>
+      <PanelHeader provider={provider} title={`Sign in with ${label}`}>
+        For {SIGN_IN_MAILBOXES[provider]}
+      </PanelHeader>
+      <ul className="space-y-2 text-sm">
+        {[
+          `You sign in on ${label}'s own page, so Inbox Fairy never sees your password.`,
+          "Its mail is copied here and kept up to date.",
+          "Replies and new mail go out from the mailbox itself.",
+        ].map((text) => (
+          <li key={text} className="flex gap-2">
+            <Check className="mt-0.5 size-4 shrink-0 text-status-good" aria-hidden />
+            {text}
+          </li>
+        ))}
+      </ul>
       <SyncStartField value={start} onChange={setStart} />
-      <DialogFooter>
-        <DialogClose asChild>
-          <Button type="button" variant="outline">
-            Cancel
-          </Button>
-        </DialogClose>
-        <Button type="submit">Continue to {label}</Button>
-      </DialogFooter>
+      <PanelButtons>
+        <Button type="submit">
+          Continue to {label} <ArrowRight />
+        </Button>
+      </PanelButtons>
     </form>
   );
 }
 
 // Outlook and Microsoft 365 are left out on purpose: Microsoft turned off password sign-in
 // for IMAP, so they need Microsoft sign-in.
-const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpPort: number; help: string }> = {
+const PRESETS: Record<
+  string,
+  { label: string; imap: string; smtp: string; smtpPort: number; help: string; link?: string }
+> = {
   gmail: {
     label: "Gmail",
     imap: "imap.gmail.com",
     smtp: "smtp.gmail.com",
     smtpPort: 465,
     help: "Use an app password: turn on 2-Step Verification, then create one under App passwords in your Google Account.",
+    link: "https://myaccount.google.com/apppasswords",
   },
   yahoo: {
     label: "Yahoo Mail",
@@ -173,6 +241,7 @@ const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpP
     smtp: "smtp.mail.yahoo.com",
     smtpPort: 465,
     help: "Use an app password, created in the security settings of your Yahoo account.",
+    link: "https://login.yahoo.com/account/security",
   },
   zoho: {
     label: "Zoho Mail",
@@ -182,7 +251,7 @@ const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpP
     help: "Turn on IMAP access in Zoho Mail's settings. With two-factor sign-in, use an app-specific password. For a personal Zoho account, choose Other with imap.zoho.com and smtp.zoho.com.",
   },
   zoho_in: {
-    label: "Zoho Mail (India data centre)",
+    label: "Zoho Mail",
     imap: "imappro.zoho.in",
     smtp: "smtppro.zoho.in",
     smtpPort: 465,
@@ -201,6 +270,7 @@ const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpP
     smtp: "smtp.mail.me.com",
     smtpPort: 587,
     help: "Use an app-specific password, created at account.apple.com.",
+    link: "https://account.apple.com",
   },
   fastmail: {
     label: "Fastmail",
@@ -209,19 +279,43 @@ const PRESETS: Record<string, { label: string; imap: string; smtp: string; smtpP
     smtpPort: 465,
     help: "Use an app password, created in Fastmail's settings.",
   },
+  hostinger: {
+    label: "Hostinger Email",
+    imap: "imap.hostinger.com",
+    smtp: "smtp.hostinger.com",
+    smtpPort: 465,
+    help: "Use the mailbox's password.",
+  },
+  namecheap: {
+    label: "Namecheap Private Email",
+    imap: "mail.privateemail.com",
+    smtp: "mail.privateemail.com",
+    smtpPort: 465,
+    help: "Use the mailbox's password.",
+  },
+  gmx: {
+    label: "GMX Mail",
+    imap: "imap.gmx.com",
+    smtp: "mail.gmx.com",
+    smtpPort: 587,
+    help: "Allow access by mail apps under POP3 & IMAP in GMX's settings. For a gmx.net or gmx.de address, choose Other with imap.gmx.net and mail.gmx.net.",
+  },
 };
 
-/** Connects a mailbox, or signs `mailbox` in again with a new password when given. */
+/**
+ * Connects a mailbox with the servers of `preset` (or typed ones for "other"), or signs
+ * `mailbox` in again with a new password when given.
+ */
 function MailboxForm({
   mailbox,
-  microsoft = false,
+  preset: initialPreset = "other",
   onSaved,
 }: {
   mailbox?: Mailbox;
-  microsoft?: boolean; // Microsoft sign-in is set up
+  preset?: string;
   onSaved: () => void;
 }) {
-  const [preset, setPreset] = useState(mailbox ? "other" : "gmail");
+  const [preset, setPreset] = useState(initialPreset); // changes only between Zoho's data centres
   const [start, setStart] = useState("history");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -259,20 +353,48 @@ function MailboxForm({
     }
   }
 
+  const action = (
+    <Button type="submit" disabled={busy}>
+      {busy ? "Checking sign-in…" : mailbox ? "Reconnect" : "Connect"}
+    </Button>
+  );
   return (
     <form onSubmit={submit} className="space-y-4">
-      <DialogHeader>
-        <DialogTitle>{mailbox ? `Reconnect ${mailbox.email_address}` : "Connect a mailbox"}</DialogTitle>
-        <DialogDescription>
-          {mailbox
-            ? "Enter the mailbox's current password. We check that it signs in before saving it."
-            : `We sign in over IMAP to copy your mail, and over SMTP to send your replies. The password is stored encrypted. ${
-                microsoft
-                  ? "For Outlook and Microsoft 365 mailboxes, use Connect with Microsoft instead."
-                  : "Outlook and Microsoft 365 mailboxes need Microsoft sign-in, which isn't set up on this server."
-              }`}
-        </DialogDescription>
-      </DialogHeader>
+      {mailbox ? (
+        <DialogHeader>
+          <DialogTitle>Reconnect {mailbox.email_address}</DialogTitle>
+          <DialogDescription>
+            Enter the mailbox&apos;s current password. We check that it signs in before saving it.
+          </DialogDescription>
+        </DialogHeader>
+      ) : (
+        <PanelHeader
+          provider={preset.startsWith("zoho") ? "zoho" : preset === "gmail" ? "google" : preset}
+          title={chosen?.label ?? "Any other mailbox"}
+        >
+          {chosen
+            ? "Signs in over IMAP to copy its mail, and over SMTP to send replies."
+            : "Enter the IMAP and SMTP servers from your provider's settings for mail apps."}
+        </PanelHeader>
+      )}
+      {!mailbox && chosen && (
+        <div className="flex gap-2.5 rounded-lg border bg-background p-3 text-xs text-muted-foreground">
+          <Info className="mt-px size-4 shrink-0 text-primary" aria-hidden />
+          <p>
+            {chosen.help}{" "}
+            {chosen.link && (
+              <a
+                href={chosen.link}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-0.5 font-medium whitespace-nowrap text-foreground underline underline-offset-3"
+              >
+                Open the settings <ExternalLink className="size-3" aria-hidden />
+              </a>
+            )}
+          </p>
+        </div>
+      )}
       <FormMessage error={error} />
       {!mailbox && (
         <>
@@ -283,23 +405,21 @@ function MailboxForm({
             autoComplete="off"
             hint="Shown in the inbox instead of the address, such as Sales, and as the sender name when its sent mail has none."
           />
-          <div className="space-y-1.5">
-            <Label htmlFor="mailbox-provider">Provider</Label>
-            <Select value={preset} onValueChange={setPreset}>
-              <SelectTrigger id="mailbox-provider" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(PRESETS).map(([key, p]) => (
-                  <SelectItem key={key} value={key}>
-                    {p.label}
-                  </SelectItem>
-                ))}
-                <SelectItem value="other">Other (IMAP)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
         </>
+      )}
+      {preset.startsWith("zoho") && (
+        <div className="space-y-1.5">
+          <Label htmlFor="zoho-region">Data centre</Label>
+          <Select value={preset} onValueChange={setPreset}>
+            <SelectTrigger id="zoho-region" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="zoho">Global (zoho.com)</SelectItem>
+              <SelectItem value="zoho_in">India (zoho.in)</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       )}
       {!chosen && (
         <>
@@ -331,20 +451,178 @@ function MailboxForm({
         type="password"
         autoComplete="new-password"
         required
-        hint={chosen?.help ?? "The mailbox's password, or an app password if your provider uses them."}
+        hint={
+          chosen
+            ? "Stored encrypted, and used only to sign in to this mailbox."
+            : "The mailbox's password, or an app password if your provider uses them."
+        }
       />
-      {!mailbox && <SyncStartField value={start} onChange={setStart} />}
-      <DialogFooter>
-        <DialogClose asChild>
-          <Button type="button" variant="outline">
-            Cancel
-          </Button>
-        </DialogClose>
-        <Button type="submit" disabled={busy}>
-          {busy ? "Checking sign-in…" : mailbox ? "Reconnect" : "Connect"}
-        </Button>
-      </DialogFooter>
+      {mailbox ? (
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button type="button" variant="outline">
+              Cancel
+            </Button>
+          </DialogClose>
+          {action}
+        </DialogFooter>
+      ) : (
+        <>
+          <SyncStartField value={start} onChange={setStart} />
+          <PanelButtons>{action}</PanelButtons>
+        </>
+      )}
     </form>
+  );
+}
+
+// The password providers, in the order shown, with the short names that fit their tiles.
+const PASSWORD_TILES = [
+  ["zoho", "Zoho Mail"],
+  ["godaddy", "GoDaddy"],
+  ["yahoo", "Yahoo Mail"],
+  ["icloud", "iCloud Mail"],
+  ["fastmail", "Fastmail"],
+  ["hostinger", "Hostinger"],
+  ["namecheap", "Namecheap"],
+  ["gmx", "GMX"],
+  ["other", "Other"],
+];
+
+/**
+ * Connect a mailbox: providers to choose from on the left, and on the right how the chosen one
+ * connects, by signing in with Google or Microsoft (when `available` on this server) or with a
+ * password. Gmail falls back to an app password without Google sign-in.
+ */
+function ConnectMailbox({ available, onSaved }: { available: Mailbox["provider"][]; onSaved: () => void }) {
+  const [choice, setChoice] = useState("google"); // a tile, or "gmail": Google with an app password
+  const panel = useRef<HTMLDivElement>(null);
+  const google = available.includes("google");
+  const tile = choice === "gmail" ? "google" : choice;
+
+  function choose(key: string) {
+    setChoice(key);
+    // On phones the details are below the tiles: bring them up once they've changed.
+    requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  }
+
+  const option = (key: string, name: string, caption?: React.ReactNode) => (
+    <label
+      key={key}
+      className={cn(
+        "group relative flex cursor-pointer rounded-xl border bg-card transition-colors hover:border-foreground/20 hover:bg-accent/40",
+        "has-[:checked]:border-primary has-[:checked]:bg-primary/5 has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50",
+        caption ? "items-center gap-3 p-3" : "flex-col items-center gap-2 px-1 py-3 text-center",
+      )}
+    >
+      <input
+        type="radio"
+        name="mailbox-provider"
+        value={key}
+        checked={tile === key}
+        onChange={() => choose(key)}
+        className="sr-only"
+      />
+      <LogoTile provider={key} className={caption ? "size-10" : "size-9"} />
+      {caption ? (
+        <span className="min-w-0 pr-4">
+          <span className="block text-sm font-medium">{name}</span>
+          <span className="block text-xs text-muted-foreground">{caption}</span>
+        </span>
+      ) : (
+        <span className="text-xs leading-tight font-medium">{name}</span>
+      )}
+      <span className="absolute top-1.5 right-1.5 hidden size-4 place-items-center rounded-full bg-primary text-primary-foreground group-has-[:checked]:grid">
+        <Check className="size-3" strokeWidth={3} aria-hidden />
+      </span>
+    </label>
+  );
+
+  let details: React.ReactNode;
+  if (choice === "google" && google) {
+    details = (
+      <>
+        <SignInForm provider="google" />
+        <p className="mt-4 text-center text-xs text-muted-foreground">
+          Is Google sign-in blocked for this mailbox?{" "}
+          <button
+            type="button"
+            onClick={() => choose("gmail")}
+            className="font-medium text-foreground underline underline-offset-3"
+          >
+            Use an app password
+          </button>
+        </p>
+      </>
+    );
+  } else if (choice === "microsoft") {
+    details = available.includes("microsoft") ? (
+      <SignInForm provider="microsoft" />
+    ) : (
+      <div className="space-y-5">
+        <PanelHeader provider="microsoft" title="Microsoft sign-in isn't set up yet">
+          Outlook and Microsoft 365 mailboxes connect only by signing in with Microsoft, since
+          Microsoft turned off password sign-in for mail apps. It needs setting up on this server
+          first.
+        </PanelHeader>
+        <PanelButtons />
+      </div>
+    );
+  } else {
+    details = (
+      <>
+        <MailboxForm key={choice} preset={tile === "google" ? "gmail" : choice} onSaved={onSaved} />
+        {choice === "gmail" && google && (
+          <p className="mt-4 text-center text-xs text-muted-foreground">
+            <button
+              type="button"
+              onClick={() => choose("google")}
+              className="font-medium text-foreground underline underline-offset-3"
+            >
+              Sign in with Google instead
+            </button>
+          </p>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+      <div className="space-y-5 p-6">
+        <DialogHeader>
+          <DialogTitle className="text-lg">Connect a mailbox</DialogTitle>
+          <DialogDescription>
+            Choose where the mailbox is hosted. Its mail is copied here to read and answer with your team.
+          </DialogDescription>
+        </DialogHeader>
+        <fieldset>
+          <legend className="mb-2 text-xs font-medium text-muted-foreground">Sign in with your account</legend>
+          <div className="grid gap-2">
+            {option("google", "Google", "Gmail and Google Workspace")}
+            {option(
+              "microsoft",
+              "Microsoft",
+              <>
+                Outlook and Microsoft 365
+                {!available.includes("microsoft") && (
+                  <Badge variant="secondary" className="ml-1.5 align-middle">
+                    Not set up
+                  </Badge>
+                )}
+              </>,
+            )}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend className="mb-2 text-xs font-medium text-muted-foreground">Or connect with a password</legend>
+          <div className="grid grid-cols-3 gap-2">{PASSWORD_TILES.map(([key, name]) => option(key, name))}</div>
+        </fieldset>
+      </div>
+      <div ref={panel} className="scroll-m-4 border-t bg-muted/40 p-6 md:border-t-0 md:border-l">
+        {details}
+      </div>
+    </div>
   );
 }
 
@@ -517,30 +795,17 @@ function MailboxesPage() {
   }, [outcome, router]);
 
   const connect = canConnect && (
-    <div className="flex flex-wrap justify-center gap-2">
-      {providers.data?.map(
-        (p) =>
-          SIGN_IN_LABELS[p] && (
-            <FormDialog
-              key={p}
-              trigger={<Button variant="outline">Connect with {SIGN_IN_LABELS[p]}</Button>}
-              onSaved={mailboxes.reload} // not called: the sign-in leaves the page
-            >
-              {() => <SignInForm provider={p} />}
-            </FormDialog>
-          ),
-      )}
-      <FormDialog
-        trigger={
-          <Button>
-            <Plus /> Connect mailbox
-          </Button>
-        }
-        onSaved={mailboxes.reload}
-      >
-        {(saved) => <MailboxForm onSaved={saved} microsoft={providers.data?.includes("microsoft")} />}
-      </FormDialog>
-    </div>
+    <FormDialog
+      trigger={
+        <Button>
+          <Plus /> Connect mailbox
+        </Button>
+      }
+      onSaved={mailboxes.reload} // a sign-in with Google or Microsoft leaves the page instead
+      className="p-0 sm:max-w-4xl"
+    >
+      {(saved) => <ConnectMailbox available={providers.data ?? []} onSaved={saved} />}
+    </FormDialog>
   );
 
   return (
