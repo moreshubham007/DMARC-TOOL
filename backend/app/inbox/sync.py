@@ -1,7 +1,8 @@
 """Copies each connected mailbox's recent mail into the inbox tables.
 
 Celery beat calls claim_due_accounts() every minute and queues one sync_account() run per
-leased mailbox on the `mailsync` queue (app/workers/tasks.py). A run:
+leased mailbox on the `mailsync` queue (app/workers/tasks.py). Only one run of a mailbox
+goes at a time (_one_run), even if it was queued twice. A run:
 - refreshes the folder list;
 - syncs the Inbox every run and the other folders every 15 minutes: new mail by UID, flag
   changes (CONDSTORE servers, every sync), and every 15 minutes deletions (plus flags on
@@ -24,10 +25,11 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -156,6 +158,31 @@ def claim_due_accounts(
 # --------------------------------------------------------------------------- one run
 
 
+@contextmanager
+def _one_run(sessions: sessionmaker[Session], account_id: uuid.UUID) -> Iterator[Session | None]:
+    """A session for a run of this mailbox, or None while another run has it.
+
+    Leases can't promise that alone: in a slow queue a lease runs out before its run starts,
+    and the mailbox is queued again. This lock lives on the run's own connection, so it ends
+    with the run, even one whose worker died.
+    """
+    # shortcut: session-level lock, so it needs direct connections to PostgreSQL; behind a
+    # pooler in transaction mode (PgBouncer), switch to a claim token checked at the start.
+    key = int.from_bytes(account_id.bytes[:8], "big", signed=True)
+    with sessions.kw["bind"].connect() as conn:
+        with conn.begin():
+            locked = conn.scalar(select(func.pg_try_advisory_lock(key)))
+        if not locked:
+            yield None
+            return
+        try:
+            with sessions(bind=conn) as db:
+                yield db
+        finally:
+            with conn.begin():
+                conn.execute(select(func.pg_advisory_unlock(key)))
+
+
 def sync_account(
     sessions: sessionmaker[Session],
     account_id: uuid.UUID,
@@ -165,7 +192,9 @@ def sync_account(
     now: Callable[[], datetime] = _now,
     queue_summaries: Callable[[list[uuid.UUID]], None] | None = None,
 ) -> None:
-    with sessions() as db:
+    with _one_run(sessions, account_id) as db:
+        if db is None:
+            return  # another run of this mailbox is going; it records the outcome
         account = db.get(InboxAccount, account_id)
         if account is None or account.status not in SYNCABLE:
             return  # removed or paused since it was queued

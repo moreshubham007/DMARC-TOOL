@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core import crypto
@@ -442,6 +442,35 @@ def test_a_mailbox_paused_during_a_run_stays_paused(
     pausing.folders = runner.mailbox.folders
     runner.run(pausing)
     assert runner.state().status == InboxAccountStatus.PAUSED
+
+
+def test_a_mailbox_is_synced_by_one_run_at_a_time(
+    runner: Runner, session_factory: sessionmaker[Session]
+) -> None:
+    # Queued again while a run has it (its lease ran out in a slow queue): that run skips it.
+    runner.mailbox.folder("INBOX", InboxFolderRole.INBOX).add("x")
+    seen_by_second: list[tuple[list[str], datetime | None]] = []
+
+    class RunsAgainWhileOpen(FakeMailbox):
+        def list_folders(self) -> list[RemoteFolder]:
+            runner.run()
+            seen_by_second.append((runner.subjects(), runner.state().last_synced_at))
+            return super().list_folders()
+
+    first = RunsAgainWhileOpen()
+    first.folders = runner.mailbox.folders
+    runner.run(first)
+    assert seen_by_second == [([], None)]  # copied and recorded nothing
+    assert runner.subjects() == ["x"]
+    assert runner.state().status == InboxAccountStatus.ACTIVE
+    with session_factory() as db:  # the lock ends with its run
+        held = db.scalar(
+            text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            )
+        )
+    assert held == 0
 
 
 def test_claiming_leases_due_mailboxes_once_and_skips_paused_and_suspended(

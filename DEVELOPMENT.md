@@ -2403,6 +2403,10 @@ rich text and signatures, and conversations. This reverses v1's "replies only" d
 - [x] Mail goes out without a display name when the mailbox has no Sent message with one
       (the name comes from its newest Sent message). Fixed on 2026-12-24: the mailbox's
       name from the Mailboxes page is used then.
+- [x] Two syncs of one mailbox could run at once: when the sync queue was slow, a lease
+      ran out before its run started and the mailbox was queued again. Fixed on
+      2026-12-24: a run holds a PostgreSQL advisory lock on the mailbox, and a second run
+      skips it. Needs direct database connections (not PgBouncer in transaction mode).
 - [ ] The plain-text part of sent mail loses link addresses and list markers. Mail apps
       show the HTML part.
 - [ ] Microsoft attachments over 2 MB need the Mail.ReadWrite permission and upload

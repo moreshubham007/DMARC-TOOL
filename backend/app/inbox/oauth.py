@@ -362,7 +362,9 @@ def _save_refresh_token(account: InboxAccount, credentials: bytes) -> bytes | No
     session = object_session(account)
     if session is None:
         return None  # not loaded from the database
-    with Session(session.get_bind()) as db, db.begin():
+    # The engine, not the caller's connection: a sync run's session is pinned to the
+    # connection holding its lock (sync._one_run), and this must not join its transaction.
+    with Session(session.get_bind().engine) as db, db.begin():
         saved = db.scalar(
             update(InboxAccount)
             .where(
