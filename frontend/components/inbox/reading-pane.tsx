@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowLeft, Download, MoreHorizontal, Reply, ReplyAll, Send, Sparkles } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { ArrowLeft, Download, Forward, MoreHorizontal, Reply, ReplyAll, Sparkles } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 
 import { hasRemoteImages, MailBody } from "@/components/mail-body";
@@ -14,24 +14,18 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Textarea } from "@/components/ui/textarea";
 import type { ApiState } from "@/hooks/use-api";
-import { api, API_BASE, ApiError } from "@/lib/api";
+import { API_BASE } from "@/lib/api";
 import { AI_LABELS, formatBytes } from "@/lib/format";
 import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import type { ComposeMode } from "./composer";
 import type { ActionChoice, ActionEntry } from "./mail-actions";
-
-export type ReplyMode = "reply" | "all";
 
 const SHOWN_RECIPIENTS = 3;
 
-function addresses(list: MailAddress[]): string {
-  return list.map((a) => (a.name && a.address ? `${a.name} <${a.address}>` : a.address || a.name)).join(", ");
-}
-
-function fullDate(iso: string): string {
+export function fullDate(iso: string): string {
   return new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
@@ -39,22 +33,26 @@ function count(r: MailRecipients): number {
   return r.to.length + r.cc.length;
 }
 
+export const mailboxName = (box: Mailbox) =>
+  box.display_name ? `${box.display_name} <${box.email_address}>` : box.email_address;
+
 /** Why a mailbox can't send, or null when it can. */
 export function cantSendFrom(box: Mailbox | undefined): string | null {
   return !box || (box.provider === "imap" && !box.smtp_host) // Google and Microsoft send over their APIs
     ? "was connected without an SMTP server, so it can only read mail"
     : box.status === "auth_failed"
-      ? "can't sign in, so it can't send replies until it's reconnected"
+      ? "can't sign in, so it can't send mail until it's reconnected"
       : null;
 }
 
-/** The replies `m` offers, or why its mailbox can't send any. */
+/** The replies and forward `m` offers, or why its mailbox can't send any. */
 export function replyOptions(m: MailMessage, box: Mailbox | undefined) {
   const cantSend = cantSendFrom(box);
   return {
     cantSend,
     reply: !cantSend && count(m.reply_recipients) > 0,
     all: !cantSend && count(m.reply_all_recipients) > count(m.reply_recipients),
+    forward: !cantSend,
   };
 }
 
@@ -124,85 +122,14 @@ function AttachmentButton({ messageId, attachment }: { messageId: string; attach
   );
 }
 
-function ReplyForm({
-  message,
-  replyAll,
-  onSent,
-  onCancel,
-}: {
-  message: MailMessage;
-  replyAll: boolean;
-  onSent: () => void;
-  onCancel: () => void;
-}) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const recipients = replyAll ? message.reply_all_recipients : message.reply_recipients;
-
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    if (!text.trim() || busy) return;
-    setBusy(true);
-    try {
-      const { refused } = await api<{ refused: string[] }>(`/inbox/messages/${message.id}/reply`, {
-        method: "POST",
-        body: { body: text, reply_all: replyAll },
-      });
-      if (refused.length > 0) toast.warning(`Reply sent, but the mail server refused ${refused.join(", ")}.`);
-      else toast.success("Reply sent.");
-      onSent();
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not send the reply.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form onSubmit={send} aria-label={replyAll ? "Reply all" : "Reply"} className="space-y-2 border-b p-4">
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
-        <dt className="text-muted-foreground">To</dt>
-        <dd className="break-all">{addresses(recipients.to)}</dd>
-        {recipients.cc.length > 0 && (
-          <>
-            <dt className="text-muted-foreground">Cc</dt>
-            <dd className="break-all">{addresses(recipients.cc)}</dd>
-          </>
-        )}
-      </dl>
-      <Textarea
-        aria-label="Your reply"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => e.key === "Escape" && !text && onCancel()} // Esc closes an empty reply only
-        maxLength={100_000}
-        rows={6}
-        autoFocus
-      />
-      <p className="text-xs text-muted-foreground">
-        Sent from {message.mailbox} as plain text, with the message below quoted under your reply.
-      </p>
-      <div className="flex gap-2">
-        <Button type="submit" disabled={busy || !text.trim()}>
-          <Send aria-hidden />
-          {busy ? "Sending…" : "Send"}
-        </Button>
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
-          Cancel
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 /** The open message. The page keys it by message, so its state starts over for each one. */
 export function ReadingPane({
   message,
   mailbox,
   canChange,
-  replying,
-  onReply,
-  onSent,
+  composing,
+  onCompose,
+  composer,
   entries,
   onAction,
   onBack,
@@ -211,9 +138,9 @@ export function ReadingPane({
   message: ApiState<MailMessage>;
   mailbox: Mailbox | undefined;
   canChange: boolean;
-  replying: ReplyMode | null;
-  onReply: (mode: ReplyMode | null) => void;
-  onSent: () => void;
+  composing: boolean; // a reply or forward of it is open
+  onCompose: (mode: Exclude<ComposeMode, "new">) => void;
+  composer: ReactNode; // shown above the message, as Outlook's inline reply
   entries: ActionEntry[];
   onAction: (choice: ActionChoice) => void;
   onBack: () => void;
@@ -224,10 +151,11 @@ export function ReadingPane({
 
   if (message.error) return <ErrorState error={message.error} onRetry={message.reload} />;
   if (!m) return <LoadingState rows={4} label="Loading the message" />;
-  const { cantSend, reply, all } = replyOptions(m, mailbox);
+  const { cantSend, reply, all, forward } = replyOptions(m, mailbox);
   const from = m.from_name || m.from_address || "Unknown sender";
   return (
     <>
+      {composer}
       <div className="space-y-3 border-b p-4">
         <div className="flex items-start gap-2">
           <Button
@@ -259,16 +187,22 @@ export function ReadingPane({
           <div className="flex shrink-0 flex-col items-end gap-1">
             {canChange && (
               <div className="flex items-center gap-1">
-                {reply && !replying && (
-                  <Button variant="ghost" size="sm" onClick={() => onReply("reply")}>
+                {reply && !composing && (
+                  <Button variant="ghost" size="sm" onClick={() => onCompose("reply")}>
                     <Reply aria-hidden />
                     Reply
                   </Button>
                 )}
-                {all && !replying && (
-                  <Button variant="ghost" size="sm" onClick={() => onReply("all")}>
+                {all && !composing && (
+                  <Button variant="ghost" size="sm" onClick={() => onCompose("all")}>
                     <ReplyAll aria-hidden />
                     Reply all
+                  </Button>
+                )}
+                {forward && !composing && (
+                  <Button variant="ghost" size="sm" onClick={() => onCompose("forward")}>
+                    <Forward aria-hidden />
+                    Forward
                   </Button>
                 )}
                 <DropdownMenu>
@@ -326,9 +260,6 @@ export function ReadingPane({
           </p>
         )}
       </div>
-      {replying && (
-        <ReplyForm message={m} replyAll={replying === "all"} onSent={onSent} onCancel={() => onReply(null)} />
-      )}
       <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
         {m.body_html ? (
           <>

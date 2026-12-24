@@ -7,6 +7,7 @@ fails `test_every_id_route_is_covered` until it is added here:
 - every platform route refuses a normal user; every non-public route refuses anonymous.
 """
 
+import json
 import re
 import uuid
 from dataclasses import dataclass
@@ -66,7 +67,7 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     },
     ("PUT", "/api/v1/inbox/accounts/{account_id}/access"): {"user_ids": []},
     ("PATCH", "/api/v1/inbox/messages/{message_id}"): {"seen": True},
-    ("POST", "/api/v1/inbox/messages/{message_id}/reply"): {"body": "hello"},
+    ("PUT", "/api/v1/inbox/signatures/{account_id}"): {"html": "<p>attacker</p>"},
 }
 
 
@@ -139,6 +140,7 @@ def victim(api: ApiHarness) -> Victim:
             folder_id=folder.id,
             uid=1,
             subject="acme private mail",
+            from_address="ceo@acme.example",
             received_at=datetime.now(UTC),
             size=100,
             attachments=[
@@ -232,6 +234,28 @@ def test_other_tenant_cannot_act_on_the_victims_mail(victim: Victim, attacker: T
         assert resp.status_code == 404, action
     message = victim.client.get(f"{API}/inbox/messages/{victim.ids['message_id']}").json()
     assert message["seen"] is False
+
+    # Mail written in the inbox names its message, or its mailbox, in the body too.
+    to = [{"address": "attacker@beta.example"}]
+    for draft in (
+        {"mode": "reply", "message_id": victim.ids["message_id"]},
+        {"mode": "forward", "message_id": victim.ids["message_id"], "forward_parts": ["2"]},
+        {"mode": "new", "account_id": victim.ids["account_id"]},
+    ):
+        payload = json.dumps(draft | {"to": to, "html": "<p>hi</p>"})
+        resp = attacker.post(f"{API}/inbox/send", data={"payload": payload})
+        assert resp.status_code == 404, draft["mode"]
+        assert not any(s in resp.text for s in victim.secrets), draft["mode"]
+
+    # Address suggestions come only from the attacker's own mail.
+    suggest = {"q": "ceo"}
+    assert victim.client.get(f"{API}/inbox/contacts", params=suggest).json() == [
+        {"name": None, "address": "ceo@acme.example"}
+    ]
+    assert attacker.get(f"{API}/inbox/contacts", params=suggest).json() == []
+    assert victim.client.get(f"{API}/inbox/signatures").json() == [
+        {"account_id": victim.ids["account_id"], "html": ""}  # the PUT above changed nothing
+    ]
 
 
 def test_other_tenant_lists_never_mention_the_victim(victim: Victim, attacker: TestClient) -> None:

@@ -26,7 +26,7 @@ from app.services.errors import NotFoundError, RateLimitedError, ServiceError
 from app.services.report_processing import JobOutcome, process_parse_job
 from app.services.retention import purge_old_inbox_mail, purge_raw_files
 from app.workers.celery_app import (
-    FILE_REPLY_TASK_NAME,
+    FILE_SENT_TASK_NAME,
     PARSE_TASK_NAME,
     PUSH_FLAGS_TASK_NAME,
     SUMMARIZE_TASK_NAME,
@@ -215,19 +215,29 @@ def push_message_flags(self: Task, message_ids: list[str], fields: list[str]) ->
         raise self.retry(countdown=60, exc=exc) from exc
 
 
-@celery_app.task(name=FILE_REPLY_TASK_NAME, bind=True, max_retries=5)  # type: ignore[untyped-decorator]
-def file_reply(self: Task, message_id: str, reply_message_id: str, raw: str) -> None:
-    """After a reply went out: its copy in Sent and the answered mark, on the mail server."""
+@celery_app.task(name=FILE_SENT_TASK_NAME, bind=True, max_retries=5)  # type: ignore[untyped-decorator]
+def file_sent(
+    self: Task,
+    account_id: str,
+    message_id: str,
+    raw: str,
+    original_id: str | None,
+    mark: str | None,
+) -> None:
+    """After mail went out: its copy in Sent, and the answered or forwarded mark on the
+    message it answers or forwards, on the mail server."""
     try:
-        sync.file_reply(
+        sync.file_sent(
             get_sessionmaker(),
-            uuid.UUID(message_id),
-            reply_message_id,
+            uuid.UUID(account_id),
+            message_id,
             base64.b64decode(raw),
             open_mailbox,
+            original_id=uuid.UUID(original_id) if original_id else None,
+            mark=mark,
         )
     except (ImapAuthError, ImapFolderError, DecryptionError, ServiceError) as exc:
-        logger.info("Could not file a reply in the mailbox: %s", exc)
+        logger.info("Could not file sent mail in the mailbox: %s", exc)
     except (ImapError, imaplib.IMAP4.error, OSError) as exc:
         raise self.retry(countdown=60, exc=exc) from exc
 

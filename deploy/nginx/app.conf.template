@@ -89,6 +89,14 @@ server {
         limit_req zone=auth burst=20 nodelay;
         proxy_pass $api_upstream;
     }
+    # Mail written in the master inbox carries its attachments: 25 MB, more once uploaded.
+    # The API then sends it to the mailbox's server before it answers.
+    location = /api/v1/inbox/send {
+        limit_req zone=api burst=100 nodelay;
+        client_max_body_size 30m;
+        proxy_read_timeout 120s;
+        proxy_pass $api_upstream;
+    }
     # Internal endpoints are never published.
     location = /api/v1/metrics {
         return 404;

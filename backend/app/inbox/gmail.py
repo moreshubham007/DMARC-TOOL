@@ -1,13 +1,14 @@
-"""Replies from Google mailboxes, sent through the Gmail API: they leave from Google's
-servers and Google files them in Sent, as if sent in Gmail.
+"""Mail from Google mailboxes, sent through the Gmail API: it leaves from Google's servers
+and Google files it in Sent, as if sent in Gmail.
 
-Failures raise the SMTP errors (app/inbox/smtp.py), so a reply fails the same way whichever
+Failures raise the SMTP errors (app/inbox/smtp.py), so mail fails the same way whichever
 way it goes out.
 """
 
-import base64
+import json
 import logging
 import re
+import uuid
 from email import policy
 from email.parser import BytesHeaderParser
 
@@ -19,20 +20,20 @@ from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
 
 logger = logging.getLogger(__name__)
 _MESSAGE_ID = re.compile(r"<([^<>\s]+)>")
+# Uploads take messages of up to 35 MB; the plain endpoint, far less.
+GMAIL_UPLOAD = oauth.GMAIL_API.replace("/gmail/v1/", "/upload/gmail/v1/")
 
 
 def send(account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
-    """Send `raw` from the mailbox. Gmail takes the recipients from its To and Cc and reports
-    failed deliveries later, by email, so none are refused here."""
+    """Send `raw` from the mailbox. Gmail takes the recipients from its To, Cc and Bcc and
+    reports failed deliveries later, by email, so none are refused here."""
     del recipients
-    message = {"raw": base64.urlsafe_b64encode(raw).decode("ascii")}
     try:
         token = oauth.access_token(account, api=True)
-        if thread := _thread_id(token, raw):
-            message["threadId"] = thread
-        resp = _post(token, message)
+        metadata = {"threadId": thread} if (thread := _thread_id(token, raw)) else {}
+        resp = _post(token, metadata, raw)
         if resp.status_code == 401:  # the token ended early: once more with a new one
-            resp = _post(oauth.access_token(account, api=True, fresh=True), message)
+            resp = _post(oauth.access_token(account, api=True, fresh=True), metadata, raw)
     except oauth.OAuthGrantError as exc:
         raise SmtpAuthError(str(exc)) from exc
     except oauth.OAuthError as exc:
@@ -43,17 +44,37 @@ def send(account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
     if resp.status_code == 401:
         raise SmtpAuthError(f"Google refused the mailbox's sign-in ({why}).")
     if resp.status_code in (400, 403):  # a header Gmail won't send, a sending limit…
-        raise SmtpRefusedError(f"Gmail refused the reply ({why}).")
-    raise SmtpError(f"Gmail didn't take the reply ({why}).")
+        raise SmtpRefusedError(f"Gmail refused the message ({why}).")
+    raise SmtpError(f"Gmail didn't take the message ({why}).")
 
 
-def _post(token: str, message: dict[str, str]) -> httpx.Response:
+def _post(token: str, metadata: dict[str, str], raw: bytes) -> httpx.Response:
+    """A multipart upload: the metadata (the thread), then the message."""
+    boundary = uuid.uuid4().hex  # random, so no message contains it
+
+    def part(content_type: str) -> bytes:
+        return f"--{boundary}\r\nContent-Type: {content_type}\r\n\r\n".encode()
+
+    body = b"".join(
+        (
+            part("application/json; charset=UTF-8"),
+            json.dumps(metadata).encode(),
+            b"\r\n",
+            part("message/rfc822"),
+            raw,
+            f"\r\n--{boundary}--\r\n".encode(),
+        )
+    )
     try:
         with oauth.http() as client:
             return client.post(
-                f"{oauth.GMAIL_API}/messages/send",
-                json=message,
-                headers={"Authorization": f"Bearer {token}"},
+                f"{GMAIL_UPLOAD}/messages/send",
+                params={"uploadType": "multipart"},
+                content=body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": f"multipart/related; boundary={boundary}",
+                },
             )
     except httpx.HTTPError as exc:
         raise SmtpError(f"Couldn't reach Gmail: {exc}") from exc

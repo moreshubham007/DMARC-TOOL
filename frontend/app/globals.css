@@ -185,6 +185,18 @@
   .stagger > :nth-child(2) { animation-delay: 60ms; }
   .stagger > :nth-child(3) { animation-delay: 120ms; }
   .stagger > :nth-child(n + 4) { animation-delay: 180ms; }
+  /* Mail being written in the inbox (components/inbox/editor.tsx), close to how it arrives. */
+  .mail-editor p { margin: 0.5em 0; }
+  .mail-editor ul { list-style: disc; padding-left: 1.5em; }
+  .mail-editor ol { list-style: decimal; padding-left: 1.5em; }
+  .mail-editor a { color: var(--primary); text-decoration: underline; }
+  .mail-editor p.is-empty::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    pointer-events: none;
+    color: var(--muted-foreground);
+  }
   /* Progress bars grow from the left. */
   .bar-grow {
     transform-origin: left;

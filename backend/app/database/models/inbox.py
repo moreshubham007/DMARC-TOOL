@@ -166,6 +166,7 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     seen: Mapped[bool] = mapped_column(default=False, server_default=false())
     flagged: Mapped[bool] = mapped_column(default=False, server_default=false())
     answered: Mapped[bool] = mapped_column(default=False, server_default=false())
+    forwarded: Mapped[bool] = mapped_column(default=False, server_default=false())  # $Forwarded
     size: Mapped[int]
     snippet: Mapped[str] = mapped_column(String(300), default="", server_default="")
     body_text: Mapped[str | None] = mapped_column(Text)
@@ -187,3 +188,23 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
             persisted=True,
         ),
     )
+
+
+class InboxSignature(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
+    """A member's signature for mail they write from a mailbox, as in Outlook: one per
+    mailbox. Sanitized HTML. Goes with the member's access, the mailbox or the member."""
+
+    __tablename__ = "inbox_signatures"
+    __table_args__ = (
+        _tenant_account_fk(),
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_members.organization_id", "organization_members.user_id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("account_id", "user_id"),
+    )
+
+    account_id: Mapped[uuid.UUID]
+    user_id: Mapped[uuid.UUID]
+    html: Mapped[str] = mapped_column(Text)

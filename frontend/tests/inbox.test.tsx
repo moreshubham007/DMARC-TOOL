@@ -1,9 +1,12 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Editor } from "@tiptap/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import InboxPage from "@/app/(app)/inbox/page";
 import { AppShell } from "@/components/app-shell";
+import { parseRecipients } from "@/components/inbox/address-input";
+import { subjectFor } from "@/components/inbox/composer";
 import { mailActions, moving } from "@/components/inbox/mail-actions";
 import { dateGroup } from "@/components/inbox/message-list";
 import type { MailFolder, Mailbox, MailMessage, MailSummary, Role } from "@/lib/types";
@@ -35,6 +38,18 @@ const MAILBOX: Mailbox = {
   can_manage: true,
 };
 
+// Microsoft mailboxes send through Microsoft's API; one connected without SMTP only reads.
+const SUPPORT: Mailbox = {
+  ...MAILBOX,
+  id: "m2",
+  provider: "microsoft",
+  email_address: "support@acme.example",
+  display_name: "Support",
+  smtp_host: null,
+  smtp_port: null,
+};
+const READ_ONLY: Mailbox = { ...MAILBOX, id: "m3", email_address: "old@acme.example", display_name: "Old", smtp_host: null };
+
 const FOLDERS: MailFolder[] = [
   { id: "f1", account_id: "m1", name: "Inbox", role: "inbox", unread: 2, total: 3 },
   { id: "f2", account_id: "m1", name: "Sent", role: "sent", unread: 0, total: 1 },
@@ -63,6 +78,7 @@ function summary(overrides: Partial<MailSummary> = {}): MailSummary {
     seen: false,
     flagged: false,
     answered: false,
+    forwarded: false,
     has_attachments: true,
     ai_label: null,
     size: 4096,
@@ -99,8 +115,8 @@ const MARKS: Record<string, Partial<MailMessage>> = {
 };
 
 /**
- * One readable mailbox; msg1 is `opened`, PATCH and marks change it, a reply marks it answered,
- * and mail moved or deleted leaves the list.
+ * One readable mailbox; msg1 is `opened`, PATCH and marks change it, a reply or forward marks
+ * it, and mail moved or deleted leaves the list.
  */
 function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailbox: Mailbox = MAILBOX) {
   const server = fakeApi();
@@ -111,7 +127,7 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailb
   server.on("GET", "/inbox/folders", { json: FOLDERS });
   server.on("GET", "/inbox/messages", () => {
     const items = [
-      summary({ seen: current.seen, flagged: current.flagged, answered: current.answered }),
+      summary({ seen: current.seen, flagged: current.flagged, answered: current.answered, forwarded: current.forwarded }),
       summary({ id: "msg2", from_name: "Ben", subject: "Lunch?", seen: true, flagged: true, has_attachments: false }),
     ].filter((m) => !gone.has(m.id));
     return { json: { items, total: items.length, next_cursor: null } };
@@ -127,23 +143,29 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailb
     else if (ids.includes(current.id)) current = { ...current, ...MARKS[action] };
     return { json: { changed: ids.length } };
   });
-  server.on("POST", "/inbox/messages/msg1/reply", () => {
-    current = { ...current, answered: true };
+  server.on("POST", "/inbox/send", (body) => {
+    const { mode } = (body as { payload: { mode: string } }).payload;
+    if (mode !== "new") current = { ...current, [mode === "reply" ? "answered" : "forwarded"]: true };
     return { json: { refused: [] } };
   });
+  server.on("GET", "/inbox/signatures", { json: [] });
+  server.on("GET", "/inbox/contacts", { json: [] });
   return server;
 }
 
 const patches = (server: ReturnType<typeof fakeApi>) =>
   server.calls.filter((c) => c.method === "PATCH").map((c) => c.body);
-const replies = (server: ReturnType<typeof fakeApi>) =>
-  server.calls.filter((c) => c.path.endsWith("/reply")).map((c) => c.body);
+const sends = (server: ReturnType<typeof fakeApi>) =>
+  server.calls.filter((c) => c.path === "/inbox/send").map((c) => c.body);
 const actions = (server: ReturnType<typeof fakeApi>) =>
   server.calls.filter((c) => c.path === "/inbox/messages/actions").map((c) => c.body);
 /** A message's row in the list, found by its text. */
 const findRow = async (name: RegExp) =>
   within(await screen.findByRole("list", { name: "Messages" })).getByRole("button", { name });
 const messageActions = () => screen.getByRole("group", { name: "Message actions" });
+/** The editor of mail being written: ProseMirror's element carries it. */
+const editorOf = async (within_: HTMLElement, name = "Message text") =>
+  ((await within(within_).findByRole("textbox", { name })) as HTMLElement & { editor: Editor }).editor;
 const layout = () => JSON.parse(localStorage.getItem("inbox-layout") ?? "{}") as Record<string, unknown>;
 
 describe("master inbox", () => {
@@ -452,15 +474,30 @@ describe("master inbox", () => {
     const pane = await screen.findByRole("article", { name: "Message" });
     await user.click(await within(pane).findByRole("button", { name: "Reply all" }));
     const form = screen.getByRole("form", { name: "Reply all" });
-    expect(form).toHaveTextContent("ToPriya Patel <priya@client.example>CcBen <ben@client.example>");
+    expect(form).toHaveTextContent("FromSales <sales@acme.example>");
+    expect(within(form).getByRole("button", { name: "Remove Priya Patel" })).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Remove Ben" })).toBeInTheDocument();
+    expect(within(form).getByRole("textbox", { name: "Subject" })).toHaveValue("Re: Invoice 42");
     expect(within(messageActions()).getByRole("button", { name: "Reply all" })).toBeDisabled();
-    const send = within(form).getByRole("button", { name: "Send" });
-    expect(send).toBeDisabled();
-    await user.type(within(form).getByRole("textbox", { name: "Your reply" }), "Paid, thanks.");
-    await user.click(send);
+    await user.type(await within(form).findByRole("textbox", { name: "Message text" }), "Paid, thanks.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
 
-    expect(await screen.findByText("Reply sent.")).toBeInTheDocument();
-    expect(replies(server)).toEqual([{ body: "Paid, thanks.", reply_all: true }]);
+    expect(await screen.findByText("Sent.")).toBeInTheDocument();
+    expect(sends(server)).toEqual([
+      {
+        payload: {
+          mode: "reply",
+          message_id: "msg1",
+          to: [PRIYA],
+          cc: [BEN],
+          bcc: [],
+          subject: "Re: Invoice 42",
+          html: "<p>Paid, thanks.</p>",
+          forward_parts: [],
+        },
+        files: [],
+      },
+    ]);
     expect(screen.queryByRole("form")).not.toBeInTheDocument();
     const row = await findRow(/Invoice 42/);
     await waitFor(() => expect(within(row).getByRole("img", { name: "Replied" })).toBeInTheDocument());
@@ -469,9 +506,9 @@ describe("master inbox", () => {
   it("keeps the reply when sending fails", async () => {
     resetNavigation("/inbox", "message=msg1");
     const server = inboxApi("analyst", message({ seen: true, reply_all_recipients: { to: [PRIYA], cc: [] } }));
-    server.on("POST", "/inbox/messages/msg1/reply", {
+    server.on("POST", "/inbox/send", {
       status: 503,
-      json: { detail: "Couldn't connect to smtp.acme.example. Your reply wasn't sent; try again." },
+      json: { detail: "Couldn't connect to smtp.acme.example. Your message wasn't sent; try again." },
     });
     renderWithAuth(<InboxPage />);
     const user = userEvent.setup();
@@ -481,13 +518,231 @@ describe("master inbox", () => {
     await user.click(await within(pane).findByRole("button", { name: "Reply" }));
     expect(within(pane).queryByRole("button", { name: "Reply all" })).not.toBeInTheDocument();
     expect(within(messageActions()).getByRole("button", { name: "Reply all" })).toBeDisabled();
-    const box = screen.getByRole("textbox", { name: "Your reply" });
+    const box = await screen.findByRole("textbox", { name: "Message text" });
     await user.type(box, "Paid.");
     await user.click(screen.getByRole("button", { name: "Send" }));
 
-    expect(await screen.findByText(/Your reply wasn't sent; try again/)).toBeInTheDocument();
-    expect(replies(server)).toEqual([{ body: "Paid.", reply_all: false }]);
-    expect(box).toHaveValue("Paid.");
+    expect(await screen.findByText(/Your message wasn't sent; try again/)).toBeInTheDocument();
+    expect(sends(server)).toEqual([
+      { payload: expect.objectContaining({ mode: "reply", to: [PRIYA], cc: [], html: "<p>Paid.</p>" }), files: [] },
+    ]);
+    expect(box).toHaveTextContent("Paid.");
+    expect(screen.getByRole("form", { name: "Reply" })).toBeInTheDocument();
+  });
+
+  it("addresses new mail with chips, suggesting people from earlier mail", async () => {
+    const server = inboxApi();
+    server.on("GET", "/inbox/contacts", (_, url) => ({ json: url.searchParams.get("q") === "pri" ? [PRIYA] : [] }));
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await findRow(/Invoice 42/);
+    await user.keyboard("n");
+    const form = await screen.findByRole("form", { name: "New email" });
+    expect(await within(form).findByRole("textbox", { name: "Message text" })).toBeInTheDocument(); // before any edit
+    expect(within(form).getByRole("combobox", { name: "To" })).toHaveFocus();
+    await user.keyboard("pri");
+    expect(await within(form).findByRole("option", { name: /Priya Patel/ })).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}ben@client.example,nobody;");
+    expect(within(form).getByRole("button", { name: "Remove Priya Patel" })).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Remove ben@client.example" })).toBeInTheDocument();
+    expect(within(form).getByText("(not an email address)")).toBeInTheDocument();
+    await user.click(within(form).getByRole("button", { name: "Send" }));
+    expect(await screen.findByText('"nobody" isn\'t an email address.')).toBeInTheDocument();
+    expect(sends(server)).toEqual([]);
+    await user.click(within(form).getByRole("button", { name: "Remove nobody" }));
+    await user.keyboard("{Backspace}"); // in the empty field, takes the last chip
+    expect(within(form).queryByRole("button", { name: "Remove ben@client.example" })).not.toBeInTheDocument();
+  });
+
+  it("sends new mail from the chosen mailbox, with its signature and files", async () => {
+    const server = inboxApi();
+    server.on("GET", "/inbox/accounts", { json: [MAILBOX, SUPPORT, READ_ONLY] });
+    server.on("GET", "/inbox/signatures", {
+      json: [
+        { account_id: "m1", html: "<p>Sales team</p>" },
+        { account_id: "m2", html: "<p>Support desk</p>" },
+      ],
+    });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "New email" }));
+    const form = await screen.findByRole("form", { name: "New email" });
+    await user.keyboard("priya@client.example;ben@client.example;");
+
+    // From offers the mailboxes that can send; changing it swaps the signature, as in Outlook.
+    const editor = await editorOf(form);
+    await waitFor(() => expect(editor.getHTML()).toBe("<p></p><p>Sales team</p>"));
+    await user.click(within(form).getByRole("combobox", { name: "From" }));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
+      "Sales <sales@acme.example>",
+      "Support <support@acme.example>",
+    ]);
+    await user.click(screen.getByRole("option", { name: "Support <support@acme.example>" }));
+    await waitFor(() => expect(editor.getHTML()).toBe("<p></p><p>Support desk</p>"));
+    editor.commands.focus("start"); // on the next frame
+    await waitFor(() => expect(within(form).getByRole("textbox", { name: "Message text" })).toHaveFocus());
+    await user.keyboard("Hi all");
+    await user.type(within(form).getByRole("textbox", { name: "Subject" }), "Hello");
+
+    // Microsoft takes 2 MB of attachments.
+    const big = new File([new Uint8Array(3 * 2 ** 20)], "big.bin");
+    await user.upload(form.querySelector<HTMLInputElement>('input[type="file"]')!, [big, new File(["hello"], "notes.txt")]);
+    expect(form).toHaveTextContent("Attachments can be 2 MB in all from this mailbox.");
+    await user.click(within(form).getByRole("button", { name: "Send" }));
+    expect(await screen.findAllByText("Attachments can be 2 MB in all from this mailbox.")).toHaveLength(2);
+    await user.click(within(form).getByRole("button", { name: "Remove big.bin" }));
+    expect(within(form).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt5 B");
+    expect(sends(server)).toEqual([]);
+
+    await user.click(within(form).getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Sent.")).toBeInTheDocument();
+    expect(sends(server)).toEqual([
+      {
+        payload: {
+          mode: "new",
+          account_id: "m2",
+          to: [
+            { name: null, address: "priya@client.example" },
+            { name: null, address: "ben@client.example" },
+          ],
+          cc: [],
+          bcc: [],
+          subject: "Hello",
+          html: "<p>Hi all</p><p>Support desk</p>",
+          forward_parts: [],
+        },
+        files: ["notes.txt"],
+      },
+    ]);
+    expect(screen.queryByRole("form", { name: "New email" })).not.toBeInTheDocument();
+  });
+
+  it("forwards a message from the keyboard, with the attachments left ticked", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const terms = { part: "3", filename: "terms.pdf", content_type: "application/pdf", size: 1024 };
+    const server = inboxApi("analyst", message({ seen: true, attachments: [...message().attachments, terms] }));
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
+    await user.keyboard("{Control>}{Shift>}f{/Shift}{/Control}");
+    const form = await screen.findByRole("form", { name: "Forward" });
+    expect(within(form).getByRole("textbox", { name: "Subject" })).toHaveValue("Fw: Invoice 42");
+    expect(within(form).getByText("Original message")).toBeInTheDocument();
+    await user.keyboard("ben@client.example{Enter}"); // To has the focus
+    expect(within(form).getByRole("checkbox", { name: /invoice\.pdf/ })).toBeChecked();
+    await user.click(within(form).getByRole("checkbox", { name: /terms\.pdf/ }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+
+    await waitFor(() =>
+      expect(sends(server)).toEqual([
+        {
+          payload: {
+            mode: "forward",
+            message_id: "msg1",
+            to: [{ name: null, address: "ben@client.example" }],
+            cc: [],
+            bcc: [],
+            subject: "Fw: Invoice 42",
+            html: "<p><br></p>",
+            forward_parts: ["2"],
+          },
+          files: [],
+        },
+      ]),
+    );
+    const row = await findRow(/Invoice 42/);
+    await waitFor(() => expect(within(row).getByRole("img", { name: "Forwarded" })).toBeInTheDocument());
+  });
+
+  it("keeps what was written in this browser until it's sent or discarded", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    inboxApi("analyst", message({ seen: true }));
+    const first = renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    let pane = await screen.findByRole("article", { name: "Message" });
+    await user.click(await within(pane).findByRole("button", { name: "Reply" }));
+    let form = screen.getByRole("form", { name: "Reply" });
+    await user.type(await within(form).findByRole("textbox", { name: "Message text" }), "Paid on Friday.");
+    await user.click(within(form).getByRole("button", { name: "Add Bcc" }));
+    await user.type(within(form).getByRole("combobox", { name: "Bcc" }), "boss@acme.example;");
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(true); // the browser asks first
+
+    first.unmount(); // as a reload does
+    renderWithAuth(<InboxPage />);
+    pane = await screen.findByRole("article", { name: "Message" });
+    await user.click(await within(pane).findByRole("button", { name: "Reply" }));
+    form = screen.getByRole("form", { name: "Reply" });
+    await waitFor(() =>
+      expect(within(form).getByRole("textbox", { name: "Message text" })).toHaveTextContent("Paid on Friday."),
+    );
+    expect(within(form).getByRole("button", { name: "Remove boss@acme.example" })).toBeInTheDocument();
+
+    await user.click(within(form).getByRole("button", { name: "Discard" }));
+    const dialog = await screen.findByRole("dialog", { name: "Discard this message?" });
+    await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(localStorage.getItem("inbox-draft:reply:msg1")).toBeNull();
+
+    // Nothing written: Esc closes it, and nothing is kept.
+    await user.click(within(pane).getByRole("button", { name: "Reply" }));
+    await within(await screen.findByRole("form", { name: "Reply" })).findByRole("textbox", { name: "Message text" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(localStorage.getItem("inbox-draft:reply:msg1")).toBeNull();
+  });
+
+  it("keeps each member's signature for each mailbox they send from", async () => {
+    const server = inboxApi();
+    server.on("GET", "/inbox/accounts", { json: [MAILBOX, SUPPORT] });
+    server.on("GET", "/inbox/signatures", {
+      json: [
+        { account_id: "m1", html: "<p>Sales team</p>" },
+        { account_id: "m2", html: "" },
+      ],
+    });
+    for (const id of ["m1", "m2"]) {
+      server.on("PUT", `/inbox/signatures/${id}`, (body) => ({ json: { account_id: id, ...(body as object) } }));
+    }
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "View" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Signatures…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Signatures" });
+    const editor = await editorOf(dialog, "Signature");
+    await waitFor(() => expect(editor.getHTML()).toBe("<p>Sales team</p>"));
+    editor.commands.setContent("<p>Priya, <strong>Sales</strong></p>");
+    await user.click(within(dialog).getByRole("combobox", { name: "Mailbox" }));
+    await user.click(await screen.findByRole("option", { name: "Support <support@acme.example>" }));
+    expect(editor.isEmpty).toBe(true);
+    editor.commands.setContent("<p>Support desk</p>");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Signatures saved.")).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.method === "PUT").map((c) => [c.path, c.body])).toEqual([
+      ["/inbox/signatures/m1", { html: "<p>Priya, <strong>Sales</strong></p>" }],
+      ["/inbox/signatures/m2", { html: "<p>Support desk</p>" }],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("writes Outlook's subjects, and reads addresses as they are typed or pasted", () => {
+    expect(subjectFor("reply", "Invoice 42")).toBe("Re: Invoice 42");
+    expect(subjectFor("all", "RE: Invoice 42")).toBe("RE: Invoice 42");
+    expect(subjectFor("reply", "Re[2]: Invoice 42")).toBe("Re[2]: Invoice 42");
+    expect(subjectFor("forward", "Re: Invoice 42")).toBe("Fw: Re: Invoice 42");
+    expect(subjectFor("forward", "FWD: Invoice 42")).toBe("FWD: Invoice 42");
+    expect(parseRecipients('"Patel, Priya" <priya@client.example>; ben@client.example,\nBen <ben@other.example>')).toEqual([
+      { name: "Patel, Priya", address: "priya@client.example" },
+      { name: null, address: "ben@client.example" },
+      { name: "Ben", address: "ben@other.example" },
+    ]);
   });
 
   it("explains why a mailbox without SMTP can't reply", async () => {
@@ -664,6 +919,7 @@ describe("master inbox", () => {
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Reply",
       "Reply all",
+      "Forward",
       "Archive",
       "Move to…",
       "Junk",

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Reply, ReplyAll } from "lucide-react";
+import { AlertTriangle, Forward, Reply, ReplyAll } from "lucide-react";
 import Link from "next/link";
 import { type CSSProperties, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { useFilters } from "@/components/filter-bar";
+import { type ComposeMode, Composer } from "@/components/inbox/composer";
 import { type Favorite, FolderPane } from "@/components/inbox/folder-pane";
 import { useInboxLayout } from "@/components/inbox/layout";
 import {
@@ -21,8 +22,9 @@ import {
   moving,
 } from "@/components/inbox/mail-actions";
 import { type Filter, MessageList, type SelectHow, type Sort, SORTS, useMessageList } from "@/components/inbox/message-list";
-import { cantSendFrom, ReadingPane, type ReplyMode, replyOptions } from "@/components/inbox/reading-pane";
+import { cantSendFrom, ReadingPane, replyOptions } from "@/components/inbox/reading-pane";
 import { shortcutFor, ShortcutsDialog } from "@/components/inbox/shortcuts";
+import { SignaturesDialog } from "@/components/inbox/signatures";
 import { Splitter } from "@/components/inbox/splitter";
 import { StatusBar } from "@/components/inbox/status-bar";
 import { Toolbar } from "@/components/inbox/toolbar";
@@ -40,7 +42,7 @@ import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { AI_LABELS } from "@/lib/format";
 import { can } from "@/lib/permissions";
-import type { AiLabel, MailAction, MailFolder, Mailbox, MailMessage, MailSummary } from "@/lib/types";
+import type { AiLabel, MailAction, MailFolder, Mailbox, MailMessage, MailSignature, MailSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000; // the server copies new mail every minute
@@ -117,6 +119,10 @@ function InboxPage() {
   }, [folders.data, inboxUnread, me, setMe]);
 
   const readable = (mailboxes.data ?? []).filter((m) => m.has_access);
+  const sendable = readable.filter((m) => !cantSendFrom(m));
+  const canWrite = canChange && sendable.length > 0;
+  const signatures = useApi<MailSignature[]>(canWrite ? "/inbox/signatures" : null);
+  const [signing, setSigning] = useState<string | null>(null); // the mailbox the signatures dialog shows first
   const allFolders = folders.data ?? [];
   const rows = list.rows;
   const opened = message.data?.id === openId ? message.data : undefined;
@@ -148,8 +154,11 @@ function InboxPage() {
   const [dragged, setDragged] = useState<MailSummary[] | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null); // the row right-clicked
 
-  const [replying, setReplying] = useState<{ id: string; mode: ReplyMode } | null>(null);
-  const replyMode = replying && replying.id === openId ? replying.mode : null;
+  // Mail being written: a reply or forward of the open message, above it, or new mail in its
+  // place. It belongs to the message open when it began, and closes (kept as a draft) on leaving it.
+  const [composing, setComposing] = useState<{ mode: ComposeMode; at: string | null } | null>(null);
+  const writing = composing?.mode === "new" && composing.at === openId;
+  const answering = composing && composing.mode !== "new" && composing.at === openId ? composing.mode : null;
 
   // "Check for new mail": wait until each mailbox that was copying has copied again.
   const [checking, setChecking] = useState<{ before: Record<string, string | null> } | null>(null);
@@ -204,10 +213,27 @@ function InboxPage() {
   // Phones always open the message: they show the list or the message, never both.
   const select = (id: string) =>
     paneOff && !window.matchMedia("(max-width: 47.99rem)").matches ? setPicked(id) : update({ message: id });
-  const replyTo = (id: string, mode: ReplyMode) => {
-    open(id);
-    setReplying({ id, mode });
-  };
+  /** New mail, or a reply or forward of message `id` (the open one when not given). */
+  function compose(mode: ComposeMode, id?: string) {
+    if (id && id !== openId) open(id);
+    setComposing({ mode, at: mode === "new" ? openId : (id ?? openId) });
+  }
+  function sent(mode: ComposeMode, id: string | null) {
+    setComposing(null);
+    if (id && mode !== "new") {
+      patchRow(id, mode === "forward" ? { forwarded: true } : { answered: true });
+      reloadMessage();
+    }
+    reloadFolders();
+    reloadList();
+  }
+  function showSignatures(accountId: string) {
+    if (signatures.data) setSigning(accountId);
+    else {
+      toast.error("Your signatures couldn't be loaded. Try again.");
+      signatures.reload();
+    }
+  }
 
   /** A click picks one message, Ctrl+click adds or removes one, Shift+click picks a range. */
   function selectRow(id: string, { add, range }: SelectHow) {
@@ -343,10 +369,15 @@ function InboxPage() {
         break;
       case "reply":
       case "replyAll":
-        if (!many && opened && replies?.[action === "reply" ? "reply" : "all"]) {
-          setReplying({ id: opened.id, mode: action === "reply" ? "reply" : "all" });
-        }
+      case "forward": {
+        const mode = action === "reply" ? "reply" : action === "replyAll" ? "all" : "forward";
+        if (!many && opened && replies?.[mode]) compose(mode);
         break; // Ctrl+R never reloads the page here
+      }
+      case "new":
+        if (!canWrite) return;
+        compose("new");
+        break;
       case "search":
         searchRef.current?.focus();
         break;
@@ -434,7 +465,7 @@ function InboxPage() {
         : folderId
           ? (folder?.unread ?? null)
           : inboxUnread;
-  const fullMessage = paneOff && openId !== null; // the message takes the list's place
+  const fullMessage = paneOff && (openId !== null || writing); // the message takes the list's place
   const boxName = (id: string) => {
     const box = readable.find((b) => b.id === id);
     return box?.display_name ?? box?.email_address ?? "";
@@ -457,13 +488,17 @@ function InboxPage() {
     <>
       {menuTargets.length === 1 && !cantSendFrom(readable.find((b) => b.id === menuTargets[0].account_id)) && (
         <>
-          <ContextMenuItem onSelect={() => replyTo(menuTargets[0].id, "reply")}>
+          <ContextMenuItem onSelect={() => compose("reply", menuTargets[0].id)}>
             <Reply aria-hidden />
             Reply
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => replyTo(menuTargets[0].id, "all")}>
+          <ContextMenuItem onSelect={() => compose("all", menuTargets[0].id)}>
             <ReplyAll aria-hidden />
             Reply all
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => compose("forward", menuTargets[0].id)}>
+            <Forward aria-hidden />
+            Forward
           </ContextMenuItem>
           <ContextMenuSeparator />
         </>
@@ -494,10 +529,13 @@ function InboxPage() {
         <Toolbar
           entries={entries}
           onAction={(choice) => run(choice, targets)}
-          canReply={Boolean(replies?.reply) && !replyMode && !many}
-          canReplyAll={Boolean(replies?.all) && !replyMode && !many}
+          canWrite={canWrite}
+          canReply={Boolean(replies?.reply) && !answering && !many}
+          canReplyAll={Boolean(replies?.all) && !answering && !many}
+          canForward={Boolean(replies?.forward) && !answering && !many}
           canChange={canChange}
-          onReply={(mode) => opened && setReplying({ id: opened.id, mode })}
+          onCompose={(mode) => compose(mode)}
+          onSignatures={canWrite ? () => showSignatures(sendable[0].id) : undefined}
           q={q}
           scope={everywhere ? "all" : "folder"}
           onSearch={(text) => view({ q: text || null })}
@@ -562,7 +600,7 @@ function InboxPage() {
             <MessageList
               className={cn(
                 "flex-1",
-                openId && "max-md:hidden", // phones show the list or the message
+                (openId || writing) && "max-md:hidden", // phones show the list or the message
                 layout.pane === "right" && "md:w-(--list-width) md:flex-none",
                 layout.pane === "bottom" && "md:h-(--list-height) md:flex-none",
                 fullMessage && "md:hidden",
@@ -642,11 +680,20 @@ function InboxPage() {
               aria-label="Message"
               className={cn(
                 "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
-                !openId && "max-md:hidden",
-                paneOff && !openId && "md:hidden",
+                !openId && !writing && "max-md:hidden",
+                paneOff && !openId && !writing && "md:hidden",
               )}
             >
-              {many ? (
+              {writing ? (
+                <Composer
+                  mode="new"
+                  mailboxes={sendable}
+                  signatures={signatures.data}
+                  onSignatures={showSignatures}
+                  onClose={() => setComposing(null)}
+                  onSent={() => sent("new", null)}
+                />
+              ) : many ? (
                 <div className="m-auto space-y-3 p-6 text-center">
                   <p className="font-medium">{chosen.length} items selected</p>
                   <div className="flex flex-wrap justify-center gap-1">
@@ -662,15 +709,23 @@ function InboxPage() {
                   message={message}
                   mailbox={readable.find((b) => b.id === message.data?.account_id)}
                   canChange={canChange}
-                  replying={replyMode}
-                  onReply={(mode) => setReplying(mode ? { id: openId, mode } : null)}
-                  onSent={() => {
-                    setReplying(null);
-                    patchRow(openId, { answered: true });
-                    reloadMessage();
-                    reloadFolders();
-                    reloadList();
-                  }}
+                  composing={Boolean(answering)}
+                  onCompose={(mode) => compose(mode)}
+                  composer={
+                    answering &&
+                    opened && (
+                      <Composer
+                        key={answering}
+                        mode={answering}
+                        message={opened}
+                        mailboxes={sendable}
+                        signatures={signatures.data}
+                        onSignatures={showSignatures}
+                        onClose={() => setComposing(null)}
+                        onSent={() => sent(answering, opened.id)}
+                      />
+                    )
+                  }
                   entries={opened && canChange ? mailActions([opened], allFolders, readable) : []}
                   onAction={(choice) => opened && run(choice, [opened])}
                   onBack={close}
@@ -691,6 +746,15 @@ function InboxPage() {
         />
       </div>
       <ShortcutsDialog open={help} onOpenChange={setHelp} />
+      {signing && signatures.data && (
+        <SignaturesDialog
+          mailboxes={sendable}
+          signatures={signatures.data}
+          first={signing}
+          onClose={() => setSigning(null)}
+          onSaved={signatures.reload}
+        />
+      )}
       {toMove && (
         <MoveDialog
           count={toMove.length}

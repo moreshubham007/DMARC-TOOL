@@ -26,6 +26,8 @@ export type InboxAction =
   | "selectAll"
   | "reply"
   | "replyAll"
+  | "forward"
+  | "new"
   | "search"
   | "sync"
   | "help";
@@ -47,6 +49,8 @@ export const SHORTCUTS: [keys: string, action: InboxAction, label: string][] = [
   ["Ctrl+A", "selectAll", "Select every message shown"],
   ["Ctrl+R", "reply", "Reply"],
   ["Ctrl+Shift+R", "replyAll", "Reply all"],
+  ["Ctrl+Shift+F", "forward", "Forward"],
+  ["N", "new", "New email"],
   ["Ctrl+E or /", "search", "Search mail"],
   ["F9", "sync", "Check for new mail"],
   ["?", "help", "Show these shortcuts"],
@@ -65,6 +69,7 @@ const KEYS = new Map<string, InboxAction>([
   ["/", "search"],
   ["F9", "sync"],
   ["?", "help"],
+  ["n", "new"],
 ]);
 const CTRL_KEYS = new Map<string, InboxAction>([
   [".", "next"],
@@ -75,6 +80,7 @@ const CTRL_KEYS = new Map<string, InboxAction>([
   ["e", "search"],
   ["v", "move"],
   ["a", "selectAll"],
+  ["f", "forward"],
 ]);
 const MOVES = new Set<InboxAction>(["next", "previous", "first", "last", "open", "selectAll"]);
 
@@ -88,7 +94,7 @@ export function shortcutFor(event: KeyboardEvent): InboxAction | null {
   let action = mod ? CTRL_KEYS.get(event.key.toLowerCase()) : KEYS.get(event.key);
   if (action === "reply" && event.shiftKey) action = "replyAll";
   if (action === "delete" && event.shiftKey) action = "deleteForever";
-  if (action === "move" && !event.shiftKey) return null; // Ctrl+V pastes
+  if ((action === "move" || action === "forward") && !event.shiftKey) return null; // Ctrl+V pastes, Ctrl+F finds
   if (!action || (action === "delete" && event.repeat)) return null; // a held key deletes one message
   const target = event.target instanceof Element ? event.target : null;
   if (

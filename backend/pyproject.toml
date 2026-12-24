@@ -9,6 +9,7 @@ description = "DMARC aggregate report analyzer - API, collector and workers"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
+    "python-multipart>=0.0.20",  # file uploads: attachments to mail sent from the inbox
     "uvicorn[standard]>=0.30",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",

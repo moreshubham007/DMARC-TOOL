@@ -266,7 +266,7 @@ def test_smtp_signs_in_over_tls(server: imaplib.IMAP4_SSL) -> None:
     smtp.quit()
 
 
-def test_a_reply_is_sent_filed_in_sent_and_marks_its_message_answered(
+def test_mail_goes_out_with_files_and_bcc_is_filed_in_sent_and_marks_its_message(
     server: imaplib.IMAP4_SSL, session_factory: sessionmaker[Session]
 ) -> None:
     server.create("Sent")
@@ -283,43 +283,98 @@ def test_a_reply_is_sent_filed_in_sent_and_marks_its_message_answered(
     _sync(session_factory, account_id, now)
     with session_factory() as db:
         message = db.scalars(select(InboxMessage).where(InboxMessage.subject == "Invoice 42")).one()
-    reply = reply_mail.build(
-        message, own_address=USER, own_name="Sales", text="Paid today.", reply_all=False, now=now
-    )
 
-    smtp = open_smtp(
-        "localhost", [HOST], SMTPS, username=USER, password=PASSWORD, context=_insecure()
+    def send(mail: reply_mail.Mail) -> None:
+        smtp = open_smtp(
+            "localhost", [HOST], SMTPS, username=USER, password=PASSWORD, context=_insecure()
+        )
+        try:
+            assert deliver(smtp, "localhost", USER, mail.recipients, mail.delivered) == []
+        finally:
+            smtp.quit()
+
+    reply = reply_mail.build_mail(
+        own_address=USER,
+        own_name="Sales",
+        to=[{"name": "Client", "address": "client@example.com"}],
+        cc=[],
+        bcc=[{"name": None, "address": "boss@example.com"}],
+        subject="Re: Invoice 42",
+        html="<p>Paid <b>today</b>.</p>",
+        now=now,
+        original=message,
+        attachments=[reply_mail.Attachment("receipt.pdf", "application/pdf", b"%PDF receipt")],
     )
-    try:
-        assert deliver(smtp, "localhost", USER, reply.recipients, reply.raw) == []
-    finally:
-        smtp.quit()
+    send(reply)
     for _ in range(2):  # the second run finds the first copy and adds no other
-        sync.file_reply(session_factory, message.id, reply.message_id, reply.raw, lambda _: _open())
-
+        sync.file_sent(
+            session_factory,
+            account_id,
+            reply.message_id,
+            reply.raw,
+            lambda _: _open(),
+            original_id=message.id,
+            mark=sync.ANSWERED,
+        )
     server.select("Sent", readonly=True)
     assert server.search(None, "ALL")[1][0] == b"1"
+    filed = email.message_from_bytes(server.fetch(b"1", "(RFC822)")[1][0][1], policy=policy.default)
+    assert filed["Bcc"] == "boss@example.com"  # the copy in Sent shows who else got it
     server.select("INBOX", readonly=True)
     assert server.search(None, "ANSWERED")[1][0] == b"1"
-    # The next sync copies the reply from Sent and the answered mark (flags every 15 minutes).
+
+    # GreenMail delivered it, Bcc too, to a mailbox it makes for each new address.
+    for address in ("client@example.com", "boss@example.com"):
+        client = imaplib.IMAP4_SSL(HOST, IMAPS, ssl_context=_insecure())
+        try:
+            client.login(address, address)
+            client.select("INBOX", readonly=True)
+            (num,) = client.search(None, f'HEADER Message-ID "{reply.message_id}"')[1][0].split()
+            raw = client.fetch(num, "(RFC822)")[1][0][1]
+        finally:
+            client.logout()
+        received = email.message_from_bytes(raw, policy=policy.default)
+        assert received["Bcc"] is None and b"boss@" not in raw  # Bcc stays a secret
+        assert received["In-Reply-To"] == "<invoice42@example.com>"
+        assert received["From"] == "Sales <sales@acme.test>"
+        html = received.get_body(("html",)).get_content()  # type: ignore[union-attr]
+        assert "<p>Paid <b>today</b>.</p><hr>" in html
+        (attached,) = received.iter_attachments()
+        assert attached.get_filename() == "receipt.pdf"
+        assert attached.get_payload(decode=True) == b"%PDF receipt"
+
+    forward = reply_mail.build_mail(
+        own_address=USER,
+        own_name="Sales",
+        to=[{"name": None, "address": "ben@example.com"}],
+        cc=[],
+        bcc=[],
+        subject="Fw: Invoice 42",
+        html="",
+        now=now,
+        original=message,
+        forward=True,
+    )
+    send(forward)
+    sync.file_sent(
+        session_factory,
+        account_id,
+        forward.message_id,
+        forward.raw,
+        lambda _: _open(),
+        original_id=message.id,
+        mark=sync.FORWARDED,
+    )
+    # The next sync copies both from Sent, and the marks (flags every 15 minutes).
     _sync(session_factory, account_id, now + timedelta(minutes=16))
     with session_factory() as db:
         rows = db.execute(
-            select(InboxMessage.subject, InboxMessage.answered).order_by(InboxMessage.subject)
+            select(InboxMessage.subject, InboxMessage.answered, InboxMessage.forwarded).order_by(
+                InboxMessage.subject
+            )
         )
-        assert [tuple(r) for r in rows] == [("Invoice 42", True), ("Re: Invoice 42", False)]
-
-    # GreenMail delivered it, to a mailbox it makes for each new address.
-    client = imaplib.IMAP4_SSL(HOST, IMAPS, ssl_context=_insecure())
-    try:
-        client.login("client@example.com", "client@example.com")
-        client.select("INBOX", readonly=True)
-        (num,) = client.search(None, f'HEADER Message-ID "{reply.message_id}"')[1][0].split()
-        received = email.message_from_bytes(
-            client.fetch(num, "(RFC822)")[1][0][1], policy=policy.default
-        )
-    finally:
-        client.logout()
-    assert received["In-Reply-To"] == "<invoice42@example.com>"
-    assert received["From"] == "Sales <sales@acme.test>"
-    assert received.get_content().startswith("Paid today.\r\n\r\nOn ")  # mail keeps CRLF
+        assert [tuple(r) for r in rows] == [
+            ("Fw: Invoice 42", False, False),
+            ("Invoice 42", True, True),
+            ("Re: Invoice 42", False, False),
+        ]

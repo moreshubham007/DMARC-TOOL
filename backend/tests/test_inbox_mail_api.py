@@ -2,6 +2,7 @@
 and who may see a mailbox (real PostgreSQL, fake mail servers)."""
 
 import email
+import json
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ from app.api.v1.inbox import (
     get_mail_opener,
     get_mail_sender,
     get_mail_server_check,
-    get_reply_filer,
+    get_sent_filer,
     get_source_opener,
     get_sync_queue,
 )
@@ -36,11 +37,11 @@ from app.database.models.enums import (
 )
 from app.inbox import sync
 from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError, ImapError, Moved
-from app.inbox.reply import Reply
+from app.inbox.reply import Mail
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
 from app.services import inbox_mail_service
 from app.services.errors import ValidationError
-from app.services.inbox_mail_service import DOWNLOAD_LIMIT, search_query
+from app.services.inbox_mail_service import DOWNLOAD_LIMIT, Filing, search_query
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
 from tests.test_domains_api import _join
@@ -131,19 +132,16 @@ class Setup:
         api.app.dependency_overrides[get_mail_opener] = lambda: lambda a: self.mail_opener(a)
         self.sent: list[tuple[str, list[str], bytes]] = []
         self.send_result: list[str] | Exception = []  # refused recipients, or what to raise
-        self.filed: list[tuple[uuid.UUID, str]] = []
+        self.filed: list[Filing] = []
         api.app.dependency_overrides[get_mail_sender] = lambda: self._send
-        api.app.dependency_overrides[get_reply_filer] = lambda: self._file
+        api.app.dependency_overrides[get_sent_filer] = lambda: self.filed.append
         self.ids = self._seed()
 
-    def _send(self, account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
+    def _send(self, account: InboxAccount, mail: Mail) -> list[str]:
         if isinstance(self.send_result, Exception):
             raise self.send_result
-        self.sent.append((account.email_address, recipients, raw))
+        self.sent.append((account.email_address, mail.recipients, mail.raw))
         return self.send_result
-
-    def _file(self, message_id: uuid.UUID, sent: Reply) -> None:
-        self.filed.append((message_id, sent.message_id))
 
     def _seed(self) -> dict[str, str]:
         with self.api.sessions() as db:
@@ -568,6 +566,28 @@ def test_marks_are_copied_to_the_mail_server(api: ApiHarness, setup: Setup) -> N
     assert server.stored == []
 
 
+def _send(client: TestClient, files: list[Any] | None = None, **payload: Any) -> Any:
+    """POST /send as the composer does: the draft as JSON in a form field, and files."""
+    return client.post(f"{API}/send", data={"payload": json.dumps(payload)}, files=files)
+
+
+def _parse(raw: bytes) -> EmailMessage:
+    msg = email.message_from_bytes(raw, policy=policy.default)
+    assert isinstance(msg, EmailMessage)
+    return msg
+
+
+def _audits(api: ApiHarness) -> list[dict[str, Any]]:
+    with api.sessions() as db:
+        return list(
+            db.scalars(
+                select(AuditLog.details)
+                .where(AuditLog.action == "inbox.mail_sent")
+                .order_by(AuditLog.created_at)
+            )
+        )
+
+
 def test_replies_go_out_from_the_mailbox_and_mark_the_message_answered(
     api: ApiHarness, setup: Setup
 ) -> None:
@@ -596,69 +616,94 @@ def test_replies_go_out_from_the_mailbox_and_mark_the_message_answered(
     ann = {"name": "Ann", "address": "ann@other.example"}
     message = setup.owner.get(url).json()
     assert message["reply_recipients"] == {"to": [ann], "cc": []}
-    assert message["reply_all_recipients"] == {
+    reply_all = {
         "to": [ann, {"name": "Ben", "address": "ben@other.example"}],
         "cc": [{"name": None, "address": "carol@other.example"}],
     }
+    assert message["reply_all_recipients"] == reply_all
 
-    resp = setup.owner.post(f"{url}/reply", json={"body": "See you then.", "reply_all": True})
+    draft = {"mode": "reply", "message_id": str(hello), "subject": "Re: Hello again"}
+    resp = _send(setup.owner, **draft, **reply_all, html="<p>See you <b>then</b>.</p>")
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"refused": []}
     ((sender, recipients, raw),) = setup.sent
     assert sender == "sales@acme.example"
     assert recipients == ["ann@other.example", "ben@other.example", "carol@other.example"]
-    sent = email.message_from_bytes(raw, policy=policy.default)
+    sent = _parse(raw)
     assert sent["From"] == "Sales Team <sales@acme.example>"
     assert (sent["Subject"], sent["In-Reply-To"]) == ("Re: Hello again", "<hello@other.example>")
-    assert sent.get_content().startswith("See you then.")
-    assert setup.filed == [(hello, sent["Message-ID"])]
+    assert "<p>See you <b>then</b>.</p><hr>" in sent.get_body(("html",)).get_content()  # type: ignore[union-attr]
+    (filing,) = setup.filed
+    assert (filing.original_id, filing.message_id, filing.mark) == (
+        hello,
+        sent["Message-ID"],
+        sync.ANSWERED,
+    )
+    assert filing.raw == raw  # an IMAP mailbox: the copy for Sent
     assert setup.owner.get(url).json()["answered"] is True
-    with api.sessions() as db:
-        audit = db.scalars(
-            select(AuditLog.details).where(AuditLog.action == "inbox.reply_sent")
-        ).one()
-    assert audit == {"email_address": "sales@acme.example", "recipients": recipients}
+    assert _audits(api) == [
+        {
+            "email_address": "sales@acme.example",
+            "mode": "reply",
+            "recipients": recipients,
+            "attachments": 0,
+            "attachment_bytes": 0,
+        }
+    ]
 
     setup.send_result = ["ben@other.example"]  # the server took the others
-    again = setup.owner.post(f"{url}/reply", json={"body": "Again.", "reply_all": True})
+    again = _send(setup.owner, **draft, **reply_all, html="<p>Again.</p>")
     assert again.json() == {"refused": ["ben@other.example"]}
 
 
-def test_replying_needs_access_a_sending_role_and_a_mailbox_that_can_send(
+def test_sending_needs_access_a_sending_role_and_a_mailbox_that_can_send(
     api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner, invoice = setup.owner, setup.ids["invoice"]
-    url = f"{API}/messages/{invoice}/reply"
+    draft = {
+        "mode": "reply",
+        "message_id": invoice,
+        "to": [{"address": "client@example.com"}],
+        "html": "<p>hi</p>",
+    }
     analyst = _join(api, owner, "analyst@acme.example", "analyst")
     viewer = _join(api, owner, "viewer@acme.example", "viewer")
-    assert analyst.post(url, json={"body": "hi"}).status_code == 404  # no access
+    assert _send(analyst, **draft).status_code == 404  # no access
+    new = {"mode": "new", "account_id": setup.mailbox["id"], "to": draft["to"], "html": "<p>hi</p>"}
+    assert _send(analyst, **new).status_code == 404
     access = f"{API}/accounts/{setup.mailbox['id']}/access"
     everyone = [m["user_id"] for m in owner.get(access).json()]
     assert owner.put(access, json={"user_ids": everyone}).status_code == 200
-    assert viewer.post(url, json={"body": "hi"}).status_code == 403  # viewers only read
-    assert owner.post(url, json={"body": " \n "}).status_code == 400
+    assert _send(viewer, **draft).status_code == 403  # viewers only read
+    assert _send(owner, **draft | {"html": "<p> </p>"}).json()["detail"] == (
+        "Write your message first."
+    )
 
     for error, status, text in (
         (SmtpRefusedError("smtp.example.com refused every recipient (550)."), 400, "refused"),
         (SmtpAuthError("smtp.example.com refused the sign-in (535)."), 400, "Reconnect"),
         (SmtpError("Couldn't connect to smtp.example.com: timed out"), 503, "wasn't sent"),
-        (ValidationError("smtp.example.com could not be found."), 400, "found. Your reply wasn't"),
+        (
+            ValidationError("smtp.example.com could not be found."),
+            400,
+            "found. Your message wasn't",
+        ),
     ):
         setup.send_result = error
-        resp = owner.post(url, json={"body": "hi"})
+        resp = _send(owner, **draft)
         assert resp.status_code == status and text in resp.json()["detail"], resp.text
     assert owner.get(f"{API}/messages/{invoice}").json()["answered"] is False
     assert setup.filed == []
 
     setup.send_result = []
-    monkeypatch.setattr(inbox_mail_service, "REPLIES_PER_HOUR", 5)  # 4 counted above
-    assert analyst.post(url, json={"body": "hi"}).status_code == 200
-    assert analyst.post(url, json={"body": "hi"}).status_code == 429  # per mailbox
+    monkeypatch.setattr(inbox_mail_service, "SENDS_PER_HOUR", 5)  # 4 counted above
+    assert _send(analyst, **draft).status_code == 200
+    assert _send(analyst, **new).status_code == 429  # per mailbox, new mail too
 
     with api.sessions() as db:
         db.execute(update(InboxAccount).values(status=InboxAccountStatus.AUTH_FAILED))
         db.commit()
-    assert "can't sign in" in owner.post(url, json={"body": "hi"}).json()["detail"]
+    assert "can't sign in" in _send(owner, **draft).json()["detail"]
     with api.sessions() as db:
         db.execute(
             update(InboxAccount).values(
@@ -666,15 +711,133 @@ def test_replying_needs_access_a_sending_role_and_a_mailbox_that_can_send(
             )
         )
         db.commit()
-    assert "only read mail" in owner.post(url, json={"body": "hi"}).json()["detail"]
+    assert "only read mail" in _send(owner, **draft).json()["detail"]
     with api.sessions() as db:
         db.execute(update(InboxAccount).values(provider=InboxProvider.GOOGLE))
         db.commit()
-    monkeypatch.setattr(inbox_mail_service, "REPLIES_PER_HOUR", 100)
-    assert owner.post(url, json={"body": "hi"}).status_code == 200  # Gmail sends without SMTP
+    monkeypatch.setattr(inbox_mail_service, "SENDS_PER_HOUR", 100)
+    assert _send(owner, **draft).status_code == 200  # Gmail sends without SMTP
+    assert setup.filed[-1].raw == b""  # and files it in Sent itself
 
 
-class FakeReplyServer(FakeFlagServer):
+def test_new_mail_and_forwards_carry_files_and_the_originals_attachments(
+    api: ApiHarness, setup: Setup
+) -> None:
+    owner, invoice = setup.owner, setup.ids["invoice"]
+    files = [
+        ("files", ("notes.txt", b"hello", "text/plain")),
+        ("files", ("pic.png", b"\x89PNG", "image/png")),
+    ]
+    resp = _send(
+        owner,
+        files,
+        mode="new",
+        account_id=setup.mailbox["id"],
+        to=[{"name": "Ann", "address": "ann@other.example"}],
+        bcc=[{"address": "boss@acme.example"}],
+        subject="Hello",
+        html="<p>Hi <b>Ann</b></p>",
+    )
+    assert resp.status_code == 200, resp.text
+    (_, recipients, raw) = setup.sent[-1]
+    assert recipients == ["ann@other.example", "boss@acme.example"]
+    new = _parse(raw)
+    assert (new["Subject"], new["To"], new["Bcc"]) == (
+        "Hello",
+        "Ann <ann@other.example>",
+        "boss@acme.example",
+    )
+    assert new["In-Reply-To"] is None
+    assert [(p.get_filename(), p.get_payload(decode=True)) for p in new.iter_attachments()] == [
+        ("notes.txt", b"hello"),
+        ("pic.png", b"\x89PNG"),
+    ]
+    assert (setup.filed[-1].original_id, setup.filed[-1].mark) == (None, None)
+
+    forward = _send(
+        owner,
+        mode="forward",
+        message_id=invoice,
+        to=[{"address": "ben@other.example"}],
+        subject="Fw: Invoice 42",
+        forward_parts=["2"],
+    )
+    assert forward.status_code == 200, forward.text
+    sent = _parse(setup.sent[-1][2])
+    (attached,) = sent.iter_attachments()
+    assert (attached.get_filename(), attached.get_payload(decode=True)) == (
+        "Fä.pdf",
+        b"%PDF-1.7 data",
+    )
+    assert setup.source.calls == [("examine", "INBOX"), ("fetch", [11], DOWNLOAD_LIMIT)]
+    assert sent["In-Reply-To"] is None  # a forward starts a conversation of its own
+    assert (
+        "<b>Subject:</b> Invoice 42</p><p>The invoice</p>" in sent.get_body(("html",)).get_content()
+    )  # type: ignore[union-attr]
+    assert (setup.filed[-1].original_id, setup.filed[-1].mark) == (
+        uuid.UUID(invoice),
+        sync.FORWARDED,
+    )
+    marks = owner.get(f"{API}/messages/{invoice}").json()
+    assert (marks["forwarded"], marks["answered"]) == (True, False)
+    assert [(a["mode"], a["attachments"], a["attachment_bytes"]) for a in _audits(api)] == [
+        ("new", 2, 9),
+        ("forward", 1, 13),
+    ]
+
+
+def test_what_mail_may_hold_is_checked_before_it_goes(
+    api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, invoice, mailbox = setup.owner, setup.ids["invoice"], setup.mailbox["id"]
+    new: dict[str, Any] = {
+        "mode": "new",
+        "account_id": mailbox,
+        "to": [{"address": "ann@other.example"}],
+        "html": "<p>Hi</p>",
+    }
+
+    def detail(files: list[Any] | None = None, **draft: Any) -> str:
+        resp = _send(owner, files, **new | draft)
+        assert resp.status_code in (400, 404), resp.text
+        return str(resp.json()["detail"])
+
+    assert detail(to=[{"address": "not an address"}]) == (
+        '"not an address" isn\'t an email address mail can go to.'
+    )
+    assert detail(to=[]) == "Add someone to send it to."
+    many = [{"address": f"p{n}@other.example"} for n in range(30)]
+    assert detail(to=many, cc=many) == "Mail can go to 50 people at most."
+    assert detail(account_id=str(uuid.uuid4())) == "Mailbox not found."
+    reply = {"mode": "reply", "message_id": invoice, "account_id": None}
+    assert (
+        detail(**reply, forward_parts=["2"]) == "Attachment not found."
+    )  # only forwards take them
+    assert detail(**reply | {"mode": "forward"}, forward_parts=["9"]) == "Attachment not found."
+    for invalid in (
+        {"to": many * 2},  # one list holds 50 at most
+        {"account_id": None},  # new mail names its mailbox
+        {"message_id": invoice},  # and only that
+        {"forward_parts": ["2; rm"]},
+    ):
+        assert _send(owner, **new | invalid).status_code == 422, invalid
+    assert owner.post(f"{API}/send", data={"payload": "{"}).status_code == 422
+
+    monkeypatch.setattr(inbox_mail_service, "ATTACHMENTS_LIMIT", 10)
+    eleven = [("files", ("big.bin", b"x" * 11, "application/octet-stream"))]
+    assert detail(eleven).startswith("Attachments can be")
+    monkeypatch.setattr(inbox_mail_service, "ATTACHMENTS_LIMIT", 100)
+    monkeypatch.setattr(inbox_mail_service, "MICROSOFT_ATTACHMENTS_LIMIT", 10)
+    with api.sessions() as db:
+        db.execute(update(InboxAccount).values(provider=InboxProvider.MICROSOFT))
+        db.commit()
+    assert detail(eleven).startswith("Attachments can be")  # Graph takes less
+    forward = {"mode": "forward", "message_id": invoice, "account_id": None}
+    assert detail(**forward, forward_parts=["2"]).startswith("Attachments can be")  # 13 bytes
+    assert setup.sent == []
+
+
+class FakeSentServer(FakeFlagServer):
     def __init__(self, uidvalidity: int = 7, *, has_copy: bool = False) -> None:
         super().__init__(uidvalidity)
         self.has_copy = has_copy
@@ -693,14 +856,9 @@ class FakeReplyServer(FakeFlagServer):
         self.appended.append((name, raw))
 
 
-def test_a_sent_reply_is_filed_in_sent_and_its_message_marked_answered(
-    api: ApiHarness, setup: Setup
-) -> None:
-    invoice, reply_id, sent_id = (
-        uuid.UUID(setup.ids["invoice"]),
-        "<r1.2@acme.example>",
-        setup.ids["sent"],
-    )
+def test_sent_mail_is_filed_in_sent_and_its_message_marked(api: ApiHarness, setup: Setup) -> None:
+    invoice, sent_id = uuid.UUID(setup.ids["invoice"]), setup.ids["sent"]
+    account, mail_id = uuid.UUID(setup.mailbox["id"]), "<r1.2@acme.example>"
     with api.sessions() as db:
         db.execute(
             update(InboxFolder)
@@ -708,36 +866,110 @@ def test_a_sent_reply_is_filed_in_sent_and_its_message_marked_answered(
             .values(last_synced_at=NOW)
         )
         db.commit()
-    server = FakeReplyServer()
-    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: server)
-    assert server.searched == [("Sent", 'HEADER Message-ID "<r1.2@acme.example>"')]
-    assert server.appended == [("Sent", b"raw")]
-    assert server.stored == [("INBOX", [11], "\\Answered", True)]
+
+    def file(server: FakeSentServer, **kw: Any) -> FakeSentServer:
+        sync.file_sent(api.sessions, kw.pop("to", account), mail_id, b"raw", lambda _: server, **kw)
+        return server
+
+    answered = file(FakeSentServer(), original_id=invoice, mark=sync.ANSWERED)
+    assert answered.searched == [("Sent", 'HEADER Message-ID "<r1.2@acme.example>"')]
+    assert answered.appended == [("Sent", b"raw")]
+    assert answered.stored == [("INBOX", [11], "\\Answered", True)]
     with api.sessions() as db:
         sent = db.get(InboxFolder, uuid.UUID(sent_id))
         assert sent is not None and sent.last_synced_at is None  # copied at the next sync
 
-    kept = FakeReplyServer(has_copy=True)  # the server kept its own copy (Gmail does)
-    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: kept)
-    assert kept.appended == [] and kept.stored == [("INBOX", [11], "\\Answered", True)]
+    # The server kept its own copy (Gmail's SMTP server does); a forward is marked so.
+    kept = file(FakeSentServer(has_copy=True), original_id=invoice, mark=sync.FORWARDED)
+    assert kept.appended == [] and kept.stored == [("INBOX", [11], "$Forwarded", True)]
+    renumbered = file(FakeSentServer(uidvalidity=8), original_id=invoice, mark=sync.ANSWERED)
+    assert renumbered.appended == [("Sent", b"raw")] and renumbered.stored == []  # UID unsure
+    new = file(FakeSentServer())  # new mail: no message to mark
+    assert new.appended == [("Sent", b"raw")] and new.stored == []
+    gone = file(FakeSentServer(), original_id=uuid.uuid4(), mark=sync.ANSWERED)  # deleted since
+    assert gone.appended == [("Sent", b"raw")] and gone.stored == []
+    removed = file(FakeSentServer(), to=uuid.uuid4())  # the mailbox was removed since
+    assert removed.appended == [] and removed.searched == []
 
-    renumbered = FakeReplyServer(uidvalidity=8)  # the UID may now name another message
-    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: renumbered)
-    assert renumbered.appended == [("Sent", b"raw")] and renumbered.stored == []
-
-    with pytest.raises(ValueError):  # it goes into an IMAP command
-        sync.file_reply(api.sessions, invoice, '<x@y> OR ALL "', b"raw", lambda _: server)
-    gone = FakeReplyServer()
-    sync.file_reply(api.sessions, uuid.uuid4(), reply_id, b"raw", lambda _: gone)  # deleted since
-    assert gone.appended == [] and gone.stored == []
+    for bad in ({"to": account, "mark": "\\Deleted"}, {"to": account, "mark": "x) (\\Seen"}):
+        with pytest.raises(ValueError):  # it goes into an IMAP command
+            file(FakeSentServer(), original_id=invoice, **bad)
+    with pytest.raises(ValueError):
+        sync.file_sent(api.sessions, account, '<x@y> OR ALL "', b"raw", lambda _: FakeSentServer())
 
     with api.sessions() as db:
         db.execute(update(InboxAccount).values(provider=InboxProvider.GOOGLE))
         db.commit()
-    gmail = FakeReplyServer()  # the Gmail API filed it already, under its own Message-ID
-    sync.file_reply(api.sessions, invoice, reply_id, b"raw", lambda _: gmail)
+    gmail = file(FakeSentServer(), original_id=invoice, mark=sync.ANSWERED)  # filed by Gmail
     assert gmail.searched == [] and gmail.appended == []
     assert gmail.stored == [("INBOX", [11], "\\Answered", True)]
+
+
+def test_signatures_are_each_members_own_for_each_mailbox(api: ApiHarness, setup: Setup) -> None:
+    owner, mailbox = setup.owner, setup.mailbox["id"]
+    url = f"{API}/signatures/{mailbox}"
+    assert owner.get(f"{API}/signatures").json() == [{"account_id": mailbox, "html": ""}]
+    resp = owner.put(
+        url,
+        json={
+            "html": "<p>Olivia <b>Owner</b></p><script>steal()</script>"
+            '<img src="http://tracker.example/p.png"><img src="https://acme.example/logo.png">'
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    html = resp.json()["html"]
+    assert html.startswith("<p>Olivia <b>Owner</b></p>") and "steal" not in html
+    assert "tracker.example" not in html and 'src="https://acme.example/logo.png"' in html
+    assert owner.get(f"{API}/signatures").json() == [{"account_id": mailbox, "html": html}]
+
+    analyst = _join(api, owner, "analyst@acme.example", "analyst")
+    viewer = _join(api, owner, "viewer@acme.example", "viewer")
+    assert analyst.put(url, json={"html": "<p>Ann</p>"}).status_code == 404  # no access
+    assert analyst.get(f"{API}/signatures").json() == []
+    access = f"{API}/accounts/{mailbox}/access"
+    everyone = [m["user_id"] for m in owner.get(access).json()]
+    assert owner.put(access, json={"user_ids": everyone}).status_code == 200
+    assert analyst.get(f"{API}/signatures").json() == [{"account_id": mailbox, "html": ""}]
+    assert analyst.put(url, json={"html": "<p>Ann Analyst</p>"}).json()["html"] == (
+        "<p>Ann Analyst</p>"
+    )
+    assert owner.get(f"{API}/signatures").json()[0]["html"] == html  # each has their own
+    assert viewer.get(f"{API}/signatures").status_code == 403  # viewers don't write mail
+    assert viewer.put(url, json={"html": "<p>V</p>"}).status_code == 403
+    assert owner.put(url, json={"html": "<p> </p>"}).json()["html"] == ""  # none
+    assert owner.put(url, json={"html": "x" * 20_481}).status_code == 422
+
+
+def test_address_suggestions_come_from_mail_the_member_may_read(
+    api: ApiHarness, setup: Setup
+) -> None:
+    with api.sessions() as db:
+        db.execute(
+            update(InboxMessage)
+            .where(InboxMessage.id == uuid.UUID(setup.ids["reply"]))
+            .values(
+                to_addresses=[{"name": "Priya Patel", "address": "priya@client.example"}]
+                + [{"name": None, "address": f"z{n}@x.example"} for n in range(10)]
+            )
+        )
+        db.commit()
+
+    def suggest(text: str, client: TestClient | None = None) -> list[dict[str, Any]]:
+        resp = (client or setup.owner).get(f"{API}/contacts", params={"q": text})
+        assert resp.status_code == 200, resp.text
+        return resp.json()  # type: ignore[no-any-return]
+
+    priya = [{"name": "Priya Patel", "address": "priya@client.example"}]
+    assert suggest("pat") == priya  # a word of the name
+    assert suggest("PRI") == priya
+    assert suggest("an") == [{"name": "Ann", "address": "ann@other.example"}]  # a sender
+    # The newest of a sender's mail (the copy in Sent, an hour after the others).
+    assert suggest("client@") == [{"name": "Client", "address": "client@example.com"}]
+    assert suggest("sales") == []  # recipients count only from Sent folders
+    assert len(suggest("z")) == 8
+    assert suggest("%") == suggest("") == []  # no wildcards
+    analyst = _join(api, setup.owner, "analyst@acme.example", "analyst")
+    assert suggest("an", analyst) == []  # no access to the mailbox
 
 
 def _act(setup: Setup, action: str, names: list[str], **body: object) -> Any:

@@ -6,6 +6,7 @@ left out, and the message is still stored with the rest.
 
 import email
 import logging
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email import policy
@@ -132,13 +133,27 @@ def _decode(part: MIMEPart) -> str:
         return _clean(payload.decode("utf-8", errors="replace"))
 
 
-def sanitize_html(html: str) -> str:
+def _images_from(schemes: Collection[str]) -> Callable[[str, str, str], str | None]:
+    """An nh3 attribute filter: an <img> keeps its src only when it uses one of `schemes`."""
+
+    def keep(tag: str, attribute: str, value: str) -> str | None:
+        scheme = value.partition(":")[0].strip().lower()
+        return None if tag == "img" and attribute == "src" and scheme not in schemes else value
+
+    return keep
+
+
+def sanitize_html(html: str, *, images: Collection[str] | None = None) -> str:
+    """Safe HTML. `images`: the only URL schemes an <img> may load from (others lose their
+    src); by default those of mail as received, web and inline (cid:) images."""
+
     def clean(value: str) -> str:
         return nh3.clean(
             value,
             tags=_TAGS,
             clean_content_tags=_CLEAN_CONTENT,
             attributes=_ATTRIBUTES,
+            attribute_filter=None if images is None else _images_from(images),
             url_schemes=_URL_SCHEMES,
         )
 

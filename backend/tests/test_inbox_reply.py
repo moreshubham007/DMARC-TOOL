@@ -1,8 +1,10 @@
-"""Replies built from a copied message: recipients, subject, threading, the quote, safe headers."""
+"""Mail built in the inbox: reply recipients, threading, HTML and text with the quoted original,
+files, Bcc and safe headers."""
 
 import email
 from datetime import UTC, datetime
 from email import policy
+from email.message import EmailMessage
 
 from app.database.models import InboxMessage
 from app.inbox import reply
@@ -74,13 +76,6 @@ def test_reply_to_wins_and_our_own_mail_is_answered_to_its_recipients() -> None:
     assert reply.recipients(unusable, OWN, reply_all=True) == ([], [])
 
 
-def test_subjects_get_one_re() -> None:
-    assert reply.subject("Invoice 42") == "Re: Invoice 42"
-    assert reply.subject("RE: Invoice 42") == "RE: Invoice 42"
-    assert reply.subject("Re[2]: Invoice 42") == "Re[2]: Invoice 42"
-    assert reply.subject(None) == "Re:"
-
-
 def test_threading_headers_follow_the_thread() -> None:
     assert reply.threading(_message()) == (
         "<m2@client.example>",
@@ -95,17 +90,32 @@ def test_threading_headers_follow_the_thread() -> None:
     assert reply.threading(junk) == (None, "<ok@x.example>")
 
 
-def test_a_reply_is_plain_text_with_the_original_quoted() -> None:
-    sent = reply.build(
-        _message(),
+def _parse(raw: bytes) -> EmailMessage:
+    msg = email.message_from_bytes(raw, policy=policy.default)
+    assert isinstance(msg, EmailMessage)
+    return msg
+
+
+def test_a_reply_is_html_and_text_with_the_original_below_an_outlook_header() -> None:
+    sent = reply.build_mail(
         own_address=OWN,
         own_name="Sales Team",
-        text="Paid today.\r\nThanks, Zoë!\n",
-        reply_all=True,
+        to=[
+            {"name": "Priya Patel", "address": "priya@client.example"},
+            {"name": "Ben", "address": "ben@client.example"},
+        ],
+        cc=[{"name": None, "address": "carol@partner.example"}],
+        bcc=[],
+        subject="Re: Invoice 42",
+        html="<p>Paid today.</p><p>Thanks, <b>Zoë</b>!</p>",
         now=NOW,
+        original=_message(
+            body_html='<p>Please pay.</p><img src="cid:logo@x"><img src="https://x/a.png">'
+        ),
     )
     assert sent.raw.isascii() and b"\r\n" in sent.raw  # 7bit, with SMTP line endings
-    msg = email.message_from_bytes(sent.raw, policy=policy.default)
+    assert sent.delivered == sent.raw  # no Bcc to leave out
+    msg = _parse(sent.raw)
     assert msg["From"] == "Sales Team <sales@acme.example>"
     assert msg["To"] == "Priya Patel <priya@client.example>, Ben <ben@client.example>"
     assert msg["Cc"] == "carol@partner.example"
@@ -114,10 +124,25 @@ def test_a_reply_is_plain_text_with_the_original_quoted() -> None:
     assert msg["In-Reply-To"] == "<m2@client.example>"
     assert msg["References"] == "<m0@client.example> <m1@acme.example> <m2@client.example>"
     assert msg["Message-ID"] == sent.message_id and sent.message_id.endswith("@acme.example>")
-    assert msg.get_content().replace("\r\n", "\n") == (
-        "Paid today.\nThanks, Zoë!\n\n"
-        "On Mon, 21 Dec 2026 at 10:30 UTC, Priya Patel <priya@client.example> wrote:\n"
-        "> Please pay.\n>\n> > earlier\n> Thanks\n"
+    assert msg.get_content_type() == "multipart/alternative"
+    html = msg.get_body(("html",)).get_content()  # type: ignore[union-attr]
+    assert (
+        "<p>Paid today.</p><p>Thanks, <b>Zoë</b>!</p><hr><p>"
+        "<b>From:</b> Priya Patel &lt;priya@client.example&gt;<br>"
+        "<b>Sent:</b> Monday, 21 December 2026 10:30 UTC<br>"
+        "<b>To:</b> Sales &lt;Sales@Acme.example&gt;; Ben &lt;ben@client.example&gt;<br>"
+        "<b>Cc:</b> carol@partner.example; Priya again &lt;PRIYA@client.example&gt;<br>"
+        "<b>Subject:</b> Invoice 42</p><p>Please pay.</p>"
+    ) in html
+    assert "cid:" not in html and "https://x/a.png" in html  # inline images aren't carried over
+    text = msg.get_body(("plain",)).get_content()  # type: ignore[union-attr]
+    assert text.replace("\r\n", "\n") == (
+        "Paid today.\nThanks, Zoë!\n"
+        "From: Priya Patel <priya@client.example>\n"
+        "Sent: Monday, 21 December 2026 10:30 UTC\n"
+        "To: Sales <Sales@Acme.example>; Ben <ben@client.example>\n"
+        "Cc: carol@partner.example; Priya again <PRIYA@client.example>\n"
+        "Subject: Invoice 42\nPlease pay.\n"
     )
     assert sent.recipients == [
         "priya@client.example",
@@ -125,35 +150,103 @@ def test_a_reply_is_plain_text_with_the_original_quoted() -> None:
         "carol@partner.example",
     ]
 
-    plain = reply.build(
-        _message(body_text=None),
+    text_only = reply.build_mail(
         own_address=OWN,
         own_name=None,
-        text="Ok",
-        reply_all=False,
+        to=[{"name": None, "address": "priya@client.example"}],
+        cc=[],
+        bcc=[],
+        subject="Re: Invoice 42",
+        html="<p>Ok</p>",
         now=NOW,
+        original=_message(body_html=None),
     )
-    parsed = email.message_from_bytes(plain.raw, policy=policy.default)
-    assert parsed["From"] == OWN and parsed.get_content() == "Ok\r\n"
+    parsed = _parse(text_only.raw)
+    assert parsed["From"] == OWN
+    assert (
+        '<div style="white-space: pre-wrap">Please pay.\n\n&gt; earlier\nThanks</div>'
+        in parsed.get_body(("html",)).get_content().replace("\r\n", "\n")  # type: ignore[union-attr]
+    )
 
 
-def test_names_and_subjects_from_mail_cannot_add_headers() -> None:
+def test_new_mail_and_forwards_start_threads_and_carry_files_and_bcc() -> None:
+    new = reply.build_mail(
+        own_address=OWN,
+        own_name=None,
+        to=[{"name": None, "address": "ann@x.example"}],
+        cc=[],
+        bcc=[
+            {"name": "Boss", "address": "boss@acme.example"},
+            {"name": None, "address": "ANN@x.example"},  # on To already
+        ],
+        subject="Hello",
+        html="<p>Hi</p><script>alert(1)</script>",
+        now=NOW,
+        attachments=[
+            reply.Attachment("C:\\Users\\ann\\report.pdf", "application/pdf", b"%PDF-1.7"),
+            reply.Attachment("notes", "not a type\r\nX-Evil: 1", b"text"),
+            reply.Attachment("fwd.eml", "message/rfc822", b"Subject: x\r\n\r\nhi"),
+        ],
+    )
+    assert new.recipients == ["ann@x.example", "boss@acme.example"]
+    filed, delivered = _parse(new.raw), _parse(new.delivered)
+    assert filed["Bcc"] == "Boss <boss@acme.example>"  # kept in the copy in Sent
+    assert delivered["Bcc"] is None and b"boss@" not in new.delivered  # only on the envelope
+    assert filed["In-Reply-To"] is None and filed["References"] is None
+    assert "script" not in filed.get_body(("html",)).get_content()  # type: ignore[union-attr]
+    assert [
+        (p.get_filename(), p.get_content_type(), p.get_content()) for p in filed.iter_attachments()
+    ] == [
+        ("report.pdf", "application/pdf", b"%PDF-1.7"),
+        ("notes", "application/octet-stream", b"text"),
+        (
+            "fwd.eml",
+            "application/octet-stream",
+            b"Subject: x\r\n\r\nhi",
+        ),  # can't be base64 as message/rfc822
+    ]
+
+    forward = reply.build_mail(
+        own_address=OWN,
+        own_name=None,
+        to=[{"name": None, "address": "ann@x.example"}],
+        cc=[],
+        bcc=[],
+        subject="Fw: Invoice 42",
+        html="",
+        now=NOW,
+        original=_message(),
+        forward=True,
+    )
+    fwd = _parse(forward.raw)
+    assert fwd["In-Reply-To"] is None and fwd["References"] is None  # a conversation of its own
+    text = fwd.get_body(("plain",)).get_content()  # type: ignore[union-attr]
+    assert text.startswith("From: Priya Patel <priya@client.example>\r\n")
+    assert "Subject: Invoice 42\r\nPlease pay." in text
+
+
+def test_names_subjects_and_file_names_cannot_add_headers() -> None:
     evil = _message(
         subject="Hi\r\nBcc: everyone@victims.example",
         from_name="Eve\r\nBcc: everyone@victims.example",
-        reply_to_addresses=[{"name": "Eve\nBcc: a@b.example", "address": "eve@evil.example"}],
-        cc_addresses=[{"name": None, "address": "bad\r\nBcc: c@d.example"}],
     )
-    sent = reply.build(
-        evil,
+    sent = reply.build_mail(
         own_address=OWN,
         own_name="Sales\r\nBcc: x@y.example",
-        text="ok",
-        reply_all=True,
+        to=[
+            {"name": "Eve\nBcc: a@b.example", "address": "eve@evil.example"},
+            {"name": None, "address": "bad\r\nBcc: c@d.example"},  # not an address: left out
+        ],
+        cc=[],
+        bcc=[],
+        subject="Re: Hi\r\nBcc: everyone@victims.example",
+        html="ok",
         now=NOW,
+        original=evil,
+        attachments=[reply.Attachment("a\r\nBcc: e@f.example.txt", "text/plain", b"x")],
     )
-    msg = email.message_from_bytes(sent.raw, policy=policy.default)
+    msg = _parse(sent.raw)
     assert msg["Bcc"] is None
     assert not any(line.lower().startswith(b"bcc:") for line in sent.raw.split(b"\r\n"))
     assert msg["Subject"] == "Re: Hi Bcc: everyone@victims.example"
-    assert sent.recipients == ["eve@evil.example", "ben@client.example"]
+    assert sent.recipients == ["eve@evil.example"]

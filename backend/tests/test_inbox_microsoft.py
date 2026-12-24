@@ -22,7 +22,7 @@ from app.inbox import imap_client, oauth, send, sync
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
-from tests.test_inbox_google import _s256
+from tests.test_inbox_google import _mail, _s256
 
 API = "/api/v1/inbox"
 GRAPH = urlsplit(oauth.GRAPH_API).path
@@ -241,7 +241,7 @@ def test_a_mailbox_microsoft_refuses_over_imap_is_marked_failed(
         assert "ask your Microsoft 365 admin to turn on IMAP" in account.last_error
 
 
-def test_replies_from_microsoft_mailboxes_go_through_graph(microsoft: FakeMicrosoft) -> None:
+def test_mail_from_microsoft_mailboxes_goes_through_graph(microsoft: FakeMicrosoft) -> None:
     account = InboxAccount(
         id=uuid.uuid4(),
         provider=InboxProvider.MICROSOFT,
@@ -252,27 +252,27 @@ def test_replies_from_microsoft_mailboxes_go_through_graph(microsoft: FakeMicros
         credentials_encrypted=crypto.encrypt("refresh-0"),
     )
     raw = b"From: sales@contoso.com\r\nTo: ann@client.example\r\nSubject: Re: Hi\r\n\r\nThanks\r\n"
-    assert send.send(account, ["ann@client.example"], raw) == []
+    assert send.send(account, _mail(raw)) == []
     assert microsoft.sent == [("text/plain", raw)]
 
     microsoft.send_status = [401, 202]  # the token ended early: again with a new one
-    assert send.send(account, [], raw) == []
+    assert send.send(account, _mail(raw)) == []
     assert microsoft.issued == 2
 
     for status, error, text in (
-        ([400], SmtpRefusedError, r"Microsoft refused the reply \(At least one recipient"),
-        ([429], SmtpError, "Microsoft didn't take the reply"),
+        ([400], SmtpRefusedError, r"Microsoft refused the message \(At least one recipient"),
+        ([429], SmtpError, "Microsoft didn't take the message"),
         ([401, 401], SmtpAuthError, "Microsoft refused the mailbox's sign-in"),
     ):
         microsoft.send_status = status
         with pytest.raises(error, match=text):
-            send.send(account, [], raw)
+            send.send(account, _mail(raw))
     microsoft.down = True
     with pytest.raises(SmtpError, match="Couldn't reach Microsoft"):
-        send.send(account, [], raw)
+        send.send(account, _mail(raw))
     microsoft.down, microsoft.refresh_error = False, "invalid_grant"
     account.credentials_encrypted = crypto.encrypt("refresh-revoked")
     with pytest.raises(
         SmtpAuthError, match=r"accepts this sign-in \(AADSTS70000: The grant is expired\)"
     ):
-        send.send(account, [], raw)
+        send.send(account, _mail(raw))

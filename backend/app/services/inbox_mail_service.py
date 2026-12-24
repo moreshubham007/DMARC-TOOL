@@ -1,8 +1,9 @@
 """The master inbox's mail: folders, lists and search, reading, flags, mail actions
-(delete, archive, junk, move), attachments, replies.
+(delete, archive, junk, move), attachments, and mail written in the inbox (new mail,
+replies, forwards) with its signatures and address suggestions.
 
 Only members given access to a mailbox see its mail; anyone else gets 404, as for another
-organization's data. Changing mail (a mark, a move) or replying also needs INBOX_REPLY
+organization's data. Changing mail (a mark, a move) or sending it also needs INBOX_REPLY
 (analysts and above): it acts on the mailbox itself, for everyone who uses it.
 """
 
@@ -15,15 +16,23 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import column, func, or_, select, true, tuple_, union_all
+from sqlalchemy.dialects.postgresql import JSONB, distinct_on, insert
 from sqlalchemy.orm import Session
 
 from app.core.crypto import DecryptionError
 from app.core.rate_limit import RateLimiter
-from app.database.models import InboxAccount, InboxAccountAccess, InboxFolder, InboxMessage
+from app.database.models import (
+    InboxAccount,
+    InboxAccountAccess,
+    InboxFolder,
+    InboxMessage,
+    InboxSignature,
+)
 from app.database.models.enums import (
     AiLabel,
     InboxAccountStatus,
@@ -40,10 +49,12 @@ from app.inbox.imap_client import (
     ImapFolderError,
     Moved,
 )
-from app.inbox.mime import find_attachment
+from app.inbox.mime import find_attachment, html_to_text, sanitize_html
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
-from app.inbox.sync import ROLE_ORDER, claim_due_accounts
+from app.inbox.sync import ANSWERED, FORWARDED, ROLE_ORDER, claim_due_accounts
 from app.schemas.inbox import (
+    MAX_RECIPIENTS,
+    AddressIn,
     AddressOut,
     AttachmentOut,
     FolderOut,
@@ -52,7 +63,9 @@ from app.schemas.inbox import (
     MessagePage,
     MessageSummaryOut,
     RecipientsOut,
-    ReplyOut,
+    SendOut,
+    SendRequest,
+    SignatureOut,
 )
 from app.services.audit import record_audit
 from app.services.errors import ConflictError, NotFoundError, UnavailableError, ValidationError
@@ -65,7 +78,12 @@ logger = logging.getLogger(__name__)
 # A download fetches the whole message again (attachments are not stored), up to this size.
 DOWNLOAD_LIMIT = 50 * 1024 * 1024
 MAX_SEARCH_TERMS = 8
-REPLIES_PER_HOUR = 60  # per mailbox
+SENDS_PER_HOUR = 60  # per mailbox
+ATTACHMENTS_LIMIT = 25 * 2**20  # in all, per message
+# shortcut: Graph takes a request of 4 MB at most, and counts MIME base64-encoded, so
+# Microsoft mailboxes attach 2 MB; more needs Mail.ReadWrite and upload sessions.
+MICROSOFT_ATTACHMENTS_LIMIT = 2 * 2**20
+CONTACTS_SHOWN = 8  # address suggestions
 SYNCS_PER_MINUTE = 6  # per member: each one signs in to every mailbox they may read
 ACTIONS_PER_MINUTE = 120  # moves and deletes, per member: each one signs in to mail servers
 MARKS = {
@@ -113,11 +131,24 @@ class MailClient(Protocol):
 MailOpener = Callable[[InboxAccount], MailClient]
 # Copies messages' changed marks to their mail server: one mailbox's messages per call.
 FlagPush = Callable[[list[uuid.UUID], list[str]], None]
-# Sends a message from the mailbox; returns the recipients its server refused.
-MailSender = Callable[[InboxAccount, list[str], bytes], list[str]]
-# After a reply went out: its copy in Sent and the answered mark, on the mail server.
-ReplyFiler = Callable[[uuid.UUID, reply_mail.Reply], None]
+# Sends mail from the mailbox; returns the recipients its server refused.
+MailSender = Callable[[InboxAccount, reply_mail.Mail], list[str]]
 SyncQueue = Callable[[list[uuid.UUID]], None]  # starts the syncs of mailboxes just leased
+
+
+@dataclass(frozen=True)
+class Filing:
+    """Mail that went out, to finish on its mail server: its copy in Sent, and the
+    answered or forwarded mark on the message it answers or forwards."""
+
+    account_id: uuid.UUID
+    message_id: str  # the sent mail's own, to find a copy already in Sent
+    raw: bytes  # the sent mail; empty when its provider files it (Gmail, Graph)
+    original_id: uuid.UUID | None = None
+    mark: str | None = None  # sync.ANSWERED or sync.FORWARDED
+
+
+SentFiler = Callable[[Filing], None]
 
 
 def queue_flag_push(message_ids: list[uuid.UUID], fields: list[str]) -> None:
@@ -133,18 +164,26 @@ def queue_flag_push(message_ids: list[uuid.UUID], fields: list[str]) -> None:
         logger.warning("Could not queue a flag change for the mail server", exc_info=True)
 
 
-def queue_reply_filing(message_id: uuid.UUID, sent: reply_mail.Reply) -> None:
-    from app.workers.celery_app import FILE_REPLY_TASK_NAME, MAILSYNC_QUEUE, celery_app
+def queue_filing(filing: Filing) -> None:
+    from app.workers.celery_app import FILE_SENT_TASK_NAME, MAILSYNC_QUEUE, celery_app
 
+    # shortcut: the message goes to the worker through Redis, up to 35 MB of it; fine at 60
+    # sends an hour per mailbox, a temporary store for messages if that grows.
     try:
         celery_app.send_task(
-            FILE_REPLY_TASK_NAME,
-            args=[str(message_id), sent.message_id, base64.b64encode(sent.raw).decode()],
+            FILE_SENT_TASK_NAME,
+            args=[
+                str(filing.account_id),
+                filing.message_id,
+                base64.b64encode(filing.raw).decode(),
+                str(filing.original_id) if filing.original_id else None,
+                filing.mark,
+            ],
             queue=MAILSYNC_QUEUE,
             countdown=5,  # a server that keeps its own copy has filed it by then
         )
-    except Exception:  # the reply went out; only its copy in Sent is missing
-        logger.warning("Could not queue filing a reply in Sent", exc_info=True)
+    except Exception:  # the mail went out; only its copy in Sent is missing
+        logger.warning("Could not queue filing sent mail in Sent", exc_info=True)
 
 
 def queue_syncs(account_ids: list[uuid.UUID]) -> None:
@@ -301,6 +340,7 @@ def list_messages(
             InboxMessage.seen,
             InboxMessage.flagged,
             InboxMessage.answered,
+            InboxMessage.forwarded,
             (func.jsonb_array_length(InboxMessage.attachments) > 0).label("has_attachments"),
             InboxMessage.ai_label,
             InboxMessage.size,
@@ -376,6 +416,7 @@ def _out(message: InboxMessage, folder: InboxFolder, account: InboxAccount) -> M
         seen=message.seen,
         flagged=message.flagged,
         answered=message.answered,
+        forwarded=message.forwarded,
         has_attachments=bool(message.attachments),
         size=message.size,
         to_preview=[AddressOut.model_validate(a) for a in message.to_addresses[:TO_PREVIEW]],
@@ -620,88 +661,70 @@ def _sender_name(db: Session, account: InboxAccount) -> str | None:
     )
 
 
-def reply(
-    db: Session,
-    ctx: OrgContext,
-    message_id: uuid.UUID,
-    *,
-    text: str,
-    reply_all: bool,
-    send: MailSender,
-    limiter: RateLimiter,
-    now: datetime | None = None,
-) -> tuple[ReplyOut, reply_mail.Reply]:
-    """Send a plain-text reply from the message's mailbox and mark the message answered.
-
-    Returns the sent reply too, to be filed in Sent (ReplyFiler) once this is committed.
-    """
-    message, _, account = _readable(db, ctx, message_id)
-    ctx.require(Permission.INBOX_REPLY)
-    if not text.strip():
-        raise ValidationError("Write your reply first.")
+def _can_send(account: InboxAccount) -> None:
     if account.provider == InboxProvider.IMAP and not (account.smtp_host and account.smtp_port):
         raise ValidationError(
             f"{account.email_address} was connected without an SMTP server, so it can only "
-            "read mail. Reconnect it with its SMTP server to reply."
+            "read mail. Reconnect it with its SMTP server to send mail."
         )
     if account.status == InboxAccountStatus.AUTH_FAILED:
         raise ValidationError(
             f"{account.email_address} can't sign in, so it can't send. Reconnect the mailbox."
         )
-    sent = reply_mail.build(
-        message,
-        own_address=account.email_address,
-        own_name=_sender_name(db, account),
-        text=text,
-        reply_all=reply_all,
-        now=now or datetime.now(UTC),
-    )
-    if not sent.to:
-        raise ValidationError("This message has no address to reply to.")
-    limiter.hit("inbox-reply", str(account.id), limit=REPLIES_PER_HOUR, window_seconds=3600)
-    try:
-        refused = send(account, sent.recipients, sent.raw)
-    except SmtpAuthError as exc:
-        raise ValidationError(f"{exc} Reconnect the mailbox.") from exc
-    except DecryptionError as exc:
-        raise ValidationError(
-            f"{account.email_address} can't sign in to send mail. Reconnect the mailbox."
-        ) from exc
-    except SmtpRefusedError as exc:
-        raise ValidationError(str(exc)) from exc
-    except SmtpError as exc:
-        raise UnavailableError(f"{exc} Your reply wasn't sent; try again.") from exc
-    except ValidationError as exc:  # the SSRF guard: the SMTP server's name no longer checks out
-        raise ValidationError(f"{exc} Your reply wasn't sent.") from exc
-    message.answered = True
-    record_audit(
-        db,
-        action="inbox.reply_sent",
-        organization_id=ctx.organization.id,
-        actor_user_id=ctx.user.id,
-        target_type="inbox_account",
-        target_id=account.id,
-        details={"email_address": account.email_address, "recipients": sent.recipients},
-    )
-    db.flush()
-    return ReplyOut(refused=refused), sent
 
 
-def download_attachment(
-    db: Session, ctx: OrgContext, message_id: uuid.UUID, part: str, open_source: SourceOpener
-) -> tuple[bytes, str]:
-    """An attachment's content and file name, read from the mail server."""
-    message, folder, account = _readable(db, ctx, message_id)
-    listed = next((a for a in message.attachments if a.get("part") == part), None)
-    if listed is None:
-        raise NotFoundError("Attachment not found.")
+def _granted_account(db: Session, ctx: OrgContext, account_id: uuid.UUID | None) -> InboxAccount:
+    account = db.scalar(
+        select(InboxAccount).where(
+            InboxAccount.id == account_id,
+            InboxAccount.organization_id == ctx.organization.id,
+            InboxAccount.id.in_(granted_accounts(db, ctx)),
+        )
+    )
+    if account is None:
+        raise NotFoundError("Mailbox not found.")
+    return account
+
+
+def _addresses(contacts: list[AddressIn]) -> list[reply_mail.Contact]:
+    """What the member typed, every one checked: the mail goes to all of them or to none."""
+    found: list[reply_mail.Contact] = []
+    for contact in contacts:
+        value: reply_mail.Contact = {"name": contact.name, "address": contact.address.strip()}
+        if not reply_mail.is_address(value):
+            raise ValidationError(f'"{contact.address}" isn\'t an email address mail can go to.')
+        found.append(value)
+    return found
+
+
+def attachments_limit(account: InboxAccount) -> int:
+    if account.provider == InboxProvider.MICROSOFT:
+        return MICROSOFT_ATTACHMENTS_LIMIT
+    return ATTACHMENTS_LIMIT
+
+
+def too_large(limit: int) -> ValidationError:
+    return ValidationError(f"Attachments can be {limit // 2**20} MB in all from this mailbox.")
+
+
+def _fetch(
+    account: InboxAccount,
+    folder: InboxFolder,
+    message: InboxMessage,
+    open_source: SourceOpener,
+    done: str,
+) -> bytes:
+    """The message as its mail server has it now; attachments are not stored here. `done`:
+    what is being done with its attachments, for the errors ("downloaded")."""
     if message.size > DOWNLOAD_LIMIT:
-        raise ValidationError("This message is too large to download here. Use your mail app.")
+        raise ValidationError(
+            f"This message is too large for its attachments to be {done} here. Use your mail app."
+        )
     try:
         source = open_source(account)
     except (ImapAuthError, DecryptionError) as exc:
         raise ValidationError(
-            f"{account.email_address} can't sign in, so its attachments can't be downloaded. "
+            f"{account.email_address} can't sign in, so its attachments can't be {done}. "
             "Reconnect the mailbox."
         ) from exc
     except (ImapError, imaplib.IMAP4.error, OSError) as exc:
@@ -716,12 +739,239 @@ def download_attachment(
         raise UnavailableError(f"Couldn't reach {account.imap_host}. Try again later.") from exc
     finally:
         source.close()
-    found = find_attachment(fetched[0].raw, part) if fetched else None
+    if not fetched:
+        raise NotFoundError("This message is no longer in the mailbox.")
+    return fetched[0].raw
+
+
+def _attachment(raw: bytes, listed: dict[str, Any]) -> reply_mail.Attachment:
+    found = find_attachment(raw, listed["part"])
     if found is None:
         raise NotFoundError("This attachment is no longer in the mailbox.")
     data, filename, content_type = found
     name = filename or listed.get("filename")
-    return data, name or f"attachment{mimetypes.guess_extension(content_type) or ''}"
+    extension = mimetypes.guess_extension(content_type) or ""
+    return reply_mail.Attachment(name or f"attachment{extension}", content_type, data)
+
+
+def send_mail(
+    db: Session,
+    ctx: OrgContext,
+    draft: SendRequest,
+    uploads: list[reply_mail.Attachment],
+    *,
+    send: MailSender,
+    open_source: SourceOpener,
+    limiter: RateLimiter,
+    now: datetime | None = None,
+) -> tuple[SendOut, Filing]:
+    """Send mail written in the inbox: new mail from a mailbox the member may read, or a
+    reply or forward from its message's mailbox, which marks that message answered or
+    forwarded. A forward can take the original's attachments, read from its mail server.
+
+    Returns what to file in Sent (SentFiler) once this is committed.
+    """
+    original: InboxMessage | None = None
+    folder: InboxFolder | None = None
+    if draft.message_id is not None:
+        original, folder, account = _readable(db, ctx, draft.message_id)
+    else:
+        account = _granted_account(db, ctx, draft.account_id)
+    ctx.require(Permission.INBOX_REPLY)
+    _can_send(account)
+    to, cc, bcc = _addresses(draft.to), _addresses(draft.cc), _addresses(draft.bcc)
+    if not to + cc + bcc:
+        raise ValidationError("Add someone to send it to.")
+    if len(to + cc + bcc) > MAX_RECIPIENTS:
+        raise ValidationError(f"Mail can go to {MAX_RECIPIENTS} people at most.")
+    forward = draft.mode == "forward"
+    listed = {a.get("part"): a for a in original.attachments} if original else {}
+    parts = list(dict.fromkeys(draft.forward_parts))
+    if parts and not (forward and all(part in listed for part in parts)):
+        raise NotFoundError("Attachment not found.")
+    if not (forward or uploads or html_to_text(draft.html)):
+        raise ValidationError("Write your message first.")
+    limit = attachments_limit(account)
+    if sum(len(a.data) for a in uploads) > limit:
+        raise too_large(limit)
+    limiter.hit("inbox-send", str(account.id), limit=SENDS_PER_HOUR, window_seconds=3600)
+    attachments = list(uploads)
+    if parts and original is not None and folder is not None:
+        raw = _fetch(account, folder, original, open_source, "forwarded")
+        attachments += [_attachment(raw, listed[part]) for part in parts]
+    size = sum(len(a.data) for a in attachments)
+    if size > limit:
+        raise too_large(limit)
+    mail = reply_mail.build_mail(
+        own_address=account.email_address,
+        own_name=_sender_name(db, account),
+        to=to,
+        cc=cc,
+        bcc=bcc,
+        subject=draft.subject,
+        html=draft.html,
+        now=now or datetime.now(UTC),
+        original=original,
+        forward=forward,
+        attachments=attachments,
+    )
+    try:
+        refused = send(account, mail)
+    except SmtpAuthError as exc:
+        raise ValidationError(f"{exc} Reconnect the mailbox.") from exc
+    except DecryptionError as exc:
+        raise ValidationError(
+            f"{account.email_address} can't sign in to send mail. Reconnect the mailbox."
+        ) from exc
+    except SmtpRefusedError as exc:
+        raise ValidationError(str(exc)) from exc
+    except SmtpError as exc:
+        raise UnavailableError(f"{exc} Your message wasn't sent; try again.") from exc
+    except ValidationError as exc:  # the SSRF guard: the SMTP server's name no longer checks out
+        raise ValidationError(f"{exc} Your message wasn't sent.") from exc
+    mark = None
+    if original is not None:
+        mark = FORWARDED if forward else ANSWERED
+        if forward:
+            original.forwarded = True
+        else:
+            original.answered = True
+    record_audit(
+        db,
+        action="inbox.mail_sent",
+        organization_id=ctx.organization.id,
+        actor_user_id=ctx.user.id,
+        target_type="inbox_account",
+        target_id=account.id,
+        details={
+            "email_address": account.email_address,
+            "mode": draft.mode,
+            "recipients": mail.recipients,
+            "attachments": len(attachments),
+            "attachment_bytes": size,
+        },
+    )
+    db.flush()
+    return SendOut(refused=refused), Filing(
+        account.id,
+        mail.message_id,
+        mail.raw if account.provider == InboxProvider.IMAP else b"",
+        original.id if original is not None else None,
+        mark,
+    )
+
+
+def download_attachment(
+    db: Session, ctx: OrgContext, message_id: uuid.UUID, part: str, open_source: SourceOpener
+) -> tuple[bytes, str]:
+    """An attachment's content and file name, read from the mail server."""
+    message, folder, account = _readable(db, ctx, message_id)
+    listed = next((a for a in message.attachments if a.get("part") == part), None)
+    if listed is None:
+        raise NotFoundError("Attachment not found.")
+    found = _attachment(_fetch(account, folder, message, open_source, "downloaded"), listed)
+    return found.data, found.filename
+
+
+def list_signatures(db: Session, ctx: OrgContext) -> list[SignatureOut]:
+    """The member's signature for each mailbox they may read; empty where they have none."""
+    ctx.require(Permission.INBOX_REPLY)
+    rows = db.execute(
+        select(InboxSignature.account_id, InboxSignature.html).where(
+            InboxSignature.organization_id == ctx.organization.id,
+            InboxSignature.user_id == ctx.user.id,
+        )
+    )
+    saved = {account_id: html for account_id, html in rows}
+    return [
+        SignatureOut(account_id=account_id, html=saved.get(account_id, ""))
+        for account_id in sorted(granted_accounts(db, ctx))
+    ]
+
+
+def set_signature(db: Session, ctx: OrgContext, account_id: uuid.UUID, html: str) -> SignatureOut:
+    """Save the member's signature for a mailbox. Images only from https: addresses."""
+    account = _granted_account(db, ctx, account_id)
+    ctx.require(Permission.INBOX_REPLY)
+    clean = sanitize_html(html, images=("https",))
+    if not html_to_text(clean):
+        clean = ""
+    db.execute(
+        insert(InboxSignature)
+        .values(
+            organization_id=ctx.organization.id,
+            account_id=account.id,
+            user_id=ctx.user.id,
+            html=clean,
+        )
+        .on_conflict_do_update(
+            index_elements=["account_id", "user_id"],
+            set_={"html": clean, "updated_at": func.now()},
+        )
+    )
+    db.flush()
+    return SignatureOut(account_id=account.id, html=clean)
+
+
+def find_contacts(db: Session, ctx: OrgContext, text: str) -> list[AddressOut]:
+    """People mail came from, or went to from a Sent folder, in the mailboxes the member may
+    read, whose address or a word of whose name starts with `text`: the newest first.
+
+    shortcut: scans the organization's copied mail for each lookup; a trigram index on the
+    addresses if lookups grow slow.
+    """
+    prefix = text.strip().lower()
+    granted = granted_accounts(db, ctx)
+    if not prefix or not granted:
+        return []
+    like = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+    def matches(name: Any, address: Any) -> Any:
+        return or_(
+            func.lower(address).like(like, escape="\\"),
+            func.lower(name).like(like, escape="\\"),
+            func.lower(name).like(f"% {like}", escape="\\"),
+        )
+
+    readable = (
+        InboxMessage.organization_id == ctx.organization.id,
+        InboxMessage.account_id.in_(granted),
+    )
+    senders = select(
+        InboxMessage.from_name.label("name"),
+        InboxMessage.from_address.label("address"),
+        InboxMessage.received_at.label("at"),
+    ).where(
+        *readable,
+        InboxMessage.from_address.is_not(None),
+        matches(InboxMessage.from_name, InboxMessage.from_address),
+    )
+    to = func.jsonb_array_elements(InboxMessage.to_addresses).table_valued(
+        column("value", JSONB), joins_implicitly=True
+    )
+    name, address = to.c.value["name"].astext, to.c.value["address"].astext
+    recipients = (
+        select(name.label("name"), address.label("address"), InboxMessage.received_at.label("at"))
+        .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+        .join(to, true())
+        .where(
+            *readable,
+            InboxFolder.role == InboxFolderRole.SENT,
+            address.is_not(None),
+            matches(name, address),
+        )
+    )
+    both = union_all(senders, recipients).subquery()
+    newest = (
+        select(both.c.name, both.c.address, both.c.at)
+        .ext(distinct_on(func.lower(both.c.address)))
+        .order_by(func.lower(both.c.address), both.c.at.desc())
+        .subquery()
+    )
+    rows = db.execute(
+        select(newest.c.name, newest.c.address).order_by(newest.c.at.desc()).limit(CONTACTS_SHOWN)
+    )
+    return [AddressOut(name=row.name, address=row.address) for row in rows]
 
 
 def count_unread(db: Session, organization_id: uuid.UUID, user_id: uuid.UUID) -> int:

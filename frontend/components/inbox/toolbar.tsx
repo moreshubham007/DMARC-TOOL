@@ -1,12 +1,13 @@
 "use client";
 
-import { ChevronDown, Keyboard, PanelsTopLeft, RefreshCw, Reply, ReplyAll } from "lucide-react";
+import { ChevronDown, Forward, Keyboard, MailPlus, PanelsTopLeft, RefreshCw, Reply, ReplyAll, Signature } from "lucide-react";
 import type { Ref } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -23,19 +24,22 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
+import type { ComposeMode } from "./composer";
 import type { Density, InboxLayout, ReadingPanePosition } from "./layout";
 import { type ActionChoice, ActionButtons, type ActionEntry } from "./mail-actions";
-import type { ReplyMode } from "./reading-pane";
 
 export type SearchScope = "folder" | "all";
 
 export function Toolbar({
   entries,
   onAction,
+  canWrite,
   canReply,
   canReplyAll,
+  canForward,
   canChange,
-  onReply,
+  onCompose,
+  onSignatures,
   q,
   scope,
   onSearch,
@@ -49,10 +53,13 @@ export function Toolbar({
 }: {
   entries: ActionEntry[]; // for the open or selected messages
   onAction: (choice: ActionChoice) => void;
+  canWrite: boolean; // some mailbox can send
   canReply: boolean;
   canReplyAll: boolean;
+  canForward: boolean;
   canChange: boolean;
-  onReply: (mode: ReplyMode) => void;
+  onCompose: (mode: ComposeMode) => void;
+  onSignatures?: () => void;
   q: string;
   scope: SearchScope;
   onSearch: (q: string) => void;
@@ -66,16 +73,26 @@ export function Toolbar({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1 border-b p-2">
+      {canWrite && (
+        <Button size="sm" onClick={() => onCompose("new")} title="New email (N)">
+          <MailPlus aria-hidden />
+          <span className="max-md:sr-only">New email</span> {/* phones keep the room for search */}
+        </Button>
+      )}
       {canChange && (
         // Phones show these in the message itself.
         <div role="group" aria-label="Message actions" className="flex items-center gap-0.5 max-md:hidden">
-          <Button variant="ghost" size="sm" disabled={!canReply} onClick={() => onReply("reply")} title="Reply">
+          <Button variant="ghost" size="sm" disabled={!canReply} onClick={() => onCompose("reply")} title="Reply">
             <Reply aria-hidden />
             <span className="max-xl:sr-only">Reply</span>
           </Button>
-          <Button variant="ghost" size="sm" disabled={!canReplyAll} onClick={() => onReply("all")} title="Reply all">
+          <Button variant="ghost" size="sm" disabled={!canReplyAll} onClick={() => onCompose("all")} title="Reply all">
             <ReplyAll aria-hidden />
             <span className="max-xl:sr-only">Reply all</span>
+          </Button>
+          <Button variant="ghost" size="sm" disabled={!canForward} onClick={() => onCompose("forward")} title="Forward">
+            <Forward aria-hidden />
+            <span className="max-xl:sr-only">Forward</span>
           </Button>
           <ActionButtons entries={entries} onAction={onAction} />
         </div>
@@ -129,6 +146,15 @@ export function Toolbar({
             <DropdownMenuRadioItem value="comfortable">Comfortable</DropdownMenuRadioItem>
             <DropdownMenuRadioItem value="compact">Compact</DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
+          {onSignatures && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onSignatures}>
+                <Signature aria-hidden />
+                Signatures…
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <Button

@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr, model_validator
 
 from app.database.models.enums import (
     AiLabel,
@@ -115,6 +115,7 @@ class MessageSummaryOut(BaseModel):
     seen: bool
     flagged: bool
     answered: bool
+    forwarded: bool
     has_attachments: bool
     ai_label: AiLabel | None
     size: int
@@ -183,10 +184,52 @@ class ActionOut(BaseModel):
     changed: int  # those already where the action puts them are left as they are
 
 
-class ReplyRequest(BaseModel):
-    body: str = Field(max_length=100_000)  # plain text; the original is quoted below it
-    reply_all: bool = False
+MAX_RECIPIENTS = 50  # To, Cc and Bcc together, per message
+SIGNATURE_LIMIT = 20 * 1024
 
 
-class ReplyOut(BaseModel):
+class AddressIn(BaseModel):
+    name: str | None = Field(default=None, max_length=300)
+    address: str = Field(max_length=320)
+
+
+# new mail, a reply (or reply all) to `message_id`, or a forward of it
+SendMode = Literal["new", "reply", "forward"]
+
+
+class SendRequest(BaseModel):
+    """Mail written in the inbox. New mail names the mailbox it goes from; a reply or a
+    forward names its message, and goes from that message's mailbox."""
+
+    mode: SendMode
+    account_id: uuid.UUID | None = None
+    message_id: uuid.UUID | None = None
+    to: list[AddressIn] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    cc: list[AddressIn] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    bcc: list[AddressIn] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    subject: str = Field(default="", max_length=998)
+    html: str = Field(default="", max_length=256 * 1024)  # as much as is kept of received mail
+    # A forward: the original's attachments that go with it, by part number.
+    forward_parts: list[Annotated[str, Field(max_length=50, pattern=r"^\d+(\.\d+)*$")]] = Field(
+        default_factory=list, max_length=100
+    )
+
+    @model_validator(mode="after")
+    def _names_where_it_comes_from(self) -> Self:
+        new = self.mode == "new"
+        if new != (self.account_id is not None) or new == (self.message_id is not None):
+            raise ValueError("New mail names its mailbox; a reply or a forward, its message.")
+        return self
+
+
+class SendOut(BaseModel):
     refused: list[str]  # recipients the mail server refused; everyone else got it
+
+
+class SignatureOut(BaseModel):
+    account_id: uuid.UUID
+    html: str  # sanitized; empty for none
+
+
+class SignatureRequest(BaseModel):
+    html: str = Field(max_length=SIGNATURE_LIMIT)

@@ -33,7 +33,16 @@ export function fakeApi(): FakeApi {
       const url = new URL(input, "http://localhost");
       const method = init?.method ?? "GET";
       const path = url.pathname.replace(/^\/api\/v1/, "");
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      // A form (mail with files) is seen as its JSON `payload` and the names of its `files`.
+      const body =
+        init?.body instanceof FormData
+          ? {
+              payload: JSON.parse(String(init.body.get("payload"))),
+              files: init.body.getAll("files").map((f) => (f as File).name),
+            }
+          : init?.body
+            ? JSON.parse(String(init.body))
+            : undefined;
       api.calls.push({ method, path, query: url.searchParams, body });
       const handler = routes.get(`${method} ${path}`);
       const result = handler ? handler(body, url) : { status: 404, json: { detail: "Not found." } };

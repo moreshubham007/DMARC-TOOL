@@ -13,7 +13,7 @@ When the organization has AI on, new replies in an Inbox are marked for a summar
 queued (app/services/ai_service.py). Copied older mail never is.
 
 Folders are opened read-only, so a sync never changes anything on the mail server. Only
-push_flags() and file_reply() write to it, and the inbox's mail actions
+push_flags() and file_sent() write to it, and the inbox's mail actions
 (app/services/inbox_mail_service.py), for what someone did in the inbox.
 """
 
@@ -434,15 +434,17 @@ def _reconcile(db: Session, folder: InboxFolder, client: MailboxClient, since: s
         _apply_flags(db, folder, client.flags(f"{min(local)}:*"))
 
 
-def _flag_values(flags: frozenset[str]) -> tuple[bool, bool, bool]:
-    return "\\seen" in flags, "\\flagged" in flags, "\\answered" in flags
+def _flag_values(flags: frozenset[str]) -> tuple[bool, bool, bool, bool]:
+    """Seen, flagged, answered and forwarded ($Forwarded: a keyword, which most servers keep)."""
+    seen, flagged, answered = "\\seen" in flags, "\\flagged" in flags, "\\answered" in flags
+    return seen, flagged, answered, "$forwarded" in flags
 
 
 def _apply_flags(db: Session, folder: InboxFolder, flags: dict[int, frozenset[str]]) -> None:
-    groups: dict[tuple[bool, bool, bool], list[int]] = defaultdict(list)
+    groups: dict[tuple[bool, bool, bool, bool], list[int]] = defaultdict(list)
     for uid, values in flags.items():
         groups[_flag_values(values)].append(uid)
-    for (seen, flagged, answered), uids in groups.items():
+    for (seen, flagged, answered, forwarded), uids in groups.items():
         for batch in _batches(uids, 1000):
             db.execute(
                 update(InboxMessage)
@@ -453,9 +455,10 @@ def _apply_flags(db: Session, folder: InboxFolder, flags: dict[int, frozenset[st
                         InboxMessage.seen != seen,
                         InboxMessage.flagged != flagged,
                         InboxMessage.answered != answered,
+                        InboxMessage.forwarded != forwarded,
                     ),
                 )
-                .values(seen=seen, flagged=flagged, answered=answered)
+                .values(seen=seen, flagged=flagged, answered=answered, forwarded=forwarded)
             )
 
 
@@ -479,7 +482,7 @@ def _store(
     rows = []
     for message in messages:
         parsed = parse_message(message.raw)
-        seen, flagged, answered = _flag_values(message.flags)
+        seen, flagged, answered, forwarded = _flag_values(message.flags)
         rows.append(
             {
                 "organization_id": account.organization_id,
@@ -500,6 +503,7 @@ def _store(
                 "seen": seen,
                 "flagged": flagged,
                 "answered": answered,
+                "forwarded": forwarded,
                 "size": message.size,
                 "snippet": parsed.snippet,
                 "body_text": parsed.body_text,
@@ -523,7 +527,8 @@ def _store(
 
 FLAGS = {"seen": "\\Seen", "flagged": "\\Flagged"}  # message fields that can be changed
 ANSWERED = "\\Answered"
-_REPLY_ID = re.compile(r"<[\w.+-]+@[\w.-]+>")  # the Message-IDs make_msgid() writes
+FORWARDED = "$Forwarded"  # a keyword; a server that keeps none drops it
+_SENT_ID = re.compile(r"<[\w.+-]+@[\w.-]+>")  # the Message-IDs make_msgid() writes
 
 
 class FlagClient(Protocol):
@@ -572,37 +577,41 @@ def push_flags(
                 client.close()
 
 
-class ReplyClient(FlagClient, Protocol):
+class SentClient(FlagClient, Protocol):
     def examine(self, name: str) -> FolderStatus: ...
     def search(self, criteria: str) -> list[int]: ...
     def append(self, name: str, raw: bytes) -> None: ...
 
 
-def file_reply(
+def file_sent(
     sessions: sessionmaker[Session],
-    message_id: uuid.UUID,
-    reply_message_id: str,
+    account_id: uuid.UUID,
+    message_id: str,
     raw: bytes,
-    open_client: Callable[[InboxAccount], ReplyClient],
+    open_client: Callable[[InboxAccount], SentClient],
+    *,
+    original_id: uuid.UUID | None = None,
+    mark: str | None = None,
 ) -> None:
-    """Finish a reply sent from the inbox: a copy in Sent, unless the server kept one when
-    it sent it (Gmail's SMTP server, the Gmail API and Graph do), and the answered mark on the
-    message it answers.
+    """Finish mail sent from the inbox: a copy in Sent, unless the server kept one when it
+    sent it (Gmail's SMTP server, the Gmail API and Graph do), and `mark` (answered or
+    forwarded) on the message it answers or forwards.
 
     Safe to run again: a copy already in Sent is found by its Message-ID.
     """
-    if not _REPLY_ID.fullmatch(reply_message_id):
-        raise ValueError("not a Message-ID")  # it goes into an IMAP command
+    if not _SENT_ID.fullmatch(message_id) or mark not in (None, ANSWERED, FORWARDED):
+        raise ValueError("not a Message-ID, or not a mark")  # they go into IMAP commands
     with sessions() as db:
-        row = db.execute(
-            select(InboxMessage, InboxFolder, InboxAccount)
-            .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
-            .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
-            .where(InboxMessage.id == message_id)
-        ).first()
-        if row is None:
-            return  # deleted since
-        message, folder, account = row
+        account = db.get(InboxAccount, account_id)
+        if account is None:
+            return  # removed since
+        original = None
+        if original_id is not None and mark is not None:
+            original = db.execute(  # None if deleted since
+                select(InboxMessage, InboxFolder)
+                .join(InboxFolder, InboxFolder.id == InboxMessage.folder_id)
+                .where(InboxMessage.id == original_id, InboxMessage.account_id == account.id)
+            ).first()
         sent = db.scalar(
             select(InboxFolder)
             .where(InboxFolder.account_id == account.id, InboxFolder.role == InboxFolderRole.SENT)
@@ -614,12 +623,14 @@ def file_reply(
             # The Gmail API and Graph always file what they send, under ids of their own.
             if sent is not None and account.provider == InboxProvider.IMAP:
                 client.examine(sent.name)
-                if not client.search(f'HEADER Message-ID "{reply_message_id}"'):
+                if not client.search(f'HEADER Message-ID "{message_id}"'):
                     client.append(sent.name, raw)
             if sent is not None:
                 sent.last_synced_at = None  # copied into the inbox at the next sync
-            if client.select(folder.name).uidvalidity == folder.uidvalidity:
-                client.store([message.uid], ANSWERED, True)
+            if original is not None and mark is not None:
+                message, folder = original
+                if client.select(folder.name).uidvalidity == folder.uidvalidity:
+                    client.store([message.uid], mark, True)
         finally:
             client.close()
         db.commit()

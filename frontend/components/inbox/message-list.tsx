@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Flag, Mail, MailOpen, Paperclip, Reply, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Flag, Forward, Mail, MailOpen, Paperclip, Reply, Trash2 } from "lucide-react";
 import {
   type CSSProperties,
   Fragment,
@@ -45,7 +45,7 @@ import type { ActionChoice } from "./mail-actions";
 
 export type Sort = "date" | "from" | "subject" | "size";
 export type Filter = "all" | "unread" | "flagged" | "attachments";
-export type FlagChange = Partial<Pick<MailSummary, "seen" | "flagged" | "answered">>;
+export type FlagChange = Partial<Pick<MailSummary, "seen" | "flagged" | "answered" | "forwarded">>;
 type Query = Record<string, string | null>;
 
 // [name, descending, ascending]
@@ -344,6 +344,9 @@ function Row({
             </Badge>
           )}
           {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0 text-muted-foreground" />}
+          {m.forwarded && (
+            <Forward role="img" aria-label="Forwarded" className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
           {m.has_attachments && (
             <Paperclip role="img" aria-label="Has attachments" className="size-3.5 shrink-0 text-muted-foreground" />
           )}

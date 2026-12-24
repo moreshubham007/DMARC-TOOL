@@ -10,8 +10,10 @@ import uuid
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, UploadFile, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
+from pydantic import ValidationError as PydanticValidationError
 
 from app.api.deps import CurrentOrg, DbSession, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
@@ -19,10 +21,12 @@ from app.database.models import User
 from app.database.models.enums import AiLabel, InboxProvider, MemberRole
 from app.inbox import oauth
 from app.inbox.imap_client import open_mailbox
-from app.inbox.send import send as send_reply
+from app.inbox.reply import Attachment
+from app.inbox.send import send as send_mail
 from app.schemas.inbox import (
     AccessMemberOut,
     ActionOut,
+    AddressOut,
     ConnectMailboxRequest,
     FolderOut,
     MailboxOut,
@@ -31,8 +35,10 @@ from app.schemas.inbox import (
     MessageOut,
     MessagePage,
     ReconnectMailboxRequest,
-    ReplyOut,
-    ReplyRequest,
+    SendOut,
+    SendRequest,
+    SignatureOut,
+    SignatureRequest,
     SignInOut,
     SignInRequest,
     SyncOut,
@@ -46,7 +52,7 @@ from app.services.inbox_mail_service import (
     FlagPush,
     MailOpener,
     MailSender,
-    ReplyFiler,
+    SentFiler,
     Sort,
     SourceOpener,
     SyncQueue,
@@ -83,11 +89,11 @@ def get_mail_opener() -> MailOpener:
 
 
 def get_mail_sender() -> MailSender:
-    return send_reply
+    return send_mail
 
 
-def get_reply_filer() -> ReplyFiler:
-    return inbox_mail_service.queue_reply_filing
+def get_sent_filer() -> SentFiler:
+    return inbox_mail_service.queue_filing
 
 
 def get_sync_queue() -> SyncQueue:
@@ -392,22 +398,71 @@ def act_on_messages(
     return ActionOut(changed=changed)
 
 
-@router.post("/messages/{message_id}/reply", response_model=ReplyOut)
-def reply(
-    message_id: uuid.UUID,
-    body: ReplyRequest,
+def _uploads(files: list[UploadFile]) -> list[Attachment]:
+    """The files, read up to what any mailbox may send (the service checks its own limit)."""
+    room = inbox_mail_service.ATTACHMENTS_LIMIT
+    found = []
+    for upload in files:
+        data = upload.file.read(room + 1)
+        room -= len(data)
+        if room < 0:
+            raise inbox_mail_service.too_large(inbox_mail_service.ATTACHMENTS_LIMIT)
+        name, kind = upload.filename or "attachment", upload.content_type or ""
+        found.append(Attachment(name, kind or "application/octet-stream", data))
+    return found
+
+
+@router.post("/send", response_model=SendOut)
+def send(
+    payload: Annotated[str, Form(max_length=1_000_000)],
     ctx: CurrentOrg,
     db: DbSession,
     limiter: Limiter,
     send: Annotated[MailSender, Depends(get_mail_sender)],
-    file: Annotated[ReplyFiler, Depends(get_reply_filer)],
-) -> ReplyOut:
-    result, sent = inbox_mail_service.reply(
-        db, ctx, message_id, text=body.body, reply_all=body.reply_all, send=send, limiter=limiter
+    open_source: Annotated[SourceOpener, Depends(get_source_opener)],
+    file: Annotated[SentFiler, Depends(get_sent_filer)],
+    files: Annotated[list[UploadFile] | None, File()] = None,
+) -> SendOut:
+    """Send mail written in the inbox: `payload` is the SendRequest as JSON, `files` the files
+    to attach (multipart, as browsers upload files)."""
+    try:
+        draft = SendRequest.model_validate_json(payload)
+    except PydanticValidationError as exc:
+        raise RequestValidationError(exc.errors(include_url=False)) from exc
+    result, filing = inbox_mail_service.send_mail(
+        db,
+        ctx,
+        draft,
+        _uploads(files or []),
+        send=send,
+        open_source=open_source,
+        limiter=limiter,
     )
     db.commit()
-    file(message_id, sent)
+    file(filing)
     return result
+
+
+@router.get("/signatures", response_model=list[SignatureOut])
+def list_signatures(ctx: CurrentOrg, db: DbSession) -> list[SignatureOut]:
+    return inbox_mail_service.list_signatures(db, ctx)
+
+
+@router.put("/signatures/{account_id}", response_model=SignatureOut)
+def set_signature(
+    account_id: uuid.UUID, body: SignatureRequest, ctx: CurrentOrg, db: DbSession
+) -> SignatureOut:
+    result = inbox_mail_service.set_signature(db, ctx, account_id, body.html)
+    db.commit()
+    return result
+
+
+@router.get("/contacts", response_model=list[AddressOut])
+def find_contacts(
+    ctx: CurrentOrg, db: DbSession, q: Annotated[str, Query(max_length=100)] = ""
+) -> list[AddressOut]:
+    """Address suggestions for what is being typed: people in the mail the member may read."""
+    return inbox_mail_service.find_contacts(db, ctx, q)
 
 
 def _disposition(filename: str) -> str:

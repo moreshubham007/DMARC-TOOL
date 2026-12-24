@@ -35,8 +35,8 @@ def send(account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:
     if resp.status_code == 401:
         raise SmtpAuthError(f"Microsoft refused the mailbox's sign-in ({why}).")
     if resp.status_code in (400, 403):  # a message Exchange won't send, no right to send…
-        raise SmtpRefusedError(f"Microsoft refused the reply ({why}).")
-    raise SmtpError(f"Microsoft didn't take the reply ({why}).")  # 429: too many, for now
+        raise SmtpRefusedError(f"Microsoft refused the message ({why}).")
+    raise SmtpError(f"Microsoft didn't take the message ({why}).")  # 429: too many, for now
 
 
 def _post(token: str, body: bytes) -> httpx.Response:

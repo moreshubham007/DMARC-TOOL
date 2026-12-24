@@ -52,8 +52,9 @@ export async function api<T>(
   options: { method?: string; body?: unknown; query?: Query } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
+  const form = options.body instanceof FormData; // files: the browser sets the multipart type
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  if (options.body !== undefined && !form) headers["Content-Type"] = "application/json";
   if (!SAFE_METHODS.has(method)) {
     const csrf = readCookie(CSRF_COOKIE);
     if (csrf) headers["X-CSRF-Token"] = csrf;
@@ -64,7 +65,7 @@ export async function api<T>(
     response = await fetch(withQuery(`${API_BASE}${path}`, options.query), {
       method,
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.body === undefined ? undefined : form ? (options.body as FormData) : JSON.stringify(options.body),
       credentials: "same-origin",
       cache: "no-store",
     });

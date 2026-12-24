@@ -10,5 +10,6 @@ export default defineConfig({
     setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.test.{ts,tsx}"],
     restoreMocks: true,
+    testTimeout: 15_000, // whole user flows through jsdom take 4-7 s on a busy machine
   },
 });

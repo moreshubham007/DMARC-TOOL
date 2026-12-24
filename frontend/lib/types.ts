@@ -653,6 +653,7 @@ export interface MailSummary {
   seen: boolean;
   flagged: boolean;
   answered: boolean;
+  forwarded: boolean;
   has_attachments: boolean;
   ai_label: AiLabel | null;
   size: number; // bytes
@@ -686,6 +687,12 @@ export interface MessagePage {
 export interface MailRecipients {
   to: MailAddress[];
   cc: MailAddress[];
+}
+
+/** The member's own signature for one mailbox they can send from (GET /inbox/signatures). */
+export interface MailSignature {
+  account_id: string;
+  html: string; // sanitized by the server; empty for none
 }
 
 export interface MailMessage extends MailSummary {

@@ -1,5 +1,5 @@
 """Google mailboxes: signing in (OAuth with PKCE), access tokens, IMAP with XOAUTH2 and
-replies through the Gmail API. Google is faked with httpx.MockTransport."""
+mail sent through the Gmail API. Google is faked with httpx.MockTransport."""
 
 import base64
 import hashlib
@@ -20,8 +20,9 @@ from app.api.v1.inbox import get_mail_server_check
 from app.core import crypto
 from app.database.models import AuditLog, InboxAccount, Organization
 from app.database.models.enums import InboxAccountStatus, InboxProvider
-from app.inbox import imap_client, oauth, send
+from app.inbox import gmail, imap_client, oauth, send
 from app.inbox.imap_client import ImapAuthError, ImapClient
+from app.inbox.reply import Mail
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
@@ -31,6 +32,27 @@ from tests.test_inbox_api import FakeCheck, _connect
 API = "/api/v1/inbox"
 CALLBACK = f"{API}/oauth/google/callback"
 GMAIL = urlsplit(oauth.GMAIL_API).path
+UPLOAD = urlsplit(gmail.GMAIL_UPLOAD).path
+
+
+def _mail(raw: bytes) -> Mail:
+    """Mail as send.send takes it; Gmail must send `raw`, which keeps Bcc, never `delivered`."""
+    return Mail("<m@x.example>", [], [], [], raw, delivered=b"not this")
+
+
+def _uploaded(request: httpx.Request) -> dict[str, Any]:
+    """A Gmail media upload, as the message it sends: {"raw": ..., "threadId": ...}."""
+    assert request.url.params["uploadType"] == "multipart"
+    kind, _, boundary = request.headers["Content-Type"].partition("; boundary=")
+    assert kind == "multipart/related"
+    _, metadata, media, end = request.content.split(f"--{boundary}".encode())
+    assert end == b"--\r\n"
+    head, _, body = metadata.partition(b"\r\n\r\n")
+    assert head == b"\r\nContent-Type: application/json; charset=UTF-8"
+    media_head, _, raw = media.partition(b"\r\n\r\n")
+    assert media_head == b"\r\nContent-Type: message/rfc822"
+    sent = base64.urlsafe_b64encode(raw.removesuffix(b"\r\n")).decode()
+    return {"raw": sent} | json.loads(body.removesuffix(b"\r\n"))
 
 
 def _s256(verifier: str) -> str:
@@ -65,8 +87,8 @@ class FakeGoogle:
             return httpx.Response(
                 200, json={"messages": [{"id": "m1", "threadId": "thread-9"}]} if found else {}
             )
-        assert path == "/messages/send"
-        self.sent.append(json.loads(request.content))
+        assert request.url.path == f"{UPLOAD}/messages/send"
+        self.sent.append(_uploaded(request))
         status = self.send_status.pop(0)
         error = {"error": {"code": status, "message": "Invalid To header."}}
         return httpx.Response(status, json={"id": "s1"} if status == 200 else error)
@@ -332,31 +354,31 @@ def test_google_mailboxes_sign_in_to_imap_with_a_token(
         imap_client.open_mailbox(account)
 
 
-def test_replies_from_google_mailboxes_go_through_gmail(google: FakeGoogle) -> None:
+def test_mail_from_google_mailboxes_goes_through_gmail(google: FakeGoogle) -> None:
     account = _account("refresh-1")
     raw = (
         b"From: sales@gmail.com\r\nTo: ann@client.example\r\nSubject: Re: Hi\r\n"
         b"In-Reply-To:\r\n <parent@client.example>\r\n\r\nThanks\r\n"  # long ids are folded
     )
-    assert send.send(account, ["ann@client.example"], raw) == []
+    assert send.send(account, _mail(raw)) == []
     assert google.sent == [{"raw": base64.urlsafe_b64encode(raw).decode(), "threadId": "thread-9"}]
 
     google.send_status = [401, 200]  # the token ended early: again with a new one
-    assert send.send(account, ["ann@client.example"], b"To: ann@client.example\r\n\r\nHi\r\n") == []
+    assert send.send(account, _mail(b"To: ann@client.example\r\n\r\nHi\r\n")) == []
     assert google.refreshes == 2 and "threadId" not in google.sent[-1]
 
     for status, error, text in (
-        ([400], SmtpRefusedError, r"Gmail refused the reply \(Invalid To header\)"),
-        ([500], SmtpError, "Gmail didn't take the reply"),
+        ([400], SmtpRefusedError, r"Gmail refused the message \(Invalid To header\)"),
+        ([500], SmtpError, "Gmail didn't take the message"),
         ([401, 401], SmtpAuthError, "Google refused the mailbox's sign-in"),
     ):
         google.send_status = status
         with pytest.raises(error, match=text):
-            send.send(account, [], raw)
+            send.send(account, _mail(raw))
     google.down = True
     with pytest.raises(SmtpError, match="Couldn't reach Gmail"):
-        send.send(account, [], raw)
+        send.send(account, _mail(raw))
     google.down, google.refresh_error = False, "invalid_grant"
     account.credentials_encrypted = crypto.encrypt("revoked")
     with pytest.raises(SmtpAuthError, match="no longer accepts this sign-in"):
-        send.send(account, [], raw)
+        send.send(account, _mail(raw))
