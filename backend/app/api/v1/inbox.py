@@ -20,7 +20,6 @@ from app.database.models.enums import AiLabel, InboxProvider, MemberRole
 from app.inbox import oauth
 from app.inbox.imap_client import open_mailbox
 from app.inbox.send import send as send_reply
-from app.schemas.analytics import Page
 from app.schemas.inbox import (
     AccessMemberOut,
     ConnectMailboxRequest,
@@ -28,19 +27,27 @@ from app.schemas.inbox import (
     MailboxOut,
     MailServerIn,
     MessageOut,
-    MessageSummaryOut,
+    MessagePage,
     ReconnectMailboxRequest,
     ReplyOut,
     ReplyRequest,
     SignInOut,
     SignInRequest,
+    SyncOut,
     UpdateAccessRequest,
     UpdateMailboxRequest,
     UpdateMessageRequest,
 )
 from app.services import inbox_mail_service, inbox_service
 from app.services.errors import ServiceError
-from app.services.inbox_mail_service import FlagPush, MailSender, ReplyFiler, SourceOpener
+from app.services.inbox_mail_service import (
+    FlagPush,
+    MailSender,
+    ReplyFiler,
+    Sort,
+    SourceOpener,
+    SyncQueue,
+)
 from app.services.inbox_service import MailboxView, MailServer, MailServerCheck
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
@@ -76,7 +83,10 @@ def get_reply_filer() -> ReplyFiler:
     return inbox_mail_service.queue_reply_filing
 
 
-PageNo = Annotated[int, Query(ge=1)]
+def get_sync_queue() -> SyncQueue:
+    return inbox_mail_service.queue_syncs
+
+
 PageSize = Annotated[int, Query(ge=1, le=100)]
 
 
@@ -276,32 +286,54 @@ def set_access(
     return _access_out(inbox_service.list_access(db, ctx, account_id))
 
 
+@router.post("/accounts/sync", response_model=SyncOut)
+def sync_now(
+    ctx: CurrentOrg,
+    db: DbSession,
+    limiter: Limiter,
+    queue: Annotated[SyncQueue, Depends(get_sync_queue)],
+) -> SyncOut:
+    """Check every mailbox the member may read for new mail now (Outlook's Send/Receive)."""
+    account_ids = inbox_mail_service.request_sync(db, ctx, limiter)
+    db.commit()
+    queue(account_ids)
+    return SyncOut(queued=len(account_ids))
+
+
 @router.get("/folders", response_model=list[FolderOut])
 def list_folders(ctx: CurrentOrg, db: DbSession) -> list[FolderOut]:
     return inbox_mail_service.list_folders(db, ctx)
 
 
-@router.get("/messages", response_model=Page[MessageSummaryOut])
+@router.get("/messages", response_model=MessagePage)
 def list_messages(
     ctx: CurrentOrg,
     db: DbSession,
     folder_id: uuid.UUID | None = None,  # default: every Inbox
+    scope: Literal["inboxes", "all"] = "inboxes",  # without folder_id; all: every folder
     q: Annotated[str | None, Query(max_length=200)] = None,
     unread: bool = False,
     flagged: bool = False,
+    has_attachments: bool = False,
     label: AiLabel | None = None,
-    page: PageNo = 1,
+    sort: Sort = "date",
+    order: Literal["desc", "asc"] = "desc",
+    cursor: Annotated[str | None, Query(max_length=100)] = None,  # a page's next_cursor
     page_size: PageSize = 50,
-) -> Page[MessageSummaryOut]:
+) -> MessagePage:
     return inbox_mail_service.list_messages(
         db,
         ctx,
         folder_id=folder_id,
+        everywhere=scope == "all",
         q=q,
         unread=unread,
         flagged=flagged,
+        has_attachments=has_attachments,
         label=label,
-        page=page,
+        sort=sort,
+        ascending=order == "asc",
+        cursor=cursor,
         page_size=page_size,
     )
 

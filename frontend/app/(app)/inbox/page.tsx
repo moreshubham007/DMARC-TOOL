@@ -1,20 +1,30 @@
 "use client";
 
-import { ArrowLeft, Download, Paperclip, Reply, ReplyAll, Send, Sparkles, Star } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
-import { Pagination } from "@/components/common";
 import { useFilters } from "@/components/filter-bar";
-import { hasRemoteImages, MailBody } from "@/components/mail-body";
+import { type Favorite, FolderPane } from "@/components/inbox/folder-pane";
+import { useInboxLayout } from "@/components/inbox/layout";
+import {
+  type Filter,
+  type FlagChange,
+  MessageList,
+  type Sort,
+  SORTS,
+  useMessageList,
+} from "@/components/inbox/message-list";
+import { ReadingPane, type ReplyMode, replyOptions } from "@/components/inbox/reading-pane";
+import { shortcutFor, ShortcutsDialog } from "@/components/inbox/shortcuts";
+import { Splitter } from "@/components/inbox/splitter";
+import { StatusBar } from "@/components/inbox/status-bar";
+import { Toolbar } from "@/components/inbox/toolbar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -22,387 +32,78 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { useApi, usePolling } from "@/hooks/use-api";
-import { api, API_BASE, ApiError } from "@/lib/api";
-import { AI_LABELS, formatBytes } from "@/lib/format";
+import { api, ApiError } from "@/lib/api";
+import { AI_LABELS } from "@/lib/format";
 import { can } from "@/lib/permissions";
-import type {
-  AiLabel,
-  MailAddress,
-  MailAttachment,
-  MailFolder,
-  Mailbox,
-  MailMessage,
-  MailRecipients,
-  MailSummary,
-  Page,
-} from "@/lib/types";
+import type { AiLabel, MailFolder, Mailbox, MailMessage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000; // the server copies new mail every minute
-const ALL = "all"; // folder picker value for every Inbox together
-const PAGE_SIZE = 50;
+const CHECK_POLL_MS = 3_000; // while "Check for new mail" runs
+const CHECK_LIMIT_MS = 60_000;
+const ALL = "all"; // phone folder picker value for every Inbox together
+const CLEAR_VIEW = { folder: null, scope: null, q: null, unread: null, flagged: null, attachments: null, label: null };
+// Pane sizes in pixels: [min, max]
+const FOLDER_WIDTH = [160, 400] as const;
+const LIST_WIDTH = [280, 720] as const;
+const LIST_HEIGHT = [160, 640] as const;
 
-function sender(m: MailSummary): string {
-  return m.from_name || m.from_address || "Unknown sender";
-}
-
-function addresses(list: MailAddress[]): string {
-  return list.map((a) => (a.name && a.address ? `${a.name} <${a.address}>` : a.address || a.name)).join(", ");
-}
-
-// Mail shows the reader's local time, as mail apps do.
-function listDate(iso: string): string {
-  const date = new Date(iso);
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
-
-function fullDate(iso: string): string {
-  return new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-}
-
-function AttachmentButton({ messageId, attachment }: { messageId: string; attachment: MailAttachment }) {
-  const [busy, setBusy] = useState(false);
-
-  async function download() {
-    setBusy(true);
-    try {
-      // Fetched rather than linked, so an error is shown instead of saved as a file.
-      const response = await fetch(`${API_BASE}/inbox/messages/${messageId}/attachments/${attachment.part}`);
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
-        toast.error(typeof body?.detail === "string" ? body.detail : "Could not download the attachment.");
-        return;
-      }
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = attachment.filename ?? "attachment";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000); // some browsers read it after click()
-    } catch {
-      toast.error("Cannot reach the server. Check your connection.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Button variant="outline" size="sm" disabled={busy} onClick={() => void download()}>
-      <Download aria-hidden />
-      {attachment.filename ?? "Attachment"}
-      {attachment.size !== null && <span className="text-muted-foreground">{formatBytes(attachment.size)}</span>}
-    </Button>
-  );
-}
-
-function FolderButton({
-  label,
-  count,
-  active,
-  onClick,
-}: {
-  label: string;
-  count: number;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={active ? "true" : undefined}
-      className={cn(
-        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent",
-        active && "bg-accent font-medium",
-      )}
-    >
-      <span className="flex-1 truncate">{label}</span>
-      {count > 0 && (
-        <span className="text-xs text-muted-foreground">
-          {count}
-          <span className="sr-only"> unread</span>
-        </span>
-      )}
-    </button>
-  );
-}
-
-function count(r: MailRecipients): number {
-  return r.to.length + r.cc.length;
-}
-
-function ReplyForm({
-  message,
-  replyAll,
-  onSent,
-  onCancel,
-}: {
-  message: MailMessage;
-  replyAll: boolean;
-  onSent: () => void;
-  onCancel: () => void;
-}) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const recipients = replyAll ? message.reply_all_recipients : message.reply_recipients;
-
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    if (!text.trim() || busy) return;
-    setBusy(true);
-    try {
-      const { refused } = await api<{ refused: string[] }>(`/inbox/messages/${message.id}/reply`, {
-        method: "POST",
-        body: { body: text, reply_all: replyAll },
-      });
-      if (refused.length > 0) toast.warning(`Reply sent, but the mail server refused ${refused.join(", ")}.`);
-      else toast.success("Reply sent.");
-      onSent();
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not send the reply.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form onSubmit={send} aria-label={replyAll ? "Reply all" : "Reply"} className="space-y-2 border-b p-4">
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
-        <dt className="text-muted-foreground">To</dt>
-        <dd className="break-all">{addresses(recipients.to)}</dd>
-        {recipients.cc.length > 0 && (
-          <>
-            <dt className="text-muted-foreground">Cc</dt>
-            <dd className="break-all">{addresses(recipients.cc)}</dd>
-          </>
-        )}
-      </dl>
-      <Textarea
-        aria-label="Your reply"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        maxLength={100_000}
-        rows={6}
-        autoFocus
-      />
-      <p className="text-xs text-muted-foreground">
-        Sent from {message.mailbox} as plain text, with the message below quoted under your reply.
-      </p>
-      <div className="flex gap-2">
-        <Button type="submit" disabled={busy || !text.trim()}>
-          <Send aria-hidden />
-          {busy ? "Sending…" : "Send"}
-        </Button>
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
-          Cancel
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-function MessageView({
-  id,
-  mailboxes,
-  canChange,
-  onChanged,
-  onBack,
-}: {
-  id: string;
-  mailboxes: Mailbox[];
-  canChange: boolean;
-  onChanged: () => void;
-  onBack: () => void;
-}) {
-  const message = useApi<MailMessage>(`/inbox/messages/${id}`);
-  const [showImages, setShowImages] = useState(false);
-  const [replying, setReplying] = useState<"reply" | "all" | null>(null);
-  const opened = useRef(false);
-  const m = message.data;
-  const reload = message.reload;
-
-  useEffect(() => {
-    // Opening a message marks it read, in the mailbox too (best effort). Only on opening,
-    // so "Mark unread" sticks.
-    if (!m || opened.current) return;
-    opened.current = true;
-    if (m.seen || !canChange) return;
-    api(`/inbox/messages/${m.id}`, { method: "PATCH", body: { seen: true } })
-      .then(() => {
-        reload();
-        onChanged();
-      })
-      .catch(() => undefined);
-  }, [m, canChange, reload, onChanged]);
-
-  async function change(body: { seen?: boolean; flagged?: boolean }) {
-    try {
-      await api(`/inbox/messages/${id}`, { method: "PATCH", body });
-      reload();
-      onChanged();
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not change the message.");
-    }
-  }
-
-  if (message.error) return <ErrorState error={message.error} onRetry={reload} />;
-  if (!m) return <LoadingState rows={4} label="Loading the message" />;
-  const box = mailboxes.find((b) => b.id === m.account_id);
-  const cantSend = !box || (box.provider === "imap" && !box.smtp_host) // Google sends over its API
-    ? "was connected without an SMTP server, so it can only read mail"
-    : box.status === "auth_failed"
-      ? "can't sign in, so it can't send replies until it's reconnected"
-      : null;
-  return (
-    <>
-      <div className="space-y-3 border-b p-4">
-        <div className="flex flex-wrap items-start gap-2">
-          <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={onBack} aria-label="Back to the list">
-            <ArrowLeft />
-          </Button>
-          <h2 className="min-w-0 flex-1 text-lg font-semibold break-words">{m.subject || "(no subject)"}</h2>
-          {canChange && (
-            <div className="flex gap-1">
-              <Button variant="ghost" size="sm" onClick={() => void change({ seen: !m.seen })}>
-                {m.seen ? "Mark unread" : "Mark read"}
-              </Button>
-              <Button variant="ghost" size="sm" aria-pressed={m.flagged} onClick={() => void change({ flagged: !m.flagged })}>
-                <Star className={cn(m.flagged && "fill-current text-status-warning")} aria-hidden />
-                {m.flagged ? "Unflag" : "Flag"}
-              </Button>
-            </div>
-          )}
-        </div>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
-          <dt className="text-muted-foreground">From</dt>
-          <dd className="break-all">{addresses([{ name: m.from_name, address: m.from_address }]) || "–"}</dd>
-          <dt className="text-muted-foreground">To</dt>
-          <dd className="break-all">{addresses(m.to) || "–"}</dd>
-          {m.cc.length > 0 && (
-            <>
-              <dt className="text-muted-foreground">Cc</dt>
-              <dd className="break-all">{addresses(m.cc)}</dd>
-            </>
-          )}
-          <dt className="text-muted-foreground">Date</dt>
-          <dd>{fullDate(m.sent_at ?? m.received_at)}</dd>
-          <dt className="text-muted-foreground">Mailbox</dt>
-          <dd>
-            {m.mailbox} · {m.folder}
-          </dd>
-        </dl>
-        {m.ai_summary && m.ai_label && (
-          <section aria-label="AI summary" className="space-y-1 rounded-md border bg-muted/50 p-3 text-sm">
-            <p className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Sparkles className="size-3.5" aria-hidden />
-              AI summary, may be inaccurate
-              <Badge variant="secondary">{AI_LABELS[m.ai_label]}</Badge>
-            </p>
-            <p>{m.ai_summary}</p>
-          </section>
-        )}
-        {m.ai_status === "over_quota" && (
-          <p className="text-xs text-muted-foreground">
-            No AI summary: this month&apos;s summaries were used up when this reply arrived.
-          </p>
-        )}
-        {m.attachments.length > 0 && (
-          <ul aria-label="Attachments" className="flex flex-wrap gap-2">
-            {m.attachments.map((a) => (
-              <li key={a.part}>
-                <AttachmentButton messageId={m.id} attachment={a} />
-              </li>
-            ))}
-          </ul>
-        )}
-        {canChange &&
-          !replying &&
-          (cantSend ? (
-            <p className="text-xs text-muted-foreground">
-              {m.mailbox} {cantSend}.
-            </p>
-          ) : (
-            <div className="flex gap-2">
-              {count(m.reply_recipients) > 0 && (
-                <Button variant="outline" size="sm" onClick={() => setReplying("reply")}>
-                  <Reply aria-hidden />
-                  Reply
-                </Button>
-              )}
-              {count(m.reply_all_recipients) > count(m.reply_recipients) && (
-                <Button variant="outline" size="sm" onClick={() => setReplying("all")}>
-                  <ReplyAll aria-hidden />
-                  Reply all
-                </Button>
-              )}
-            </div>
-          ))}
-      </div>
-      {replying && (
-        <ReplyForm
-          message={m}
-          replyAll={replying === "all"}
-          onSent={() => {
-            setReplying(null);
-            reload();
-            onChanged();
-          }}
-          onCancel={() => setReplying(null)}
-        />
-      )}
-      <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
-        {m.body_html ? (
-          <>
-            {!showImages && hasRemoteImages(m.body_html) && (
-              <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
-                <span className="flex-1">Images from the web are hidden, so the sender can&apos;t tell you opened it.</span>
-                <Button variant="outline" size="sm" onClick={() => setShowImages(true)}>
-                  Show images
-                </Button>
-              </div>
-            )}
-            <MailBody html={m.body_html} showImages={showImages} />
-          </>
-        ) : (
-          <p className="text-sm break-words whitespace-pre-wrap">{m.body_text || "This message has no text."}</p>
-        )}
-      </div>
-    </>
-  );
-}
+const px = (value: number, [min, max]: readonly [number, number]) => `${Math.min(max, Math.max(min, value))}px`;
 
 function InboxPage() {
   const { currentOrg, me, setMe } = useAuth();
-  const { params, update, page, setPage } = useFilters();
+  const { params, update } = useFilters();
+  const [layout, setLayout] = useInboxLayout();
+  const canChange = can.replyInInbox(currentOrg?.role);
+
+  // The view lives in the URL.
   const folderId = params.get("folder");
+  const everywhere = params.get("scope") === "all";
   const q = params.get("q") ?? "";
-  const unread = params.get("unread") === "1";
-  const flagged = params.get("flagged") === "1";
+  const filter: Filter =
+    params.get("unread") === "1"
+      ? "unread"
+      : params.get("flagged") === "1"
+        ? "flagged"
+        : params.get("attachments") === "1"
+          ? "attachments"
+          : "all";
   const labelParam = params.get("label") ?? "";
   const label = Object.hasOwn(AI_LABELS, labelParam) ? (labelParam as AiLabel) : null;
-  const selected = params.get("message");
-  const canChange = can.replyInInbox(currentOrg?.role);
+  const sortParam = params.get("sort") ?? "";
+  const sort: Sort = sortParam !== "date" && Object.hasOwn(SORTS, sortParam) ? (sortParam as Sort) : "date";
+  const ascending = params.get("order") === "asc";
+  const openId = params.get("message");
+
+  const query = useMemo(
+    () => ({
+      folder_id: everywhere ? null : folderId,
+      scope: everywhere ? "all" : null,
+      q: q || null,
+      unread: filter === "unread" ? "true" : null,
+      flagged: filter === "flagged" ? "true" : null,
+      has_attachments: filter === "attachments" ? "true" : null,
+      label,
+      sort: sort === "date" ? null : sort,
+      order: ascending ? "asc" : null,
+    }),
+    [everywhere, folderId, q, filter, label, sort, ascending],
+  );
 
   const mailboxes = useApi<Mailbox[]>("/inbox/accounts");
   const folders = useApi<MailFolder[]>("/inbox/folders");
-  const messages = useApi<Page<MailSummary>>("/inbox/messages", {
-    folder_id: folderId,
-    q: q || null,
-    unread: unread || null,
-    flagged: flagged || null,
-    label,
-    page: page > 1 ? page : null,
-  });
-  const reloadFolders = folders.reload;
-  const reloadMessages = messages.reload;
+  const list = useMessageList(query);
+  const message = useApi<MailMessage>(openId ? `/inbox/messages/${openId}` : null);
+  const { reload: reloadMailboxes } = mailboxes;
+  const { reload: reloadFolders } = folders;
+  const { reload: reloadList, patch: patchRow } = list;
+  const { reload: reloadMessage } = message;
   const reloadAll = useCallback(() => {
+    reloadMailboxes();
     reloadFolders();
-    reloadMessages();
-  }, [reloadFolders, reloadMessages]);
+    reloadList();
+  }, [reloadMailboxes, reloadFolders, reloadList]);
   usePolling(true, reloadAll, POLL_MS);
 
   // The navigation's unread badge follows the counts shown here, without asking the server again.
@@ -412,8 +113,158 @@ function InboxPage() {
   }, [folders.data, inboxUnread, me, setMe]);
 
   const readable = (mailboxes.data ?? []).filter((m) => m.has_access);
-  const signedOut = readable.filter((m) => m.status === "auth_failed");
+  const rows = list.rows;
+  const opened = message.data?.id === openId ? message.data : undefined;
+  const openedBox = readable.find((b) => b.id === opened?.account_id);
+  const replies = opened && canChange ? replyOptions(opened, openedBox) : null;
+
+  // With the reading pane off, a click picks a row and Enter or a double-click opens it.
+  const [picked, setPicked] = useState<string | null>(null);
+  const paneOff = layout.pane === "off";
+  const activeId = paneOff ? (openId ?? picked) : openId;
+  const target = rows.find((m) => m.id === activeId) ?? (opened?.id === activeId ? opened : undefined);
+
+  const [replying, setReplying] = useState<{ id: string; mode: ReplyMode } | null>(null);
+  const replyMode = replying && replying.id === openId ? replying.mode : null;
+
+  // "Check for new mail": wait until each mailbox that was copying has copied again.
+  const [checking, setChecking] = useState<{ before: Record<string, string | null> } | null>(null);
+  const stillChecking =
+    checking !== null &&
+    readable.some(
+      (m) =>
+        Object.hasOwn(checking.before, m.id) &&
+        m.last_synced_at === checking.before[m.id] &&
+        (m.status === "active" || m.status === "syncing"),
+    );
+  usePolling(stillChecking, reloadAll, CHECK_POLL_MS);
+
+  async function syncNow() {
+    if (stillChecking) return;
+    try {
+      await api<{ queued: number }>("/inbox/accounts/sync", { method: "POST" });
+      const started = { before: Object.fromEntries(readable.map((m) => [m.id, m.last_synced_at])) };
+      setChecking(started);
+      window.setTimeout(() => setChecking((c) => (c === started ? null : c)), CHECK_LIMIT_MS);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not check for new mail.");
+    }
+  }
+
+  /** Read and flag marks show at once, then go to the mailbox; a failure puts them back. */
+  const change = useCallback(
+    (m: { id: string; seen: boolean; flagged: boolean }, body: FlagChange) => {
+      patchRow(m.id, body);
+      api(`/inbox/messages/${m.id}`, { method: "PATCH", body }).then(
+        () => {
+          reloadFolders();
+          reloadList();
+          if (m.id === openId) reloadMessage();
+        },
+        (err: unknown) => {
+          patchRow(m.id, { seen: m.seen, flagged: m.flagged });
+          toast.error(err instanceof ApiError ? err.message : "Could not change the message.");
+        },
+      );
+    },
+    [patchRow, reloadFolders, reloadList, reloadMessage, openId],
+  );
+
+  // Opening a message marks it read, in the mailbox too (best effort). Only on opening, so
+  // "Mark unread" sticks.
+  const marked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!opened || marked.current === opened.id) return;
+    marked.current = opened.id;
+    if (opened.seen || !canChange) return;
+    api(`/inbox/messages/${opened.id}`, { method: "PATCH", body: { seen: true } })
+      .then(() => {
+        patchRow(opened.id, { seen: true });
+        reloadFolders();
+        reloadList();
+        reloadMessage();
+      })
+      .catch(() => undefined);
+  }, [opened, canChange, patchRow, reloadFolders, reloadList, reloadMessage]);
+
   const view = (changes: Record<string, string | null>) => update({ page: null, message: null, ...changes });
+  const open = (id: string) => {
+    setPicked(id);
+    update({ message: id });
+  };
+  const close = () => {
+    setPicked(openId); // its row stays chosen in the list
+    update({ message: null });
+  };
+  // Phones always open the message: they show the list or the message, never both.
+  const select = (id: string) =>
+    paneOff && !window.matchMedia("(max-width: 47.99rem)").matches ? setPicked(id) : update({ message: id });
+
+  const listRef = useRef<HTMLUListElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [help, setHelp] = useState(false);
+  function moveTo(id: string | undefined) {
+    if (!id) return;
+    if (paneOff && !openId) setPicked(id);
+    else update({ message: id });
+    listRef.current?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.focus();
+  }
+
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    const action = readable.length > 0 ? shortcutFor(event) : null;
+    if (!action) return;
+    const index = rows.findIndex((m) => m.id === activeId);
+    switch (action) {
+      case "next":
+        moveTo(rows[index + 1]?.id);
+        break;
+      case "previous":
+        moveTo(rows[Math.max(index - 1, 0)]?.id);
+        break;
+      case "first":
+        moveTo(rows[0]?.id);
+        break;
+      case "last":
+        moveTo(rows.at(-1)?.id);
+        break;
+      case "open":
+        if (!activeId) return;
+        open(activeId);
+        break;
+      case "close":
+        if (!paneOff || !openId) return;
+        close();
+        break;
+      case "read":
+      case "unread":
+        if (target && canChange) change(target, { seen: action === "read" });
+        break;
+      case "flag":
+        if (target && canChange) change(target, { flagged: !target.flagged });
+        break;
+      case "reply":
+      case "replyAll":
+        if (opened && replies?.[action === "reply" ? "reply" : "all"]) {
+          setReplying({ id: opened.id, mode: action === "reply" ? "reply" : "all" });
+        }
+        break; // Ctrl+R never reloads the page here
+      case "search":
+        searchRef.current?.focus();
+        break;
+      case "sync":
+        void syncNow();
+        break;
+      case "help":
+        setHelp(true);
+        break;
+    }
+    event.preventDefault();
+  });
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKey(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   const manageLink = (
     <Button asChild variant="outline">
@@ -451,179 +302,223 @@ function InboxPage() {
     );
   }
 
-  const folderOptions = readable.flatMap((box) =>
-    (folders.data ?? [])
-      .filter((f) => f.account_id === box.id)
-      .map((f) => ({ ...f, label: `${box.display_name ?? box.email_address} · ${f.name}` })),
-  );
-  const items = messages.data?.items ?? [];
+  const allFolders = folders.data ?? [];
+  const folder = allFolders.find((f) => f.id === folderId);
+  const favorite: Favorite | null = q
+    ? null
+    : everywhere
+      ? filter === "flagged"
+        ? "flagged"
+        : null
+      : folderId
+        ? null
+        : filter === "all"
+          ? "inboxes"
+          : filter === "unread"
+            ? "unread"
+            : null;
+  const title = q
+    ? "Search results"
+    : favorite === "unread"
+      ? "Unread"
+      : favorite === "flagged"
+        ? "Flagged"
+        : everywhere
+          ? "All mail"
+          : (folder?.name ?? "All inboxes");
+  const toRecipients = new Set(allFolders.filter((f) => f.role === "sent" || f.role === "drafts").map((f) => f.id));
+  const signedOut = readable.filter((m) => m.status === "auth_failed");
+  const unread =
+    q || filter !== "all" || label
+      ? null
+      : everywhere
+        ? allFolders.reduce((n, f) => n + f.unread, 0)
+        : folderId
+          ? (folder?.unread ?? null)
+          : inboxUnread;
+  const fullMessage = paneOff && openId !== null; // the message takes the list's place
 
   return (
     <>
       {header}
-      {signedOut.length > 0 && (
-        <Alert>
-          <AlertDescription>
+      <div
+        className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-xs md:h-[calc(100dvh-13rem)] md:min-h-[32rem]"
+        style={
+          {
+            "--folder-width": px(layout.folderWidth, FOLDER_WIDTH),
+            "--list-width": px(layout.listWidth, LIST_WIDTH),
+            "--list-height": px(layout.listHeight, LIST_HEIGHT),
+          } as CSSProperties
+        }
+      >
+        <Toolbar
+          target={target}
+          canReply={Boolean(replies?.reply) && !replyMode}
+          canReplyAll={Boolean(replies?.all) && !replyMode}
+          canChange={canChange}
+          onReply={(mode) => opened && setReplying({ id: opened.id, mode })}
+          onChange={(body) => target && change(target, body)}
+          q={q}
+          scope={everywhere ? "all" : "folder"}
+          onSearch={(text) => view({ q: text || null })}
+          onScope={(scope) => view({ scope: scope === "all" ? "all" : null })}
+          searchRef={searchRef}
+          layout={layout}
+          onLayout={setLayout}
+          checking={stillChecking}
+          onSync={() => void syncNow()}
+          onHelp={() => setHelp(true)}
+        />
+        {signedOut.length > 0 && (
+          // Inside the frame, like Outlook's infobar, so the panes keep their height.
+          <p role="alert" className="flex items-center gap-2 border-b bg-status-warning/10 px-3 py-1.5 text-xs">
+            <AlertTriangle className="size-3.5 shrink-0 text-status-warning" aria-hidden />
             {signedOut.map((m) => m.email_address).join(", ")} can&apos;t sign in, so new mail isn&apos;t arriving.
             Reconnect {signedOut.length === 1 ? "it" : "them"} on the Mailboxes page.
-          </AlertDescription>
-        </Alert>
-      )}
-      <div className="grid grid-cols-1 overflow-hidden rounded-xl border bg-card shadow-xs md:h-[calc(100dvh-13rem)] md:min-h-[32rem] md:grid-cols-[13rem_20rem_minmax(0,1fr)]">
-        <nav aria-label="Folders" className="hidden space-y-3 overflow-y-auto border-r p-2 text-sm md:block">
-          <FolderButton label="All inboxes" count={inboxUnread} active={!folderId} onClick={() => view({ folder: null })} />
-          {readable.map((box) => (
-            <div key={box.id} role="group" aria-labelledby={`mailbox-${box.id}`}>
-              <p id={`mailbox-${box.id}`} className="truncate px-2 pb-1 text-xs font-semibold text-muted-foreground">
-                {box.display_name ?? box.email_address}
-              </p>
-              {folderOptions
-                .filter((f) => f.account_id === box.id)
-                .map((f) => (
-                  <FolderButton
-                    key={f.id}
-                    label={f.name}
-                    count={f.unread}
-                    active={folderId === f.id}
-                    onClick={() => view({ folder: f.id })}
-                  />
-                ))}
-            </div>
-          ))}
-        </nav>
-        <section aria-label="Message list" className={cn("flex min-h-0 flex-col md:border-r", selected && "max-md:hidden")}>
-          <div className="space-y-2 border-b p-3">
-            <div className="md:hidden">
-              <Select value={folderId ?? ALL} onValueChange={(v) => view({ folder: v === ALL ? null : v })}>
-                <SelectTrigger aria-label="Folder" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All inboxes</SelectItem>
-                  {folderOptions.map((f) => (
-                    <SelectItem key={f.id} value={f.id}>
-                      {f.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <form
-              role="search"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const text = String(new FormData(event.currentTarget).get("q") ?? "").trim();
-                view({ q: text || null });
-              }}
-            >
-              <Input name="q" type="search" defaultValue={q} placeholder="Search mail, then press Enter" aria-label="Search mail" />
-            </form>
-            <div className="flex gap-1">
-              <Button size="sm" variant={unread ? "secondary" : "ghost"} aria-pressed={unread} onClick={() => view({ unread: unread ? null : "1" })}>
-                Unread
-              </Button>
-              <Button size="sm" variant={flagged ? "secondary" : "ghost"} aria-pressed={flagged} onClick={() => view({ flagged: flagged ? null : "1" })}>
-                Flagged
-              </Button>
-              {/* Only once replies have AI labels (AI is on for the organization). */}
-              {(label || items.some((m) => m.ai_label)) && (
-                <Select value={label ?? ALL} onValueChange={(v) => view({ label: v === ALL ? null : v })}>
-                  <SelectTrigger size="sm" aria-label="AI label" className="ml-auto w-40">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>All labels</SelectItem>
-                    {(Object.keys(AI_LABELS) as AiLabel[]).map((key) => (
-                      <SelectItem key={key} value={key}>
-                        {AI_LABELS[key]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {messages.error ? (
-              <ErrorState error={messages.error} onRetry={messages.reload} />
-            ) : !messages.data ? (
-              <LoadingState />
-            ) : items.length === 0 ? (
-              <p className="p-6 text-center text-sm text-muted-foreground">
-                {q || unread || flagged || label ? "No messages match." : "No messages here."}
-              </p>
-            ) : (
-              <ul aria-label="Messages" className="divide-y">
-                {items.map((m) => (
-                  <li key={m.id}>
-                    <button
-                      type="button"
-                      onClick={() => update({ message: m.id })}
-                      aria-current={selected === m.id ? "true" : undefined}
-                      className={cn("w-full space-y-0.5 px-3 py-2.5 text-left hover:bg-accent", selected === m.id && "bg-accent")}
-                    >
-                      <span className="flex items-center gap-2 text-sm">
-                        {!m.seen && <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden />}
-                        <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold")}>
-                          {!m.seen && <span className="sr-only">Unread: </span>}
-                          {sender(m)}
-                        </span>
-                        {m.flagged && (
-                          <Star
-                            role="img"
-                            aria-label="Flagged"
-                            className="size-3.5 shrink-0 fill-current text-status-warning"
-                          />
-                        )}
-                        {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0" />}
-                        {m.has_attachments && (
-                          <Paperclip role="img" aria-label="Has attachments" className="size-3.5 shrink-0" />
-                        )}
-                        <time className="shrink-0 text-xs text-muted-foreground" dateTime={m.received_at}>
-                          {listDate(m.received_at)}
-                        </time>
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span className={cn("min-w-0 flex-1 truncate text-sm", !m.seen && "font-semibold")}>
-                          {m.subject || "(no subject)"}
-                        </span>
-                        {m.ai_label && (
-                          <Badge variant="secondary" className="shrink-0">
-                            {AI_LABELS[m.ai_label]}
-                          </Badge>
-                        )}
-                      </span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {!folderId && readable.length > 1 && `${m.mailbox} · `}
-                        {m.snippet}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          {messages.data && messages.data.total > PAGE_SIZE && (
-            <div className="border-t px-3 pb-2">
-              <Pagination page={page} pageSize={PAGE_SIZE} total={messages.data.total} onPage={setPage} />
-            </div>
-          )}
-        </section>
-        <article aria-label="Message" className={cn("flex min-h-0 flex-col overflow-y-auto", !selected && "max-md:hidden")}>
-          {selected ? (
-            <MessageView
-              key={selected}
-              id={selected}
-              mailboxes={readable}
-              canChange={canChange}
-              onChanged={reloadAll}
-              onBack={() => update({ message: null })}
+          </p>
+        )}
+        <div className="flex min-h-0 flex-1">
+          <FolderPane
+            className={cn("hidden shrink-0 md:flex", layout.railed ? "w-14" : "w-(--folder-width)")}
+            mailboxes={readable}
+            folders={allFolders}
+            folderId={everywhere ? null : folderId}
+            favorite={favorite}
+            closed={layout.closed}
+            railed={layout.railed}
+            onFolder={(id) => view({ ...CLEAR_VIEW, folder: id })}
+            onFavorite={(f) =>
+              view({
+                ...CLEAR_VIEW,
+                unread: f === "unread" ? "1" : null,
+                flagged: f === "flagged" ? "1" : null,
+                scope: f === "flagged" ? "all" : null,
+              })
+            }
+            onToggleMailbox={(id) =>
+              setLayout({
+                closed: layout.closed.includes(id) ? layout.closed.filter((c) => c !== id) : [...layout.closed, id],
+              })
+            }
+            onRail={(railed) => setLayout({ railed })}
+          />
+          {!layout.railed && (
+            <Splitter
+              className="max-md:hidden"
+              label="Resize the folder pane"
+              size={layout.folderWidth}
+              min={FOLDER_WIDTH[0]}
+              max={FOLDER_WIDTH[1]}
+              onResize={(folderWidth) => setLayout({ folderWidth })}
             />
-          ) : (
-            <p className="m-auto p-6 text-sm text-muted-foreground">Choose a message to read it.</p>
           )}
-        </article>
+          <div className={cn("flex min-w-0 flex-1", layout.pane === "bottom" && "md:flex-col")}>
+            <MessageList
+              className={cn(
+                "flex-1",
+                openId && "max-md:hidden", // phones show the list or the message
+                layout.pane === "right" && "md:w-(--list-width) md:flex-none",
+                layout.pane === "bottom" && "md:h-(--list-height) md:flex-none",
+                fullMessage && "md:hidden",
+              )}
+              title={title}
+              list={list}
+              viewKey={JSON.stringify(query)}
+              activeId={activeId}
+              onSelect={select}
+              onOpen={open}
+              canChange={canChange}
+              onChange={change}
+              density={layout.density}
+              sort={sort}
+              ascending={ascending}
+              onSort={(s, asc) => update({ sort: s === "date" ? null : s, order: asc ? "asc" : null })}
+              filter={filter}
+              onFilter={(f) =>
+                view({
+                  unread: f === "unread" ? "1" : null,
+                  flagged: f === "flagged" ? "1" : null,
+                  attachments: f === "attachments" ? "1" : null,
+                })
+              }
+              label={label}
+              onLabel={(l) => view({ label: l })}
+              toRecipients={(m) => toRecipients.has(m.folder_id)}
+              showMailbox={readable.length > 1 && (everywhere || !folderId)}
+              searching={Boolean(q)}
+              listRef={listRef}
+              header={
+                <div className="md:hidden">
+                  <Select
+                    value={everywhere ? ALL : (folderId ?? ALL)}
+                    onValueChange={(v) => view({ ...CLEAR_VIEW, folder: v === ALL ? null : v })}
+                  >
+                    <SelectTrigger aria-label="Folder" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL}>All inboxes</SelectItem>
+                      {readable.flatMap((box) =>
+                        allFolders
+                          .filter((f) => f.account_id === box.id)
+                          .map((f) => (
+                            <SelectItem key={f.id} value={f.id}>
+                              {box.display_name ?? box.email_address} · {f.name}
+                            </SelectItem>
+                          )),
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+              }
+            />
+            {!paneOff && (
+              <Splitter
+                className="max-md:hidden"
+                horizontal={layout.pane === "bottom"}
+                label="Resize the message list"
+                size={layout.pane === "bottom" ? layout.listHeight : layout.listWidth}
+                min={(layout.pane === "bottom" ? LIST_HEIGHT : LIST_WIDTH)[0]}
+                max={(layout.pane === "bottom" ? LIST_HEIGHT : LIST_WIDTH)[1]}
+                onResize={(size) => setLayout(layout.pane === "bottom" ? { listHeight: size } : { listWidth: size })}
+              />
+            )}
+            <article
+              aria-label="Message"
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
+                !openId && "max-md:hidden",
+                paneOff && !openId && "md:hidden",
+              )}
+            >
+              {openId ? (
+                <ReadingPane
+                  key={openId}
+                  message={message}
+                  mailbox={readable.find((b) => b.id === message.data?.account_id)}
+                  canChange={canChange}
+                  replying={replyMode}
+                  onReply={(mode) => setReplying(mode ? { id: openId, mode } : null)}
+                  onSent={() => {
+                    setReplying(null);
+                    patchRow(openId, { answered: true });
+                    reloadMessage();
+                    reloadFolders();
+                    reloadList();
+                  }}
+                  onChange={(body) => opened && change(opened, body)}
+                  onBack={close}
+                  backOnDesktop={paneOff}
+                />
+              ) : (
+                <p className="m-auto p-6 text-sm text-muted-foreground">Choose a message to read it.</p>
+              )}
+            </article>
+          </div>
+        </div>
+        <StatusBar items={list.total} unread={unread} mailboxes={readable} checking={stillChecking} />
       </div>
+      <ShortcutsDialog open={help} onOpenChange={setHelp} />
     </>
   );
 }

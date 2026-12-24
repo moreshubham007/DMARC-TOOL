@@ -85,6 +85,7 @@ class FolderOut(BaseModel):
     name: str  # for display, with "/" between levels
     role: InboxFolderRole
     unread: int
+    total: int
 
 
 class AddressOut(BaseModel):
@@ -115,6 +116,19 @@ class MessageSummaryOut(BaseModel):
     answered: bool
     has_attachments: bool
     ai_label: AiLabel | None
+    size: int
+    to_preview: list[AddressOut]  # the first To addresses: Sent and Drafts list these
+    to_count: int
+
+
+class MessagePage(BaseModel):
+    items: list[MessageSummaryOut]
+    total: int
+    next_cursor: str | None  # pass back as `cursor` for the next items; None at the end
+
+
+class SyncOut(BaseModel):
+    queued: int  # mailboxes whose sync started (one already running is left to finish)
 
 
 class RecipientsOut(BaseModel):

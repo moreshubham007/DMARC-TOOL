@@ -624,6 +624,7 @@ export interface MailFolder {
   name: string;
   role: MailFolderRole;
   unread: number;
+  total: number;
 }
 
 export interface MailAddress {
@@ -654,6 +655,16 @@ export interface MailSummary {
   answered: boolean;
   has_attachments: boolean;
   ai_label: AiLabel | null;
+  size: number; // bytes
+  to_preview: MailAddress[]; // the first To addresses, shown in place of the sender in Sent and Drafts
+  to_count: number;
+}
+
+/** One page of GET /inbox/messages; `next_cursor` asks for the page after it. */
+export interface MessagePage {
+  items: MailSummary[];
+  total: number;
+  next_cursor: string | null;
 }
 
 export interface MailRecipients {

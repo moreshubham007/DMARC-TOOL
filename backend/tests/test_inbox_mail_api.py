@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email import policy
 from email.message import EmailMessage
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
@@ -20,8 +21,9 @@ from app.api.v1.inbox import (
     get_mail_server_check,
     get_reply_filer,
     get_source_opener,
+    get_sync_queue,
 )
-from app.core import crypto
+from app.core import crypto, rate_limit
 from app.database.models import AuditLog, InboxAccount, InboxFolder, InboxMessage
 from app.database.models.enums import (
     AiLabel,
@@ -204,9 +206,9 @@ def test_search_terms_become_safe_prefix_queries() -> None:
 
 def test_folders_lists_search_and_filters(setup: Setup) -> None:
     folders = setup.owner.get(f"{API}/folders").json()
-    assert [(f["name"], f["role"], f["unread"]) for f in folders] == [
-        ("Inbox", "inbox", 2),
-        ("Sent", "sent", 0),
+    assert [(f["name"], f["role"], f["unread"], f["total"]) for f in folders] == [
+        ("Inbox", "inbox", 2, 3),
+        ("Sent", "sent", 0, 1),
     ]
     assert setup.subjects() == ["Hello again", "Meeting on Monday", "Invoice 42"]  # every Inbox
     first = setup.owner.get(f"{API}/messages").json()["items"][2]
@@ -222,10 +224,101 @@ def test_folders_lists_search_and_filters(setup: Setup) -> None:
     assert setup.subjects(unread=True) == ["Hello again", "Invoice 42"]
     assert setup.subjects(flagged=True) == ["Meeting on Monday"]
 
-    page = setup.owner.get(f"{API}/messages", params={"page": 2, "page_size": 2}).json()
-    assert page["total"] == 3 and [m["subject"] for m in page["items"]] == ["Invoice 42"]
+    top = setup.owner.get(f"{API}/messages", params={"page_size": 2}).json()
+    assert [m["subject"] for m in top["items"]] == ["Hello again", "Meeting on Monday"]
+    assert top["total"] == 3 and top["next_cursor"]
+    rest = setup.owner.get(
+        f"{API}/messages", params={"page_size": 2, "cursor": top["next_cursor"]}
+    ).json()
+    assert [m["subject"] for m in rest["items"]] == ["Invoice 42"] and rest["next_cursor"] is None
     missing = setup.owner.get(f"{API}/messages", params={"folder_id": str(uuid.uuid4())})
     assert missing.status_code == 404
+
+
+def test_the_list_sorts_widens_to_every_folder_and_continues_after_the_last_row(
+    setup: Setup,
+) -> None:
+    with setup.api.sessions() as db:
+        for name, size in (("invoice", 9000), ("meeting", 100), ("hello", 500)):
+            db.execute(
+                update(InboxMessage)
+                .where(InboxMessage.id == uuid.UUID(setup.ids[name]))
+                .values(size=size)
+            )
+        db.commit()
+    assert setup.subjects(order="asc") == ["Invoice 42", "Meeting on Monday", "Hello again"]
+    # By sender ("Client" twice, then "Ann"), newest first among equals.
+    assert setup.subjects(sort="from") == ["Meeting on Monday", "Invoice 42", "Hello again"]
+    assert setup.subjects(sort="subject", order="asc") == [
+        "Hello again",
+        "Invoice 42",
+        "Meeting on Monday",
+    ]
+    assert setup.subjects(sort="size") == ["Invoice 42", "Hello again", "Meeting on Monday"]
+    assert setup.subjects(scope="all") == [
+        "Re: Invoice 42",
+        "Hello again",
+        "Meeting on Monday",
+        "Invoice 42",
+    ]
+    assert setup.subjects(scope="all", q="invoice") == ["Re: Invoice 42", "Invoice 42"]
+    assert setup.subjects(scope="all", flagged=True) == ["Meeting on Monday"]
+    assert setup.subjects(has_attachments=True) == ["Invoice 42"]
+    invoice = setup.owner.get(f"{API}/messages", params={"has_attachments": True}).json()
+    assert invoice["items"][0]["to_preview"] == [{"name": "Sales", "address": "sales@acme.example"}]
+    assert invoice["items"][0]["to_count"] == 1 and invoice["items"][0]["size"] == 9000
+
+    # Sorted by subject, the next items continue from an offset.
+    top = setup.owner.get(f"{API}/messages", params={"sort": "subject", "page_size": 2}).json()
+    assert top["next_cursor"] == "2"
+    assert setup.subjects(sort="subject", page_size=2, cursor="2") == ["Hello again"]
+
+    # By date, from the last row shown: new mail and a message moved away don't shift it.
+    top = setup.owner.get(f"{API}/messages", params={"page_size": 1}).json()
+    assert [m["subject"] for m in top["items"]] == ["Hello again"]
+    with setup.api.sessions() as db:
+        hello = db.get(InboxMessage, uuid.UUID(setup.ids["hello"]))
+        assert hello is not None
+        db.add(
+            InboxMessage(
+                organization_id=hello.organization_id,
+                account_id=hello.account_id,
+                folder_id=hello.folder_id,
+                uid=99,
+                subject="Brand new",
+                received_at=NOW,
+                size=10,
+            )
+        )
+        db.delete(hello)
+        db.commit()
+    page = setup.owner.get(f"{API}/messages", params={"page_size": 1, "cursor": top["next_cursor"]})
+    assert [m["subject"] for m in page.json()["items"]] == ["Meeting on Monday"]
+    assert setup.owner.get(f"{API}/messages", params={"cursor": "x|y"}).status_code == 400
+    assert setup.owner.get(f"{API}/messages", params={"sort": "colour"}).status_code == 422
+
+
+def test_sync_now_starts_the_members_mailboxes_once_each(
+    api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One rate-limit window for the whole test, even if the minute turns over during it.
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    queued: list[uuid.UUID] = []
+    api.app.dependency_overrides[get_sync_queue] = lambda: queued.extend
+    analyst = _join(api, setup.owner, "analyst@acme.example", "analyst")
+
+    assert setup.owner.post(f"{API}/accounts/sync").json() == {"queued": 1}
+    assert queued == [uuid.UUID(setup.mailbox["id"])]
+    with api.sessions() as db:
+        account = db.get(InboxAccount, uuid.UUID(setup.mailbox["id"]))
+        assert account is not None and account.sync_lease_until is not None
+    # Still syncing: not started twice. A member without access starts nothing.
+    assert setup.owner.post(f"{API}/accounts/sync").json() == {"queued": 0}
+    assert analyst.post(f"{API}/accounts/sync").json() == {"queued": 0}
+    assert queued == [uuid.UUID(setup.mailbox["id"])]
+    for _ in range(4):
+        assert setup.owner.post(f"{API}/accounts/sync").status_code == 200
+    assert setup.owner.post(f"{API}/accounts/sync").status_code == 429  # 6 a minute
 
 
 def test_ai_labels_show_in_the_list_and_filter_it_and_the_summary_when_read(

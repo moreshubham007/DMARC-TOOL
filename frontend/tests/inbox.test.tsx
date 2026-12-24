@@ -4,11 +4,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import InboxPage from "@/app/(app)/inbox/page";
 import { AppShell } from "@/components/app-shell";
+import { dateGroup } from "@/components/inbox/message-list";
 import type { MailFolder, Mailbox, MailMessage, MailSummary, Role } from "@/lib/types";
 
 import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
 
-beforeEach(() => resetNavigation("/inbox"));
+beforeEach(() => {
+  resetNavigation("/inbox");
+  localStorage.clear(); // the inbox keeps its layout there
+});
 
 const MAILBOX: Mailbox = {
   id: "m1",
@@ -31,9 +35,12 @@ const MAILBOX: Mailbox = {
 };
 
 const FOLDERS: MailFolder[] = [
-  { id: "f1", account_id: "m1", name: "INBOX", role: "inbox", unread: 2 },
-  { id: "f2", account_id: "m1", name: "Sent", role: "sent", unread: 0 },
+  { id: "f1", account_id: "m1", name: "Inbox", role: "inbox", unread: 2, total: 3 },
+  { id: "f2", account_id: "m1", name: "Sent", role: "sent", unread: 0, total: 1 },
 ];
+
+const PRIYA = { name: "Priya Patel", address: "priya@client.example" };
+const BEN = { name: "Ben", address: "ben@client.example" };
 
 function summary(overrides: Partial<MailSummary> = {}): MailSummary {
   return {
@@ -51,21 +58,22 @@ function summary(overrides: Partial<MailSummary> = {}): MailSummary {
     answered: false,
     has_attachments: true,
     ai_label: null,
+    size: 4096,
+    to_preview: [{ name: "Sales", address: "sales@acme.example" }],
+    to_count: 1,
     ...overrides,
   };
 }
 
-const PRIYA = { name: "Priya Patel", address: "priya@client.example" };
-
 function message(overrides: Partial<MailMessage> = {}): MailMessage {
   return {
     ...summary(),
-    folder: "INBOX",
+    folder: "Inbox",
     to: [{ name: "Sales", address: "sales@acme.example" }],
     cc: [],
     reply_to: [],
     reply_recipients: { to: [PRIYA], cc: [] },
-    reply_all_recipients: { to: [PRIYA], cc: [{ name: "Ben", address: "ben@client.example" }] },
+    reply_all_recipients: { to: [PRIYA], cc: [BEN] },
     sent_at: "2026-12-20T09:29:00Z",
     body_text: "Please find the invoice attached.",
     body_html: '<p>Please find the invoice attached.</p><img src="https://track.example/open.gif">',
@@ -90,8 +98,7 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailb
         summary({ id: "msg2", from_name: "Ben", subject: "Lunch?", seen: true, flagged: true, has_attachments: false }),
       ],
       total: 2,
-      page: 1,
-      page_size: 50,
+      next_cursor: null,
     },
   }));
   server.on("GET", "/inbox/messages/msg1", () => ({ json: current }));
@@ -110,6 +117,11 @@ const patches = (server: ReturnType<typeof fakeApi>) =>
   server.calls.filter((c) => c.method === "PATCH").map((c) => c.body);
 const replies = (server: ReturnType<typeof fakeApi>) =>
   server.calls.filter((c) => c.method === "POST").map((c) => c.body);
+/** A message's row in the list, found by its text. */
+const findRow = async (name: RegExp) =>
+  within(await screen.findByRole("list", { name: "Messages" })).getByRole("button", { name });
+const messageActions = () => screen.getByRole("group", { name: "Message actions" });
+const layout = () => JSON.parse(localStorage.getItem("inbox-layout") ?? "{}") as Record<string, unknown>;
 
 describe("master inbox", () => {
   it("lists every inbox, and searches and filters through the URL", async () => {
@@ -117,12 +129,15 @@ describe("master inbox", () => {
     renderWithAuth(<InboxPage />);
     const user = userEvent.setup();
 
-    const rows = within(await screen.findByRole("list", { name: "Messages" })).getAllByRole("button");
-    expect(rows[0]).toHaveTextContent("Unread: Priya Patel");
-    expect(within(rows[0]).getByRole("img", { name: "Has attachments" })).toBeInTheDocument();
-    expect(rows[1]).not.toHaveTextContent("Unread");
-    expect(within(rows[1]).getByRole("img", { name: "Flagged" })).toBeInTheDocument();
+    const invoice = await findRow(/Invoice 42/);
+    expect(invoice).toHaveTextContent("Unread: Priya Patel");
+    expect(within(invoice).getByRole("img", { name: "Has attachments" })).toBeInTheDocument();
+    const lunch = await findRow(/Lunch\?/);
+    expect(lunch).not.toHaveTextContent("Unread");
+    expect(within(lunch).getByRole("img", { name: "Flagged" })).toBeInTheDocument();
     expect(server.calls.find((c) => c.path === "/inbox/messages")?.query.toString()).toBe("");
+    expect(screen.getByText("Items: 2 · Unread: 2")).toBeInTheDocument();
+    expect(screen.getByText("All mailboxes up to date")).toBeInTheDocument();
 
     const folders = screen.getByRole("navigation", { name: "Folders" });
     expect(within(folders).getByRole("button", { name: "All inboxes 2 unread" })).toHaveAttribute(
@@ -133,12 +148,139 @@ describe("master inbox", () => {
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?folder=f2", { scroll: false });
     await user.type(screen.getByRole("searchbox", { name: "Search mail" }), "invoice{Enter}");
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?q=invoice", { scroll: false });
-    await user.click(screen.getByRole("button", { name: "Unread" }));
+    await user.click(within(screen.getByRole("group", { name: "Show" })).getByRole("button", { name: "Unread" }));
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?unread=1", { scroll: false });
-    await user.click(rows[1]);
+    await user.click(lunch);
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
     // No reply has an AI label, so there is nothing to filter by.
     expect(screen.queryByRole("combobox", { name: "AI label" })).not.toBeInTheDocument();
+  });
+
+  it("shows each mailbox's folders as a tree in Outlook's order, below the favorites", async () => {
+    const server = inboxApi();
+    server.on("GET", "/inbox/accounts", {
+      json: [
+        MAILBOX,
+        { ...MAILBOX, id: "m2", display_name: "Support", email_address: "support@acme.example", status: "auth_failed" },
+      ],
+    });
+    server.on("GET", "/inbox/folders", {
+      json: [
+        ...FOLDERS,
+        { id: "f3", account_id: "m1", name: "Projects/Alpha", role: "other", unread: 1, total: 4 },
+        { id: "f4", account_id: "m1", name: "Projects", role: "other", unread: 0, total: 0 },
+        { id: "f5", account_id: "m1", name: "Drafts", role: "drafts", unread: 0, total: 2 },
+        { id: "f6", account_id: "m2", name: "Inbox", role: "inbox", unread: 3, total: 3 },
+      ],
+    });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    const sales = await screen.findByRole("group", { name: "Sales" });
+    await waitFor(() =>
+      expect(within(sales).getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "Sales",
+        "Inbox2 unread",
+        "Drafts2 items",
+        "Sent",
+        "Projects",
+        "Alpha1 unread",
+      ]),
+    );
+    // Two mailboxes: each row says which one it is in.
+    expect(await findRow(/Invoice 42/)).toHaveTextContent("Sales");
+
+    // A mailbox that can't sign in is marked, and its folders fold away, and stay folded.
+    const support = screen.getByRole("group", { name: /Support/ });
+    expect(within(support).getByRole("img", { name: "Can't sign in" })).toBeInTheDocument();
+    expect(screen.getByText("Support can't sign in")).toBeInTheDocument();
+    await user.click(within(support).getByRole("button", { name: /Support/ }));
+    expect(within(support).queryByRole("button", { name: /Inbox/ })).not.toBeInTheDocument();
+    expect(layout().closed).toEqual(["m2"]);
+
+    // Favorites: unread mail in every inbox, and flagged mail in every folder.
+    const nav = screen.getByRole("navigation", { name: "Folders" });
+    await user.click(within(nav).getByRole("button", { name: /^Unread/ }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?unread=1", { scroll: false });
+    await user.click(within(nav).getByRole("button", { name: "Flagged" }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?scope=all&flagged=1", { scroll: false });
+
+    // Narrowed to icons, it keeps the favorites.
+    await user.click(within(nav).getByRole("button", { name: "Narrow the folder pane" }));
+    expect(within(nav).queryByRole("group")).not.toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: "All inboxes, 5 unread" })).toBeInTheDocument();
+    expect(layout().railed).toBe(true);
+  });
+
+  it("shows flagged mail from every folder, and sent mail by who it went to", async () => {
+    resetNavigation("/inbox", "scope=all&flagged=1");
+    const server = inboxApi();
+    server.on("GET", "/inbox/messages", {
+      json: {
+        items: [
+          summary({ id: "msg3", folder_id: "f2", seen: true, flagged: true, subject: "Quote", to_preview: [PRIYA, BEN], to_count: 4 }),
+        ],
+        total: 1,
+        next_cursor: null,
+      },
+    });
+    renderWithAuth(<InboxPage />);
+
+    expect(await findRow(/Quote/)).toHaveTextContent("To: Priya Patel, Ben +2");
+    const query = server.calls.find((c) => c.path === "/inbox/messages")?.query;
+    expect(Object.fromEntries(query ?? [])).toEqual({ scope: "all", flagged: "true" });
+    expect(screen.getByRole("heading", { name: "Flagged" })).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Folders" });
+    expect(within(nav).getByRole("button", { name: "Flagged" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("combobox", { name: "Search in" })).toHaveTextContent("All mailboxes");
+    expect(screen.getByText("Items: 1")).toBeInTheDocument(); // no unread count for a filter
+  });
+
+  it("names Outlook's date groups", () => {
+    const now = new Date(2026, 11, 24, 9); // a Thursday
+    const group = (day: number, month = 11) => dateGroup(new Date(2026, month, day, 8).toISOString(), now);
+    expect([25, 24, 23, 22, 21, 20, 14, 13].map((day) => group(day))).toEqual([
+      "Today",
+      "Today",
+      "Yesterday",
+      "Tuesday",
+      "Monday",
+      "Last week",
+      "Last week",
+      "Earlier this month",
+    ]);
+    expect([group(30, 10), group(31, 9)]).toEqual(["Last month", "Older"]);
+  });
+
+  it("groups the list by date, loads more as it scrolls, and sorts it", async () => {
+    const server = inboxApi();
+    const today = new Date().toISOString();
+    const longAgo = new Date(Date.now() - 400 * 86_400_000).toISOString();
+    server.on("GET", "/inbox/messages", (_body, url) => ({
+      json:
+        url.searchParams.get("cursor") === "c1"
+          ? { items: [summary({ id: "msg3", subject: "Old news", received_at: longAgo, seen: true })], total: 3, next_cursor: null }
+          : {
+              items: [summary({ received_at: today }), summary({ id: "msg2", subject: "Lunch?", received_at: today, seen: true })],
+              total: 3,
+              next_cursor: "c1",
+            },
+    }));
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    const list = await screen.findByRole("list", { name: "Messages" });
+    expect(within(list).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Today"]);
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await within(list).findByRole("button", { name: /Old news/ })).toBeInTheDocument();
+    expect(within(list).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Today", "Older"]);
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    expect(server.calls.filter((c) => c.path === "/inbox/messages").map((c) => c.query.get("cursor"))).toEqual([null, "c1"]);
+    expect(screen.getByText("Items: 3 · Unread: 2")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Sort by date, newest on top" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "From" }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?sort=from&order=asc", { scroll: false });
   });
 
   it("shows a reply's AI label and summary, and filters by label", async () => {
@@ -153,13 +295,12 @@ describe("master inbox", () => {
       }),
     );
     server.on("GET", "/inbox/messages", {
-      json: { items: [summary({ seen: true, ai_label: "meeting_request" })], total: 1, page: 1, page_size: 50 },
+      json: { items: [summary({ seen: true, ai_label: "meeting_request" })], total: 1, next_cursor: null },
     });
     renderWithAuth(<InboxPage />);
     const user = userEvent.setup();
 
-    const rows = within(await screen.findByRole("list", { name: "Messages" })).getAllByRole("button");
-    expect(rows[0]).toHaveTextContent("Meeting request");
+    expect(await findRow(/Invoice 42/)).toHaveTextContent("Meeting request");
     expect(server.calls.find((c) => c.path === "/inbox/messages")?.query.get("label")).toBe("meeting_request");
     const box = await screen.findByRole("region", { name: "AI summary" });
     expect(box).toHaveTextContent("AI summary, may be inaccurate");
@@ -179,10 +320,11 @@ describe("master inbox", () => {
     expect(screen.queryByRole("region", { name: "AI summary" })).not.toBeInTheDocument();
   });
 
-  it("asks the API for the folder, search and filters in the URL", async () => {
-    resetNavigation("/inbox", "folder=f1&q=invoice&unread=1&flagged=1&page=2");
+  it("asks the API for the folder, search, filter and sort in the URL", async () => {
+    resetNavigation("/inbox", "folder=f1&q=invoice&unread=1&sort=from&order=asc&page=2");
     const server = inboxApi();
     renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
 
     expect(await screen.findByRole("list", { name: "Messages" })).toBeInTheDocument();
     const query = server.calls.find((c) => c.path === "/inbox/messages")?.query;
@@ -190,11 +332,25 @@ describe("master inbox", () => {
       folder_id: "f1",
       q: "invoice",
       unread: "true",
-      flagged: "true",
-      page: "2",
+      sort: "from",
+      order: "asc",
     });
     expect(screen.getByRole("searchbox", { name: "Search mail" })).toHaveValue("invoice");
-    expect(screen.getByRole("button", { name: "Unread" })).toHaveAttribute("aria-pressed", "true");
+    const show = screen.getByRole("group", { name: "Show" });
+    expect(within(show).getByRole("button", { name: "Unread" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Sort by from, a on top" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Search results" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Today" })).not.toBeInTheDocument(); // dates group only by date
+
+    await user.click(within(show).getByRole("button", { name: "Has attachments" }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?folder=f1&q=invoice&sort=from&order=asc&attachments=1", {
+      scroll: false,
+    });
+    await user.click(screen.getByRole("combobox", { name: "Search in" }));
+    await user.click(await screen.findByRole("option", { name: "All mailboxes" }));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?folder=f1&q=invoice&unread=1&sort=from&order=asc&scope=all", {
+      scroll: false,
+    });
   });
 
   it("marks a message read on opening, and shows its HTML sandboxed without remote images", async () => {
@@ -205,7 +361,8 @@ describe("master inbox", () => {
 
     expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
     await waitFor(() => expect(patches(server)).toEqual([{ seen: true }]));
-    expect(await screen.findByRole("button", { name: "Mark unread" })).toBeInTheDocument();
+    expect(await within(messageActions()).findByRole("button", { name: "Mark unread" })).toBeEnabled();
+    expect(await findRow(/Invoice 42/)).not.toHaveTextContent("Unread");
 
     const frame = screen.getByTitle("Message");
     expect(frame).toHaveAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
@@ -214,11 +371,32 @@ describe("master inbox", () => {
     expect(screen.getByTitle("Message").getAttribute("srcdoc")).toContain("img-src data: https: http:;");
 
     // Marking it unread sticks: it is not marked read again.
-    await user.click(screen.getByRole("button", { name: "Mark unread" }));
-    expect(await screen.findByRole("button", { name: "Mark read" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Flag" }));
-    expect(await screen.findByRole("button", { name: "Unflag" })).toHaveAttribute("aria-pressed", "true");
-    expect(patches(server)).toEqual([{ seen: true }, { seen: false }, { flagged: true }]);
+    await user.click(within(messageActions()).getByRole("button", { name: "Mark unread" }));
+    expect(await within(messageActions()).findByRole("button", { name: "Mark read" })).toBeInTheDocument();
+    expect(await findRow(/Invoice 42/)).toHaveTextContent("Unread");
+    await user.click(within(messageActions()).getByRole("button", { name: "Flag" }));
+    expect(await within(messageActions()).findByRole("button", { name: "Unflag" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await waitFor(() => expect(patches(server)).toEqual([{ seen: true }, { seen: false }, { flagged: true }]));
+  });
+
+  it("flags and marks a row from its own buttons, and puts it back if that fails", async () => {
+    const server = inboxApi("analyst", message({ seen: true }));
+    server.on("PATCH", "/inbox/messages/msg2", { status: 503, json: { detail: "Couldn't reach mail.acme.example." } });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    const invoice = (await findRow(/Invoice 42/)).closest("li")!;
+    await user.click(within(invoice).getByRole("button", { name: "Flag" }));
+    expect(await within(invoice).findByRole("img", { name: "Flagged" })).toBeInTheDocument();
+    await waitFor(() => expect(patches(server)).toEqual([{ flagged: true }]));
+
+    const lunch = (await findRow(/Lunch\?/)).closest("li")!;
+    await user.click(within(lunch).getByRole("button", { name: "Mark unread" }));
+    expect(await screen.findByText("Couldn't reach mail.acme.example.")).toBeInTheDocument();
+    expect(within(lunch).getByRole("button", { name: /Lunch\?/ })).not.toHaveTextContent("Unread");
   });
 
   it("lets viewers read without marking or changing anything", async () => {
@@ -228,9 +406,11 @@ describe("master inbox", () => {
 
     expect(await screen.findByText("Plain words.")).toBeInTheDocument();
     expect(screen.queryByTitle("Message")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Message actions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Mark read" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Flag" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
     expect(patches(server)).toEqual([]);
   });
 
@@ -240,9 +420,11 @@ describe("master inbox", () => {
     renderWithAuth(<InboxPage />);
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("button", { name: "Reply all" }));
+    const pane = await screen.findByRole("article", { name: "Message" });
+    await user.click(await within(pane).findByRole("button", { name: "Reply all" }));
     const form = screen.getByRole("form", { name: "Reply all" });
     expect(form).toHaveTextContent("ToPriya Patel <priya@client.example>CcBen <ben@client.example>");
+    expect(within(messageActions()).getByRole("button", { name: "Reply all" })).toBeDisabled();
     const send = within(form).getByRole("button", { name: "Send" });
     expect(send).toBeDisabled();
     await user.type(within(form).getByRole("textbox", { name: "Your reply" }), "Paid, thanks.");
@@ -251,8 +433,8 @@ describe("master inbox", () => {
     expect(await screen.findByText("Reply sent.")).toBeInTheDocument();
     expect(replies(server)).toEqual([{ body: "Paid, thanks.", reply_all: true }]);
     expect(screen.queryByRole("form")).not.toBeInTheDocument();
-    const rows = within(screen.getByRole("list", { name: "Messages" })).getAllByRole("button");
-    await waitFor(() => expect(within(rows[0]).getByRole("img", { name: "Replied" })).toBeInTheDocument());
+    const row = await findRow(/Invoice 42/);
+    await waitFor(() => expect(within(row).getByRole("img", { name: "Replied" })).toBeInTheDocument());
   });
 
   it("keeps the reply when sending fails", async () => {
@@ -266,8 +448,10 @@ describe("master inbox", () => {
     const user = userEvent.setup();
 
     // Reply all would add no one, so only Reply is offered.
-    await user.click(await screen.findByRole("button", { name: "Reply" }));
-    expect(screen.queryByRole("button", { name: "Reply all" })).not.toBeInTheDocument();
+    const pane = await screen.findByRole("article", { name: "Message" });
+    await user.click(await within(pane).findByRole("button", { name: "Reply" }));
+    expect(within(pane).queryByRole("button", { name: "Reply all" })).not.toBeInTheDocument();
+    expect(within(messageActions()).getByRole("button", { name: "Reply all" })).toBeDisabled();
     const box = screen.getByRole("textbox", { name: "Your reply" });
     await user.type(box, "Paid.");
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -285,7 +469,9 @@ describe("master inbox", () => {
     expect(
       await screen.findByText("Sales was connected without an SMTP server, so it can only read mail."),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+    const pane = screen.getByRole("article", { name: "Message" });
+    expect(within(pane).queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+    expect(within(messageActions()).getByRole("button", { name: "Reply" })).toBeDisabled();
   });
 
   it("lets a Google mailbox reply without an SMTP server", async () => {
@@ -293,7 +479,8 @@ describe("master inbox", () => {
     inboxApi("analyst", message({ seen: true }), { ...MAILBOX, provider: "google", smtp_host: null, smtp_port: null });
     renderWithAuth(<InboxPage />);
 
-    expect(await screen.findByRole("button", { name: "Reply" })).toBeInTheDocument();
+    const pane = await screen.findByRole("article", { name: "Message" });
+    expect(await within(pane).findByRole("button", { name: "Reply" })).toBeInTheDocument();
   });
 
   it("downloads an attachment, and shows why one can't be", async () => {
@@ -318,12 +505,68 @@ describe("master inbox", () => {
     expect(click).toHaveBeenCalledOnce();
   });
 
+  it("opens messages with Enter or a double-click when the reading pane is off, and keeps the layout", async () => {
+    inboxApi("analyst", message({ seen: true }));
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "View" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Off" }));
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Compact" }));
+    expect(layout()).toMatchObject({ pane: "off", density: "compact" });
+    expect(screen.queryByRole("separator", { name: "Resize the message list" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Please find the invoice attached.")).not.toBeInTheDocument(); // no preview line
+
+    const invoice = await findRow(/Invoice 42/);
+    await user.click(invoice);
+    expect(invoice).toHaveAttribute("aria-current", "true");
+    expect(navigation.replace).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg1", { scroll: false });
+    await user.dblClick(await findRow(/Lunch\?/));
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
+
+    // The folder pane resizes from the keyboard too.
+    const splitter = screen.getByRole("separator", { name: "Resize the folder pane" });
+    splitter.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(splitter).toHaveAttribute("aria-valuenow", "240");
+    expect(layout().folderWidth).toBe(240);
+  });
+
+  it("works from the keyboard", async () => {
+    resetNavigation("/inbox", "message=msg1");
+    const server = inboxApi("analyst", message({ seen: true }));
+    server.on("POST", "/inbox/accounts/sync", { json: { queued: 1 } });
+    renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
+    await user.keyboard("{ArrowDown}");
+    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
+    await user.keyboard("{Control>}u{/Control}{Insert}");
+    await waitFor(() => expect(patches(server)).toEqual([{ seen: false }, { flagged: true }]));
+
+    await user.keyboard("{F9}");
+    expect(await screen.findByText("Checking for new mail…")).toBeInTheDocument();
+    expect(server.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/inbox/accounts/sync"]);
+    expect(screen.getByRole("button", { name: "Check for new mail" })).toBeDisabled();
+
+    await user.keyboard("?");
+    expect(await screen.findByRole("dialog", { name: "Keyboard shortcuts" })).toHaveTextContent("Ctrl+Shift+R");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.keyboard("{Control>}r{/Control}");
+    expect(await screen.findByRole("form", { name: "Reply" })).toBeInTheDocument();
+  });
+
   it("explains an empty inbox", async () => {
     const server = fakeApi();
     server.on("GET", "/auth/me", { json: me("viewer") });
     server.on("GET", "/inbox/accounts", { json: [{ ...MAILBOX, has_access: false, can_manage: false }] });
     server.on("GET", "/inbox/folders", { json: [] });
-    server.on("GET", "/inbox/messages", { json: { items: [], total: 0, page: 1, page_size: 50 } });
+    server.on("GET", "/inbox/messages", { json: { items: [], total: 0, next_cursor: null } });
     renderWithAuth(<InboxPage />);
 
     expect(await screen.findByText("No mailbox is shared with you")).toBeInTheDocument();

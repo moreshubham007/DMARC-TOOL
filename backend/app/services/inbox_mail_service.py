@@ -13,9 +13,9 @@ import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Literal, Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.crypto import DecryptionError
@@ -38,13 +38,13 @@ from app.inbox.imap_client import (
 )
 from app.inbox.mime import find_attachment
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
-from app.inbox.sync import ROLE_ORDER
-from app.schemas.analytics import Page
+from app.inbox.sync import ROLE_ORDER, claim_due_accounts
 from app.schemas.inbox import (
     AddressOut,
     AttachmentOut,
     FolderOut,
     MessageOut,
+    MessagePage,
     MessageSummaryOut,
     RecipientsOut,
     ReplyOut,
@@ -61,6 +61,15 @@ logger = logging.getLogger(__name__)
 DOWNLOAD_LIMIT = 50 * 1024 * 1024
 MAX_SEARCH_TERMS = 8
 REPLIES_PER_HOUR = 60  # per mailbox
+SYNCS_PER_MINUTE = 6  # per member: each one signs in to every mailbox they may read
+TO_PREVIEW = 3  # To addresses in a list row
+Sort = Literal["date", "from", "subject", "size"]
+SORTS: dict[str, Any] = {
+    "date": InboxMessage.received_at,
+    "from": func.lower(func.coalesce(InboxMessage.from_name, InboxMessage.from_address, "")),
+    "subject": func.lower(func.coalesce(InboxMessage.subject, "")),
+    "size": InboxMessage.size,
+}
 _TERM = re.compile(r"[\w@.+-]+")
 
 
@@ -76,6 +85,7 @@ FlagPush = Callable[[uuid.UUID, list[str]], None]  # copies changed marks to the
 MailSender = Callable[[InboxAccount, list[str], bytes], list[str]]
 # After a reply went out: its copy in Sent and the answered mark, on the mail server.
 ReplyFiler = Callable[[uuid.UUID, reply_mail.Reply], None]
+SyncQueue = Callable[[list[uuid.UUID]], None]  # starts the syncs of mailboxes just leased
 
 
 def queue_flag_push(message_id: uuid.UUID, fields: list[str]) -> None:
@@ -103,6 +113,24 @@ def queue_reply_filing(message_id: uuid.UUID, sent: reply_mail.Reply) -> None:
         logger.warning("Could not queue filing a reply in Sent", exc_info=True)
 
 
+def queue_syncs(account_ids: list[uuid.UUID]) -> None:
+    from app.workers.celery_app import MAILSYNC_QUEUE, SYNC_MAILBOX_TASK_NAME, celery_app
+
+    for account_id in account_ids:
+        try:
+            celery_app.send_task(
+                SYNC_MAILBOX_TASK_NAME, args=[str(account_id)], queue=MAILSYNC_QUEUE
+            )
+        except Exception:  # its lease runs out and beat syncs it then
+            logger.warning("Could not queue a mailbox sync", exc_info=True)
+
+
+def request_sync(db: Session, ctx: OrgContext, limiter: RateLimiter) -> list[uuid.UUID]:
+    """Lease every mailbox the member may read for a sync now, not within the minute."""
+    limiter.hit("inbox-sync", str(ctx.user.id), limit=SYNCS_PER_MINUTE, window_seconds=60)
+    return claim_due_accounts(db, only=granted_accounts(db, ctx))
+
+
 def search_query(text: str) -> str | None:
     """Every word typed as a prefix (to_tsquery syntax), so "inv" finds "invoice"."""
     terms = [t for t in (w.strip("@.+-_") for w in _TERM.findall(text.lower())) if t]
@@ -111,20 +139,28 @@ def search_query(text: str) -> str | None:
 
 def list_folders(db: Session, ctx: OrgContext) -> list[FolderOut]:
     granted = granted_accounts(db, ctx)
-    unread = (
-        select(InboxMessage.folder_id, func.count().label("unread"))
+    counts = (
+        select(
+            InboxMessage.folder_id,
+            func.count().label("total"),
+            func.count().filter(InboxMessage.seen.is_(False)).label("unread"),
+        )
         .where(
             InboxMessage.organization_id == ctx.organization.id,
             InboxMessage.account_id.in_(granted),
-            InboxMessage.seen.is_(False),
         )
         .group_by(InboxMessage.folder_id)
         .subquery()
     )
     rows = db.execute(
-        select(InboxFolder, InboxAccount.email_address, func.coalesce(unread.c.unread, 0))
+        select(
+            InboxFolder,
+            InboxAccount.email_address,
+            func.coalesce(counts.c.unread, 0),
+            func.coalesce(counts.c.total, 0),
+        )
         .join(InboxAccount, InboxAccount.id == InboxFolder.account_id)
-        .outerjoin(unread, unread.c.folder_id == InboxFolder.id)
+        .outerjoin(counts, counts.c.folder_id == InboxFolder.id)
         .where(
             InboxFolder.organization_id == ctx.organization.id,
             InboxFolder.account_id.in_(granted),
@@ -132,9 +168,27 @@ def list_folders(db: Session, ctx: OrgContext) -> list[FolderOut]:
     ).all()
     rows = sorted(rows, key=lambda r: (r[1], ROLE_ORDER[r[0].role], r[0].display_name.lower()))
     return [
-        FolderOut(id=f.id, account_id=f.account_id, name=f.display_name, role=f.role, unread=n)
-        for f, _, n in rows
+        FolderOut(
+            id=f.id, account_id=f.account_id, name=f.display_name, role=f.role, unread=n, total=t
+        )
+        for f, _, n, t in rows
     ]
+
+
+def _cursor(value: str | None, sort: str) -> tuple[datetime, uuid.UUID] | int:
+    """Where the next items start: after a (received_at, id) by date, else an offset."""
+    if not value:
+        return 0
+    try:
+        if sort == "date" and "|" in value:
+            moment, _, ident = value.partition("|")
+            when = datetime.fromisoformat(moment)
+            if when.tzinfo is None:
+                raise ValueError("no time zone")
+            return when, uuid.UUID(ident)
+        return max(0, int(value))
+    except ValueError as exc:
+        raise ValidationError("The list changed since it was loaded. Reload it.") from exc
 
 
 def list_messages(
@@ -142,14 +196,22 @@ def list_messages(
     ctx: OrgContext,
     *,
     folder_id: uuid.UUID | None = None,
+    everywhere: bool = False,
     q: str | None = None,
     unread: bool = False,
     flagged: bool = False,
+    has_attachments: bool = False,
     label: AiLabel | None = None,
-    page: int = 1,
+    sort: Sort = "date",
+    ascending: bool = False,
+    cursor: str | None = None,
     page_size: int = 50,
-) -> Page[MessageSummaryOut]:
-    """Newest first: one folder, or every Inbox the user may read."""
+) -> MessagePage:
+    """One folder; every Inbox; or, `everywhere`, every folder the user may read.
+
+    By date, `cursor` continues after the last message shown, so mail arriving or leaving in
+    the meantime never shifts what comes next. Other orders continue from an offset.
+    """
     granted = granted_accounts(db, ctx)
     filters = [
         InboxMessage.organization_id == ctx.organization.id,
@@ -165,7 +227,7 @@ def list_messages(
         ):
             raise NotFoundError("Folder not found.")
         filters.append(InboxMessage.folder_id == folder_id)
-    else:
+    elif not everywhere:
         filters.append(
             InboxMessage.folder_id.in_(
                 select(InboxFolder.id).where(
@@ -178,12 +240,20 @@ def list_messages(
         filters.append(InboxMessage.seen.is_(False))
     if flagged:
         filters.append(InboxMessage.flagged.is_(True))
+    if has_attachments:
+        filters.append(func.jsonb_array_length(InboxMessage.attachments) > 0)
     if label is not None:
         filters.append(InboxMessage.ai_label == label)
     if q and (query := search_query(q)):
         filters.append(InboxMessage.search.op("@@")(func.to_tsquery("simple", query)))
     total = db.scalar(select(func.count()).select_from(InboxMessage).where(*filters)) or 0
-    rows = db.execute(
+    after = _cursor(cursor, sort)
+    key = SORTS[sort]
+    order = [key.asc() if ascending else key.desc()]
+    if sort != "date":
+        order.append(InboxMessage.received_at.desc())
+    order.append(InboxMessage.id.asc() if ascending and sort == "date" else InboxMessage.id.desc())
+    stmt = (
         select(
             InboxMessage.id,
             InboxMessage.account_id,
@@ -199,19 +269,36 @@ def list_messages(
             InboxMessage.answered,
             (func.jsonb_array_length(InboxMessage.attachments) > 0).label("has_attachments"),
             InboxMessage.ai_label,
+            InboxMessage.size,
+            InboxMessage.to_addresses,
         )
         .join(InboxAccount, InboxAccount.id == InboxMessage.account_id)
         .where(*filters)
-        .order_by(InboxMessage.received_at.desc(), InboxMessage.id.desc())
-        .limit(page_size)
-        .offset((page - 1) * page_size)
-    ).all()
-    return Page(
-        items=[MessageSummaryOut.model_validate(dict(row._mapping)) for row in rows],
-        total=total,
-        page=page,
-        page_size=page_size,
     )
+    offset = 0
+    if isinstance(after, tuple):
+        position = tuple_(InboxMessage.received_at, InboxMessage.id)
+        stmt = stmt.where(position > tuple_(*after) if ascending else position < tuple_(*after))
+    else:
+        offset = after
+    rows = db.execute(stmt.order_by(*order).limit(page_size + 1).offset(offset)).all()
+    more, rows = len(rows) > page_size, rows[:page_size]
+    next_cursor = None
+    if more:
+        last = rows[-1]
+        next_cursor = (
+            f"{last.received_at.isoformat()}|{last.id}"
+            if sort == "date"
+            else str(offset + page_size)
+        )
+    items = [
+        MessageSummaryOut.model_validate(
+            dict(row._mapping)
+            | {"to_preview": row.to_addresses[:TO_PREVIEW], "to_count": len(row.to_addresses)}
+        )
+        for row in rows
+    ]
+    return MessagePage(items=items, total=total, next_cursor=next_cursor)
 
 
 def _readable(
@@ -256,6 +343,9 @@ def _out(message: InboxMessage, folder: InboxFolder, account: InboxAccount) -> M
         flagged=message.flagged,
         answered=message.answered,
         has_attachments=bool(message.attachments),
+        size=message.size,
+        to_preview=[AddressOut.model_validate(a) for a in message.to_addresses[:TO_PREVIEW]],
+        to_count=len(message.to_addresses),
         to=[AddressOut.model_validate(a) for a in message.to_addresses],
         cc=[AddressOut.model_validate(a) for a in message.cc_addresses],
         reply_to=[AddressOut.model_validate(a) for a in message.reply_to_addresses],

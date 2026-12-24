@@ -1,0 +1,220 @@
+"use client";
+
+import {
+  AlertTriangle,
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Flag,
+  Folder,
+  Inbox,
+  type LucideIcon,
+  Mail,
+  OctagonAlert,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Send,
+  Trash2,
+} from "lucide-react";
+import type { CSSProperties } from "react";
+
+import { Button } from "@/components/ui/button";
+import type { MailFolder, MailFolderRole, Mailbox } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+export type Favorite = "inboxes" | "unread" | "flagged";
+
+const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon]> = {
+  inbox: [0, Inbox],
+  drafts: [1, FileText],
+  sent: [2, Send],
+  archive: [3, Archive],
+  junk: [4, OctagonAlert],
+  trash: [5, Trash2],
+  other: [6, Folder],
+};
+
+/**
+ * One mailbox's folders in Outlook's order (Inbox, Drafts, Sent, Archive, Junk, Trash, then
+ * the rest A to Z), as a tree: "Projects/Alpha" goes under "Projects" when that folder exists.
+ */
+export function folderTree(folders: MailFolder[]): { folder: MailFolder; label: string; depth: number }[] {
+  const byName = new Map(folders.map((f) => [f.name, f]));
+  const parent = (f: MailFolder) => {
+    if (f.role !== "other") return undefined; // Inbox, Sent and the like stay at the top
+    const parts = f.name.split("/");
+    for (let i = parts.length - 1; i > 0; i--) {
+      const found = byName.get(parts.slice(0, i).join("/"));
+      if (found) return found;
+    }
+  };
+  const children = new Map<string | undefined, MailFolder[]>();
+  for (const f of folders) {
+    const key = parent(f)?.id;
+    children.set(key, [...(children.get(key) ?? []), f]);
+  }
+  const order = (a: MailFolder, b: MailFolder) =>
+    ROLES[a.role][0] - ROLES[b.role][0] || a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  const tree: { folder: MailFolder; label: string; depth: number }[] = [];
+  const walk = (id: string | undefined, depth: number, prefix: string) => {
+    for (const folder of (children.get(id) ?? []).sort(order)) {
+      tree.push({ folder, label: prefix ? folder.name.slice(prefix.length + 1) : folder.name, depth });
+      walk(folder.id, depth + 1, folder.name);
+    }
+  };
+  walk(undefined, 0, "");
+  return tree;
+}
+
+function FolderButton({
+  icon: Icon,
+  label,
+  count,
+  items = false,
+  depth = 0,
+  active,
+  railed = false,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  count: number;
+  items?: boolean; // count is every message, not the unread ones
+  depth?: number;
+  active: boolean;
+  railed?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "true" : undefined}
+      aria-label={railed ? (count > 0 ? `${label}, ${count} unread` : label) : undefined}
+      title={railed ? label : undefined}
+      style={railed ? undefined : { paddingLeft: `${0.5 + depth * 0.875}rem` }}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent",
+        railed && "justify-center",
+        active && "bg-accent font-medium",
+      )}
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      {!railed && (
+        <>
+          <span className="flex-1 truncate">{label}</span>
+          {count > 0 && (
+            <span className={cn("text-xs", items ? "text-muted-foreground" : "font-semibold text-primary")}>
+              {count}
+              <span className="sr-only">{items ? " items" : " unread"}</span>
+            </span>
+          )}
+        </>
+      )}
+    </button>
+  );
+}
+
+export function FolderPane({
+  mailboxes,
+  folders,
+  folderId,
+  favorite,
+  closed,
+  railed,
+  onFolder,
+  onFavorite,
+  onToggleMailbox,
+  onRail,
+  className,
+  style,
+}: {
+  mailboxes: Mailbox[];
+  folders: MailFolder[];
+  folderId: string | null;
+  favorite: Favorite | null;
+  closed: string[];
+  railed: boolean;
+  onFolder: (id: string) => void;
+  onFavorite: (favorite: Favorite) => void;
+  onToggleMailbox: (id: string) => void;
+  onRail: (railed: boolean) => void;
+  className?: string;
+  style?: CSSProperties;
+}) {
+  const inboxUnread = folders.filter((f) => f.role === "inbox").reduce((n, f) => n + f.unread, 0);
+  const favorites: [Favorite, LucideIcon, string, number][] = [
+    ["inboxes", Inbox, "All inboxes", inboxUnread],
+    ["unread", Mail, "Unread", inboxUnread],
+    ["flagged", Flag, "Flagged", 0],
+  ];
+
+  return (
+    <nav aria-label="Folders" className={cn("flex-col gap-3 overflow-y-auto p-2 text-sm", className)} style={style}>
+      <div className={cn("flex items-center", railed ? "justify-center" : "justify-between")}>
+        {!railed && <span className="px-2 text-xs font-semibold text-muted-foreground">Favorites</span>}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={railed ? "Show the folder pane" : "Narrow the folder pane"}
+          title={railed ? "Show the folder pane" : "Narrow the folder pane"}
+          onClick={() => onRail(!railed)}
+        >
+          {railed ? <PanelLeftOpen /> : <PanelLeftClose />}
+        </Button>
+      </div>
+      <div className="space-y-0.5">
+        {favorites.map(([value, icon, label, count]) => (
+          <FolderButton
+            key={value}
+            icon={icon}
+            label={label}
+            count={count}
+            railed={railed}
+            active={favorite === value}
+            onClick={() => onFavorite(value)}
+          />
+        ))}
+      </div>
+      {!railed &&
+        mailboxes.map((box) => {
+          const open = !closed.includes(box.id);
+          return (
+            <div key={box.id} role="group" aria-labelledby={`mailbox-${box.id}`}>
+              <button
+                type="button"
+                id={`mailbox-${box.id}`}
+                aria-expanded={open}
+                onClick={() => onToggleMailbox(box.id)}
+                className="flex w-full items-center gap-1 rounded-md p-1 text-left text-xs font-semibold text-muted-foreground hover:bg-accent"
+              >
+                {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
+                <span className="flex-1 truncate">{box.display_name ?? box.email_address}</span>
+                {box.status === "auth_failed" && (
+                  <AlertTriangle role="img" aria-label="Can't sign in" className="size-3.5 text-status-warning" />
+                )}
+              </button>
+              {open && (
+                <div className="space-y-0.5">
+                  {folderTree(folders.filter((f) => f.account_id === box.id)).map(({ folder, label, depth }) => (
+                    <FolderButton
+                      key={folder.id}
+                      icon={ROLES[folder.role][1]}
+                      label={label}
+                      // As in Outlook, Drafts counts what is waiting there.
+                      count={folder.role === "drafts" ? folder.total : folder.unread}
+                      items={folder.role === "drafts"}
+                      depth={depth}
+                      active={folderId === folder.id}
+                      onClick={() => onFolder(folder.id)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+    </nav>
+  );
+}

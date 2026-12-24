@@ -1,0 +1,487 @@
+"use client";
+
+import { ArrowDown, ArrowUp, Flag, Mail, MailOpen, Paperclip, Reply } from "lucide-react";
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "sonner";
+
+import { ErrorState, LoadingState } from "@/components/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useApi } from "@/hooks/use-api";
+import { api, ApiError, withQuery } from "@/lib/api";
+import { AI_LABELS } from "@/lib/format";
+import type { AiLabel, MailSummary, MessagePage } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+import type { Density } from "./layout";
+
+export type Sort = "date" | "from" | "subject" | "size";
+export type Filter = "all" | "unread" | "flagged" | "attachments";
+export type FlagChange = Partial<Pick<MailSummary, "seen" | "flagged" | "answered">>;
+type Query = Record<string, string | null>;
+
+// [name, descending, ascending]
+export const SORTS: Record<Sort, [string, string, string]> = {
+  date: ["Date", "Newest on top", "Oldest on top"],
+  from: ["From", "Z on top", "A on top"],
+  subject: ["Subject", "Z on top", "A on top"],
+  size: ["Size", "Largest on top", "Smallest on top"],
+};
+const FILTERS: [Filter, string][] = [
+  ["all", "All"],
+  ["unread", "Unread"],
+  ["flagged", "Flagged"],
+  ["attachments", "Has attachments"],
+];
+const ALL_LABELS = "all";
+
+async function pagesAfter(query: Query, page: MessagePage, count: number): Promise<MessagePage[]> {
+  const pages: MessagePage[] = [];
+  let cursor = page.next_cursor;
+  while (cursor && pages.length < count) {
+    const next = await api<MessagePage>(withQuery("/inbox/messages", { ...query, cursor }));
+    pages.push(next);
+    cursor = next.next_cursor;
+  }
+  return pages;
+}
+
+/**
+ * The list, a page at a time. Page 1 comes through useApi (cached, and reloaded by polling);
+ * when it reloads, the pages shown after it are fetched again from its new end, so no message
+ * is skipped or shown twice as mail arrives or leaves. `patch` shows a change at once.
+ */
+export function useMessageList(query: Query) {
+  const first = useApi<MessagePage>("/inbox/messages", query);
+  const key = withQuery("/inbox/messages", query);
+  const [more, setMore] = useState<{ key: string; after: MessagePage; pages: MessagePage[] }>();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [changes, setChanges] = useState<{ base?: MessagePage; rows: Record<string, FlagChange> }>({ rows: {} });
+  const page1 = first.data;
+  const extra = more?.key === key ? more : undefined;
+  const fresh = !extra || extra.after === page1; // every page shown was fetched after page 1
+  const last = extra?.pages.at(-1) ?? page1;
+  const cursor = fresh ? (last?.next_cursor ?? null) : null;
+
+  useEffect(() => {
+    if (!page1 || fresh || !extra) return;
+    let cancelled = false;
+    pagesAfter(query, page1, extra.pages.length).then(
+      (pages) => {
+        if (!cancelled) setMore({ key, after: page1, pages });
+      },
+      () => undefined, // the older pages stay until the next reload
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [page1, fresh, extra, key, query]);
+
+  const loadMore = useCallback(
+    (auto = false) => {
+      if (!page1 || !cursor || loadingMore || (auto && failed === cursor)) return;
+      const count = extra?.pages.length ?? 0;
+      setLoadingMore(true);
+      api<MessagePage>(withQuery("/inbox/messages", { ...query, cursor })).then(
+        (page) => {
+          setLoadingMore(false);
+          setMore((m) => {
+            const pages = m?.key === key && m.after === page1 ? m.pages : [];
+            // Page 1 reloaded meanwhile: the pages after it are fetched again, without this one.
+            return pages.length === count ? { key, after: page1, pages: [...pages, page] } : m;
+          });
+        },
+        (err: unknown) => {
+          setLoadingMore(false);
+          setFailed(cursor);
+          toast.error(err instanceof ApiError ? err.message : "Could not load more messages.");
+        },
+      );
+    },
+    [page1, cursor, loadingMore, failed, extra, key, query],
+  );
+
+  // A change shows until every page shown has been fetched again after it.
+  const overlay = changes.base === page1 || !fresh ? changes.rows : {};
+  const patch = useCallback(
+    (id: string, change: FlagChange) =>
+      setChanges((c) => {
+        const rows = c.base === page1 || !fresh ? c.rows : {};
+        return { base: page1, rows: { ...rows, [id]: { ...rows[id], ...change } } };
+      }),
+    [page1, fresh],
+  );
+
+  const ids = new Set<string>();
+  const rows = (page1 ? [page1, ...(extra?.pages ?? [])] : [])
+    .flatMap((p) => p.items)
+    .filter((m) => !ids.has(m.id) && Boolean(ids.add(m.id)))
+    .map((m) => (overlay[m.id] ? { ...m, ...overlay[m.id] } : m));
+
+  return {
+    rows,
+    total: page1?.total ?? null,
+    error: first.error,
+    loading: !page1 && !first.error,
+    hasMore: Boolean(last?.next_cursor),
+    loadingMore,
+    loadMore,
+    reload: first.reload,
+    patch,
+  };
+}
+
+export function sender(m: MailSummary): string {
+  return m.from_name || m.from_address || "Unknown sender";
+}
+
+function recipients(m: MailSummary): string {
+  const names = m.to_preview.map((a) => a.name || a.address).filter(Boolean).join(", ");
+  const more = m.to_count - m.to_preview.length;
+  return `To: ${names || "(no recipients)"}${more > 0 ? ` +${more}` : ""}`;
+}
+
+// Mail shows the reader's local time, as mail apps do.
+function listDate(iso: string): string {
+  const date = new Date(iso);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  }
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
+
+/** Outlook's headings: Today, Yesterday, this week's days, Last week, Earlier this month, Last month, Older. */
+export function dateGroup(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((midnight(now) - midnight(date)) / 86_400_000);
+  const sinceMonday = (now.getDay() + 6) % 7;
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days <= sinceMonday) return date.toLocaleDateString("en-GB", { weekday: "long" });
+  if (days <= sinceMonday + 7) return "Last week";
+  const months = (now.getFullYear() - date.getFullYear()) * 12 + now.getMonth() - date.getMonth();
+  if (months === 0) return "Earlier this month";
+  return months === 1 ? "Last month" : "Older";
+}
+
+function SortMenu({ sort, ascending, onSort }: { sort: Sort; ascending: boolean; onSort: (sort: Sort, ascending: boolean) => void }) {
+  const [name, desc, asc] = SORTS[sort];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" aria-label={`Sort by ${name.toLowerCase()}, ${(ascending ? asc : desc).toLowerCase()}`}>
+          {name}
+          {ascending ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+        {/* Names start A to Z, as in Outlook; dates and sizes start with the newest and largest. */}
+        <DropdownMenuRadioGroup value={sort} onValueChange={(v) => onSort(v as Sort, v === "from" || v === "subject")}>
+          {(Object.keys(SORTS) as Sort[]).map((s) => (
+            <DropdownMenuRadioItem key={s} value={s}>
+              {SORTS[s][0]}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={ascending ? "asc" : "desc"} onValueChange={(v) => onSort(sort, v === "asc")}>
+          <DropdownMenuRadioItem value="desc">{desc}</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="asc">{asc}</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function Row({
+  m,
+  active,
+  tabbable,
+  density,
+  toRecipients,
+  showMailbox,
+  canChange,
+  onSelect,
+  onOpen,
+  onChange,
+}: {
+  m: MailSummary;
+  active: boolean;
+  tabbable: boolean;
+  density: Density;
+  toRecipients: boolean;
+  showMailbox: boolean;
+  canChange: boolean;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+  onChange: (m: MailSummary, change: FlagChange) => void;
+}) {
+  return (
+    <li className="group relative border-b">
+      <button
+        type="button"
+        data-row
+        data-id={m.id}
+        tabIndex={tabbable ? 0 : -1}
+        onClick={() => onSelect(m.id)}
+        onDoubleClick={() => onOpen(m.id)}
+        aria-current={active ? "true" : undefined}
+        className={cn(
+          "relative block w-full space-y-0.5 px-3 text-left outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          density === "compact" ? "py-1.5" : "py-2.5",
+          active && "bg-accent hover:bg-accent",
+          !m.seen && "before:absolute before:inset-y-0 before:left-0 before:w-1 before:bg-primary",
+        )}
+      >
+        <span className="flex items-center gap-2 text-sm">
+          <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold")}>
+            {!m.seen && <span className="sr-only">Unread: </span>}
+            {toRecipients ? recipients(m) : sender(m)}
+          </span>
+          {showMailbox && <span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{m.mailbox}</span>}
+          <time className="shrink-0 text-xs text-muted-foreground" dateTime={m.received_at}>
+            {listDate(m.received_at)}
+          </time>
+        </span>
+        <span className="flex items-center gap-1.5 text-sm">
+          <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold text-primary")}>
+            {m.subject || "(no subject)"}
+          </span>
+          {m.ai_label && (
+            <Badge variant="secondary" className="shrink-0">
+              {AI_LABELS[m.ai_label]}
+            </Badge>
+          )}
+          {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0 text-muted-foreground" />}
+          {m.has_attachments && (
+            <Paperclip role="img" aria-label="Has attachments" className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          {m.flagged && (
+            <Flag role="img" aria-label="Flagged" className="size-3.5 shrink-0 fill-current text-status-critical" />
+          )}
+        </span>
+        {density === "comfortable" && (
+          <span className="block truncate text-xs text-muted-foreground">{m.snippet || " "}</span>
+        )}
+      </button>
+      {canChange && (
+        // Mouse shortcuts; the keyboard has Ctrl+Q, Ctrl+U and Insert.
+        <span className="absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-md bg-background shadow-xs group-hover:flex">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            tabIndex={-1}
+            aria-label={m.seen ? "Mark unread" : "Mark read"}
+            title={m.seen ? "Mark unread" : "Mark read"}
+            onClick={() => onChange(m, { seen: !m.seen })}
+          >
+            {m.seen ? <Mail /> : <MailOpen />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            tabIndex={-1}
+            aria-label={m.flagged ? "Unflag" : "Flag"}
+            title={m.flagged ? "Unflag" : "Flag"}
+            onClick={() => onChange(m, { flagged: !m.flagged })}
+          >
+            <Flag className={cn(m.flagged && "fill-current text-status-critical")} />
+          </Button>
+        </span>
+      )}
+    </li>
+  );
+}
+
+export function MessageList({
+  title,
+  list,
+  viewKey,
+  activeId,
+  onSelect,
+  onOpen,
+  canChange,
+  onChange,
+  density,
+  sort,
+  ascending,
+  onSort,
+  filter,
+  onFilter,
+  label,
+  onLabel,
+  toRecipients,
+  showMailbox,
+  searching,
+  header,
+  listRef,
+  className,
+  style,
+}: {
+  title: string;
+  list: ReturnType<typeof useMessageList>;
+  viewKey: string; // the list scrolls back to the top when this changes
+  activeId: string | null;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+  canChange: boolean;
+  onChange: (m: MailSummary, change: FlagChange) => void;
+  density: Density;
+  sort: Sort;
+  ascending: boolean;
+  onSort: (sort: Sort, ascending: boolean) => void;
+  filter: Filter;
+  onFilter: (filter: Filter) => void;
+  label: AiLabel | null;
+  onLabel: (label: AiLabel | null) => void;
+  toRecipients: (m: MailSummary) => boolean; // Sent and Drafts show who the mail is to
+  showMailbox: boolean;
+  searching: boolean;
+  header?: ReactNode;
+  listRef: Ref<HTMLUListElement>;
+  className?: string;
+  style?: CSSProperties;
+}) {
+  const { rows, hasMore, loadingMore, loadMore } = list;
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [viewKey]);
+
+  // The next page loads as the end of the list comes into view.
+  const [end, setEnd] = useState<HTMLButtonElement | null>(null);
+  const autoLoad = useEffectEvent(() => loadMore(true));
+  useEffect(() => {
+    if (!end || typeof IntersectionObserver === "undefined") return; // tests press "Load more"
+    const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && autoLoad(), {
+      rootMargin: "400px 0px",
+    });
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, [end, rows.length, loadingMore]); // observing again checks whether the end is still in view
+
+  const tabbable = rows.some((m) => m.id === activeId) ? activeId : rows[0]?.id;
+  return (
+    <section aria-label="Message list" className={cn("flex min-h-0 min-w-0 flex-col", className)} style={style}>
+      <div className="space-y-2 border-b p-3">
+        {header}
+        <div className="flex items-center gap-2">
+          <h2 className="min-w-0 flex-1 truncate font-semibold">{title}</h2>
+          <SortMenu sort={sort} ascending={ascending} onSort={onSort} />
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          <div role="group" aria-label="Show" className="flex flex-wrap gap-1">
+            {FILTERS.map(([value, text]) => (
+              <Button
+                key={value}
+                size="xs"
+                variant={filter === value ? "secondary" : "ghost"}
+                aria-pressed={filter === value}
+                onClick={() => onFilter(value)}
+              >
+                {text}
+              </Button>
+            ))}
+          </div>
+          {/* Only once replies have AI labels (AI is on for the organization). */}
+          {(label || rows.some((m) => m.ai_label)) && (
+            <Select value={label ?? ALL_LABELS} onValueChange={(v) => onLabel(v === ALL_LABELS ? null : (v as AiLabel))}>
+              <SelectTrigger size="sm" aria-label="AI label" className="ml-auto w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_LABELS}>All labels</SelectItem>
+                {(Object.keys(AI_LABELS) as AiLabel[]).map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {AI_LABELS[key]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      </div>
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+        {list.error ? (
+          <ErrorState error={list.error} onRetry={list.reload} />
+        ) : list.loading ? (
+          <LoadingState />
+        ) : rows.length === 0 ? (
+          <p className="p-6 text-center text-sm text-muted-foreground">
+            {searching || filter !== "all" || label ? "No messages match." : "No messages here."}
+          </p>
+        ) : (
+          <>
+            <ul aria-label="Messages" ref={listRef}>
+              {rows.map((m, i) => {
+                const group = sort === "date" ? dateGroup(m.received_at) : null;
+                return (
+                  <Fragment key={m.id}>
+                    {group && (i === 0 || dateGroup(rows[i - 1].received_at) !== group) && (
+                      <li className="sticky top-0 z-10 border-b bg-card px-3 py-1">
+                        <h3 className="text-xs font-semibold text-muted-foreground">{group}</h3>
+                      </li>
+                    )}
+                    <Row
+                      m={m}
+                      active={m.id === activeId}
+                      tabbable={m.id === tabbable}
+                      density={density}
+                      toRecipients={toRecipients(m)}
+                      showMailbox={showMailbox}
+                      canChange={canChange}
+                      onSelect={onSelect}
+                      onOpen={onOpen}
+                      onChange={onChange}
+                    />
+                  </Fragment>
+                );
+              })}
+            </ul>
+            {hasMore && (
+              <div className="p-2 text-center">
+                <Button ref={setEnd} variant="ghost" size="sm" disabled={loadingMore} onClick={() => loadMore()}>
+                  {loadingMore ? "Loading…" : "Load more"}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

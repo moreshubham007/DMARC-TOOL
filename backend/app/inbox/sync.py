@@ -22,7 +22,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -114,9 +114,20 @@ def _batches(items: list[int], size: int = FETCH_BATCH) -> Iterator[list[int]]:
 # --------------------------------------------------------------------------- scheduling
 
 
-def claim_due_accounts(db: Session, now: datetime | None = None) -> list[uuid.UUID]:
-    """Lease the mailboxes due for a sync. The caller queues one run for each."""
+def claim_due_accounts(
+    db: Session, now: datetime | None = None, *, only: Collection[uuid.UUID] | None = None
+) -> list[uuid.UUID]:
+    """Lease the mailboxes due for a sync, or `only` these whenever they last synced (a
+    member asked). One already syncing keeps its lease. The caller queues one run for each."""
     now = now or _now()
+    due = (
+        InboxAccount.id.in_(only)
+        if only is not None
+        else or_(
+            InboxAccount.last_synced_at.is_(None),
+            InboxAccount.last_synced_at <= now - INBOX_INTERVAL,
+        )
+    )
     ids = list(
         db.scalars(
             select(InboxAccount.id)
@@ -125,10 +136,7 @@ def claim_due_accounts(db: Session, now: datetime | None = None) -> list[uuid.UU
                 InboxAccount.status.in_(SYNCABLE),
                 Organization.status == OrganizationStatus.ACTIVE,
                 or_(InboxAccount.sync_lease_until.is_(None), InboxAccount.sync_lease_until <= now),
-                or_(
-                    InboxAccount.last_synced_at.is_(None),
-                    InboxAccount.last_synced_at <= now - INBOX_INTERVAL,
-                ),
+                due,
             )
             .order_by(InboxAccount.last_synced_at.asc().nulls_first())
             .limit(CLAIM_LIMIT)
