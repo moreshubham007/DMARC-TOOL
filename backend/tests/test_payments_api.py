@@ -198,17 +198,23 @@ def test_only_the_owner_manages_billing(
 
 
 def test_free_plan_switches_without_payment(
-    owner: TestClient, admin: TestClient, gateway: FakeRazorpay
+    owner: TestClient, admin: TestClient, gateway: FakeRazorpay, api: ApiHarness
 ) -> None:
     free = _plan(admin, "Free", 0, max_domains=1)
-    out = owner.post(
-        f"{API}/billing/checkout", json={"plan_id": free["id"], "currency": "INR"}
-    ).json()
+    admin.post(
+        f"{API}/platform/billing/discounts",
+        json={"code": "HALF", "type": "percentage", "percent_off_bp": 5000},
+    )
+    body = {"plan_id": free["id"], "currency": "INR", "discount_code": "HALF"}
+    assert owner.get(f"{API}/billing/quote", params=body).json()["discount_code"] is None
+    out = owner.post(f"{API}/billing/checkout", json=body).json()
     assert out["status"] == "switched" and out["order"] is None
     assert gateway.orders == []
     sub = owner.get(f"{API}/billing/subscription").json()
     assert sub["plan"]["name"] == "Free" and sub["current_period_end"] is None
     assert sub["usage"]["domains_limit"] == 1
+    with api.sessions() as db:  # a free plan doesn't use up the code
+        assert db.scalars(select(Discount)).one().times_redeemed == 0
 
 
 def test_customers_cannot_buy_hidden_plans(owner: TestClient, admin: TestClient) -> None:

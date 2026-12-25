@@ -7,6 +7,7 @@ import PlatformOrganizationDetailPage from "@/app/(platform)/platform/organizati
 import PlatformOrganizationsPage from "@/app/(platform)/platform/organizations/page";
 import PlatformUserDetailPage from "@/app/(platform)/platform/users/[id]/page";
 import PlatformUsersPage from "@/app/(platform)/platform/users/page";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import type { PlatformOrganization, PlatformOrganizationDetail, PlatformUser, PlatformUserDetail } from "@/lib/types";
 
 import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
@@ -17,12 +18,15 @@ function admin() {
   return { ...me(), user: { ...me().user, is_platform_admin: true } };
 }
 
+// The layout always renders the page (for instant navigation); each page guards itself.
 describe("platform admin layout gating", () => {
   it("sends anonymous visitors to login", async () => {
     fakeApi().on("GET", "/auth/me", { status: 401, json: {} });
     renderWithAuth(
       <PlatformLayout>
-        <p>secret</p>
+        <RequirePlatformAdmin>
+          <p>secret</p>
+        </RequirePlatformAdmin>
       </PlatformLayout>,
     );
     await waitFor(() =>
@@ -36,7 +40,9 @@ describe("platform admin layout gating", () => {
     fakeApi().on("GET", "/auth/me", { json: me("owner") });
     renderWithAuth(
       <PlatformLayout>
-        <p>secret</p>
+        <RequirePlatformAdmin>
+          <p>secret</p>
+        </RequirePlatformAdmin>
       </PlatformLayout>,
     );
     expect(await screen.findByText("Not available")).toBeInTheDocument();
@@ -47,7 +53,9 @@ describe("platform admin layout gating", () => {
     fakeApi().on("GET", "/auth/me", { json: admin() });
     renderWithAuth(
       <PlatformLayout>
-        <p>secret</p>
+        <RequirePlatformAdmin>
+          <p>secret</p>
+        </RequirePlatformAdmin>
       </PlatformLayout>,
     );
     expect(await screen.findByText("secret")).toBeInTheDocument();

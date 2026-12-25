@@ -2553,3 +2553,47 @@ chose all four and one shared allowance on 2026-12-25 (PROJECT_PLAN §1.2 and §
 - [ ] Not built: saved Ask AI conversations, opting one person out of the monthly email,
       explaining a single report, explanations on alerts, drafting DNS-change requests.
 - [ ] Paid plans without an "AI uses / month" limit are unlimited on Inbox Fairy's key.
+
+## Additional: Billing walkthrough fixes, and instant navigation on the platform pages (2026-12-25)
+
+An end-to-end pass through billing with a throwaway platform admin and customer: creating a
+plan and a discount, the customer's plan cards in both currencies, a quote with the code, a
+paid checkout, switching to a free plan, assigning and cancelling a plan from the platform
+pages, then archiving and deleting. It found the problems below, now fixed.
+
+### What changed
+
+- **Discount codes on free plans** (`billing_service.quote`): a plan that costs nothing
+  ignores the code. Switching to one no longer uses up one of the code's redemptions, and
+  the quote no longer says "(code …)".
+- **Plan limits** (`lib/format.ts`): `formatLimit` takes the unit's singular ("1 mailbox",
+  not "1 mailboxes"), and the new `limitLine` says what is unlimited ("Unlimited members"),
+  where the platform plan list showed a bare "Unlimited".
+- **Texts**: the switch dialog for a free plan says it starts as soon as you switch, not
+  that it starts once paid for; a cancelled plan on Settings → Billing shows the free
+  tier's limits instead of "This plan has no end date"; the platform's cancel dialog says
+  the organization drops to the free tier, not that its limits stop applying.
+- **Instant navigation on the platform pages**: the platform layout no longer holds back
+  the page while it checks the account, which Next.js flagged in development
+  ("instant-unrendered-segment"). The layout always renders the page, and each of the 9
+  platform pages wraps itself in the new `RequirePlatformAdmin`
+  (`components/require-platform-admin.tsx`), as organization pages do with `RequireOrg`.
+
+### Verification (2026-12-25)
+
+- Backend: 601 tests pass; the free plan test now enters a code and checks that
+  it isn't used up.
+- Frontend: 172 tests pass, with new ones for the limit wording, the free plan dialog, the
+  cancelled plan and the cancel dialog.
+- Browser: the whole walkthrough above, then the throwaway users, organization, plan and
+  discount were deleted. Next.js reported no errors or compile issues.
+- Paying through Razorpay Checkout was not checked: Razorpay refuses the dev `.env` test
+  keys (401 "Authentication failed") before any order is made, so the customer sees "The
+  payment provider refused the request" and nothing changes.
+
+### Known issues and follow-ups
+
+- [ ] Regenerate the Razorpay test keys (Dashboard → Test mode → API Keys), put them in
+      `.env`, then run `python -m scripts.razorpay_live_test`.
+- [ ] A cancelled subscription still counts as a subscriber in the platform plan list, and
+      it blocks deleting the plan ("1 organization(s) are on this plan"). Archiving works.

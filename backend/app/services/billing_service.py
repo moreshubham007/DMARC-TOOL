@@ -526,7 +526,7 @@ def quote(
     price = plan.prices.get(currency)
     if price is None:
         raise ValidationError(f"{plan.name} is not sold in {currency}.")
-    if not code:
+    if not code or price == 0:  # a free plan needs no code, so none is used up
         return price, None
     discount = db.scalar(select(Discount).where(Discount.code == normalize_code(code)))
     if discount is None:

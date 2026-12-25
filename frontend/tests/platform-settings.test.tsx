@@ -4,13 +4,20 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import PlatformSettingsPage from "@/app/(platform)/platform/settings/page";
 
-import { fakeApi, renderWithAuth, resetNavigation } from "./utils";
+import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
+
+/** The page shows only to a signed-in platform admin. */
+function adminApi() {
+  const server = fakeApi();
+  server.on("GET", "/auth/me", { json: { ...me(), user: { ...me().user, is_platform_admin: true } } });
+  return server;
+}
 
 describe("platform settings", () => {
   beforeEach(() => resetNavigation("/platform/settings"));
 
   it("changes the reporting address after confirming, and lists the old one as still accepted", async () => {
-    const server = fakeApi();
+    const server = adminApi();
     let current = "reports@old.example";
     let previous: string[] = [];
     server.on("GET", "/platform/reporting-address", () => ({ json: { current, previous } }));
@@ -36,7 +43,7 @@ describe("platform settings", () => {
   });
 
   it("shows the server's reason when the address is refused", async () => {
-    const server = fakeApi();
+    const server = adminApi();
     server.on("GET", "/platform/reporting-address", { json: { current: "reports@old.example", previous: [] } });
     server.on("PUT", "/platform/reporting-address", {
       status: 400,
@@ -53,7 +60,7 @@ describe("platform settings", () => {
   });
 
   it("saves Inbox Fairy AI's own key over the environment's, then removes it", async () => {
-    const server = fakeApi();
+    const server = adminApi();
     const fromEnvironment = {
       saved: false,
       environment_key: true,
@@ -97,7 +104,7 @@ describe("platform settings", () => {
   }, 15_000);
 
   it("tries a key without saving it, and shows a refused one", async () => {
-    const server = fakeApi();
+    const server = adminApi();
     server.on("GET", "/platform/reporting-address", { json: { current: "reports@old.example", previous: [] } });
     server.on("GET", "/platform/ai", {
       json: { saved: false, environment_key: false, provider: null, model: null, updated_at: null },

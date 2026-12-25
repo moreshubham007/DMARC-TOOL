@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -96,7 +97,7 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
             </div>
             <div>
               <dt className="text-muted-foreground">History</dt>
-              <dd>{formatLimit(info.usage.history_retention_days, "days")}</dd>
+              <dd>{formatLimit(info.usage.history_retention_days, "days", "day")}</dd>
             </div>
           </dl>
         ) : (
@@ -144,8 +145,8 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
               title="Cancel this subscription?"
               description={
                 <p>
-                  The organization drops back to having no plan, and its limits stop applying. Its
-                  data is untouched.
+                  The organization drops to the free tier: 1 domain, 1 member, 1 mailbox and 100
+                  AI uses a month. Its data is untouched.
                 </p>
               }
               confirmLabel="Cancel subscription"
@@ -225,7 +226,7 @@ function AddMemberForm({ organizationId, onAdded }: { organizationId: string; on
   );
 }
 
-export default function PlatformOrganizationDetailPage() {
+function PlatformOrganizationDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const org = useApi<PlatformOrganizationDetail>(`/platform/organizations/${id}`);
@@ -392,5 +393,13 @@ export default function PlatformOrganizationDetailPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformOrganizationDetailPage />
+    </RequirePlatformAdmin>
   );
 }

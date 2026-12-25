@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { Pagination } from "@/components/common";
 import { Field, FormMessage } from "@/components/form";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import {
@@ -103,7 +104,7 @@ function CreateOrganizationDialog({ onCreated }: { onCreated: () => void }) {
   );
 }
 
-export default function PlatformOrganizationsPage() {
+function PlatformOrganizationsPage() {
   const router = useRouter();
   const params = useSearchParams();
   const search = params.get("q") ?? "";
@@ -195,5 +196,13 @@ export default function PlatformOrganizationsPage() {
         </div>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformOrganizationsPage />
+    </RequirePlatformAdmin>
   );
 }

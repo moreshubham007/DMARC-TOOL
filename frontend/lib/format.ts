@@ -79,9 +79,15 @@ export function formatPrices(prices: Partial<Record<Currency, number>>): string 
   }).join(" · ");
 }
 
-/** A plan limit: null means unlimited. */
-export function formatLimit(value: number | null, unit = ""): string {
-  return value === null ? "Unlimited" : `${formatCount(value)}${unit ? ` ${unit}` : ""}`;
+/** A plan limit: null means unlimited. `one` is the unit for exactly 1, e.g. "domain". */
+export function formatLimit(value: number | null, unit = "", one = unit): string {
+  if (value === null) return "Unlimited";
+  return `${formatCount(value)}${unit ? ` ${value === 1 ? one : unit}` : ""}`;
+}
+
+/** A plan limit as a line of its own: "3 domains", "1 domain", "Unlimited domains". */
+export function limitLine(value: number | null, unit: string, one = unit): string {
+  return value === null ? `Unlimited ${unit}` : formatLimit(value, unit, one);
 }
 
 // Each one's API terms say it doesn't train on data sent through its API.

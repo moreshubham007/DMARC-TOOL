@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
 import { FormDialog } from "@/components/form-dialog";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ import {
   formatLimit,
   formatMoney,
   formatPrices,
+  limitLine,
 } from "@/lib/format";
 import type {
   BillingInterval,
@@ -407,7 +409,7 @@ const STATUS_VARIANT: Record<PlanStatus, "secondary" | "outline" | "destructive"
   archived: "destructive",
 };
 
-export default function PlatformBillingPage() {
+function PlatformBillingPage() {
   const plans = useApi<Plan[]>("/platform/billing/plans");
   const discounts = useApi<Discount[]>("/platform/billing/discounts");
 
@@ -497,12 +499,16 @@ export default function PlatformBillingPage() {
                       </span>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      <div>{formatLimit(p.max_domains, "domains")}</div>
-                      <div>{formatLimit(p.max_members, "members")}</div>
-                      <div>{formatLimit(p.max_mailboxes, "mailboxes")}</div>
-                      <div>{formatLimit(p.max_ai_summaries_per_month, "AI uses/month")}</div>
-                      <div>{formatLimit(p.max_messages_per_month, "msg/month")}</div>
-                      <div>{formatLimit(p.history_retention_days, "days history")}</div>
+                      <div>{limitLine(p.max_domains, "domains", "domain")}</div>
+                      <div>{limitLine(p.max_members, "members", "member")}</div>
+                      <div>{limitLine(p.max_mailboxes, "mailboxes", "mailbox")}</div>
+                      <div>{limitLine(p.max_ai_summaries_per_month, "AI uses/month", "AI use/month")}</div>
+                      <div>{limitLine(p.max_messages_per_month, "msg/month")}</div>
+                      <div>
+                        {p.history_retention_days === null
+                          ? "Unlimited history"
+                          : formatLimit(p.history_retention_days, "days history", "day history")}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant={STATUS_VARIANT[p.status]}>{p.status}</Badge>
@@ -654,5 +660,13 @@ export default function PlatformBillingPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformBillingPage />
+    </RequirePlatformAdmin>
   );
 }

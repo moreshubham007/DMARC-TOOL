@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { Pagination } from "@/components/common";
 import { Field, FormMessage } from "@/components/form";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { YesNo } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -98,7 +99,7 @@ function CreateUserDialog({ onCreated }: { onCreated: () => void }) {
   );
 }
 
-export default function PlatformUsersPage() {
+function PlatformUsersPage() {
   const router = useRouter();
   const params = useSearchParams();
   const search = params.get("q") ?? "";
@@ -189,5 +190,13 @@ export default function PlatformUsersPage() {
         </div>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformUsersPage />
+    </RequirePlatformAdmin>
   );
 }

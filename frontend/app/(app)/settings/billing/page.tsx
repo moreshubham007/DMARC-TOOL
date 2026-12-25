@@ -29,17 +29,20 @@ import {
 } from "@/components/ui/dialog";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
-import { CURRENCIES, CURRENCY_SYMBOL, formatCount, formatDate, formatLimit, formatMoney } from "@/lib/format";
+import {
+  CURRENCIES,
+  CURRENCY_SYMBOL,
+  formatCount,
+  formatDate,
+  formatLimit,
+  formatMoney,
+  limitLine,
+} from "@/lib/format";
 import { can } from "@/lib/permissions";
 import { loadRazorpay } from "@/lib/razorpay";
 import type { CheckoutResult, Currency, Plan, Quote, SubscriptionInfo } from "@/lib/types";
 
 const PER = { monthly: "month", yearly: "year" } as const;
-
-/** formatLimit gives a bare "Unlimited"; a plan card needs to say unlimited what. */
-function limitLine(value: number | null, unit: string): string {
-  return value === null ? `Unlimited ${unit}` : formatLimit(value, unit);
-}
 
 function isExpired(info: SubscriptionInfo | undefined): boolean {
   const end = info?.current_period_end;
@@ -57,7 +60,7 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
           {expired && info.status !== "canceled" && <Badge variant="destructive">expired</Badge>}
         </CardTitle>
         <CardDescription>
-          {!info.plan
+          {!info.plan || info.status === "canceled" // a canceled plan leaves the free tier
             ? info.usage.domains_limit === null && info.usage.ai_limit === null
               ? "Nothing is limited."
               : info.trial_ends_at
@@ -98,7 +101,7 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
           </div>
           <div>
             <dt className="text-muted-foreground">Report history</dt>
-            <dd>{formatLimit(info.usage.history_retention_days, "days")}</dd>
+            <dd>{formatLimit(info.usage.history_retention_days, "days", "day")}</dd>
           </div>
         </dl>
       </CardContent>
@@ -198,8 +201,9 @@ function ChangePlanDialog({
         <DialogHeader>
           <DialogTitle>Switch to {plan.name}</DialogTitle>
           <DialogDescription>
-            The new plan starts as soon as it is paid for. Unused time on your current plan is
-            credited.
+            {q?.price_minor === 0
+              ? "This plan is free. It starts as soon as you switch."
+              : "The new plan starts as soon as it is paid for. Unused time on your current plan is credited."}
           </DialogDescription>
         </DialogHeader>
         <FormMessage error={error ?? quote.error?.message ?? null} />
@@ -364,13 +368,13 @@ function BillingPage() {
                     {p.description && <p className="text-sm text-muted-foreground">{p.description}</p>}
                     <ul className="flex-1 space-y-1 text-sm">
                       {[
-                        limitLine(p.max_domains, "domains"),
-                        limitLine(p.max_members, "members"),
-                        limitLine(p.max_mailboxes, "mailboxes"),
-                        limitLine(p.max_ai_summaries_per_month, "AI uses a month"),
+                        limitLine(p.max_domains, "domains", "domain"),
+                        limitLine(p.max_members, "members", "member"),
+                        limitLine(p.max_mailboxes, "mailboxes", "mailbox"),
+                        limitLine(p.max_ai_summaries_per_month, "AI uses a month", "AI use a month"),
                         p.history_retention_days === null
                           ? "Unlimited report history"
-                          : `${formatLimit(p.history_retention_days, "days")} of report history`,
+                          : `${formatLimit(p.history_retention_days, "days", "day")} of report history`,
                       ].map((line) => (
                         <li key={line} className="flex items-center gap-2">
                           <Check className="size-4 text-muted-foreground" aria-hidden />

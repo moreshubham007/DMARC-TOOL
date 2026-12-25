@@ -4,6 +4,7 @@ import { CircleHelp, Wrench } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { StatusBadge, SupportStatusBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -104,7 +105,7 @@ function ConversationDialog({ ticket, onChanged }: { ticket: PlatformSupportTick
   );
 }
 
-export default function PlatformSupportPage() {
+function PlatformSupportPage() {
   const [showClosed, setShowClosed] = useState(false);
   const tickets = useApi<PlatformSupportTicket[]>("/platform/support/tickets", {
     include_closed: showClosed ? "true" : undefined,
@@ -172,5 +173,13 @@ export default function PlatformSupportPage() {
         </Table>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformSupportPage />
+    </RequirePlatformAdmin>
   );
 }

@@ -188,6 +188,7 @@ describe("customer billing page", () => {
     await screen.findByRole("listitem", { name: "Free" });
     await user.click(card("Free").getByRole("button", { name: "Choose" }));
     expect(await screen.findByText(/unused time on your current plan is given up/)).toBeInTheDocument();
+    expect(screen.getByText("This plan is free. It starts as soon as you switch.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Switch plan" }));
 
     expect(await screen.findByText("You are now on Free.")).toBeInTheDocument();
@@ -234,6 +235,17 @@ describe("customer billing page", () => {
     renderWithAuth(<BillingPage />);
     expect(await screen.findByText("expired")).toBeInTheDocument();
     expect(screen.getByText(/Choose a plan below to renew/)).toBeInTheDocument();
+  });
+
+  it("says a canceled plan leaves the free tier", async () => {
+    server({
+      ...onBasic,
+      status: "canceled",
+      usage: { ...onBasic.usage, domains_limit: 1, members_limit: 1, mailboxes_limit: 1 },
+    });
+    renderWithAuth(<BillingPage />);
+    expect(await screen.findByText("canceled")).toBeInTheDocument();
+    expect(screen.getByText(/^The free tier allows 1 domain/)).toBeInTheDocument();
   });
 
   it("switches to dollars, shows only plans sold in them and pays in USD", async () => {

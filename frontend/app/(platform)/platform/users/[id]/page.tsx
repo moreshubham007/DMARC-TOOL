@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmButton } from "@/components/confirm-button";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { YesNo } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -24,7 +25,7 @@ import { formatDate } from "@/lib/format";
 import { ROLE_LABELS } from "@/lib/permissions";
 import type { PlatformUserDetail } from "@/lib/types";
 
-export default function PlatformUserDetailPage() {
+function PlatformUserDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { me } = useAuth();
@@ -168,5 +169,13 @@ export default function PlatformUserDetailPage() {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformUserDetailPage />
+    </RequirePlatformAdmin>
   );
 }

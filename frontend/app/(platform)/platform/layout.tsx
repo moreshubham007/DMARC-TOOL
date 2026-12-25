@@ -1,13 +1,13 @@
 "use client";
 
-import { Building2, CreditCard, LifeBuoy, Megaphone, Settings, ShieldAlert, Users } from "lucide-react";
+import { Building2, CreditCard, LifeBuoy, Megaphone, Settings, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Suspense, useEffect } from "react";
+import { Suspense } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { BrandMark } from "@/components/common";
-import { ErrorState, LoadingState } from "@/components/states";
+import { LoadingState } from "@/components/states";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -24,49 +24,17 @@ const NAV = [
 /**
  * Separate from the (app) route group on purpose: a pure platform-admin account may
  * belong to zero organizations, so it must never depend on AppShell's "pick an
- * organization" gate. Every page here calls PlatformAdmin-only endpoints directly;
- * this layout only decides whether to show them at all.
+ * organization" gate. Every page here calls PlatformAdmin-only endpoints directly and
+ * guards itself with RequirePlatformAdmin. This shell always renders {children}, so
+ * Next.js can validate every page for instant navigation, and adds the header only
+ * for a platform admin.
  */
 function PlatformShell({ children }: { children: React.ReactNode }) {
-  const { status, me, refresh, logout } = useAuth();
+  const { me, logout } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
 
-  useEffect(() => {
-    if (status === "anonymous") router.replace(`/login?next=${encodeURIComponent(pathname)}`);
-  }, [status, pathname, router]);
-
-  if (status === "loading" || status === "anonymous") {
-    return (
-      <div className="mx-auto max-w-5xl p-8">
-        <LoadingState rows={4} label="Loading your account" />
-      </div>
-    );
-  }
-  if (status === "error" || !me) {
-    return (
-      <div className="mx-auto max-w-xl p-8">
-        <ErrorState
-          error={new Error("Could not load your account.")}
-          onRetry={() => void refresh()}
-        />
-      </div>
-    );
-  }
-  if (!me.user.is_platform_admin) {
-    return (
-      <div className="mx-auto mt-24 max-w-md space-y-3 rounded-xl border bg-card p-8 text-center">
-        <ShieldAlert className="mx-auto size-8 text-muted-foreground" aria-hidden />
-        <h1 className="text-xl font-semibold">Not available</h1>
-        <p className="text-sm text-muted-foreground">
-          This area is for platform administrators only.
-        </p>
-        <Button asChild variant="outline">
-          <Link href="/dashboard">Back to the dashboard</Link>
-        </Button>
-      </div>
-    );
-  }
+  if (!me?.user.is_platform_admin) return children;
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 

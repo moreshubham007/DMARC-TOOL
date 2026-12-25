@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { CodeValue } from "@/components/common";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -286,7 +287,7 @@ function InboxFairyAiCard() {
   );
 }
 
-export default function PlatformSettingsPage() {
+function PlatformSettingsPage() {
   const settings = useApi<ReportingAddressSettings>("/platform/reporting-address");
   return (
     <>
@@ -302,5 +303,13 @@ export default function PlatformSettingsPage() {
         <InboxFairyAiCard />
       </div>
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformSettingsPage />
+    </RequirePlatformAdmin>
   );
 }

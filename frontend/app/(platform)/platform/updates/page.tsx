@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
 import { FormDialog } from "@/components/form-dialog";
+import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { ANNOUNCEMENT_KINDS, AnnouncementKindBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -195,7 +196,7 @@ function Progress({ done, total }: { done: number; total: number }) {
   );
 }
 
-export default function PlatformUpdatesPage() {
+function PlatformUpdatesPage() {
   const updates = useApi<PlatformAnnouncement[]>("/platform/announcements");
 
   const newButton = (
@@ -288,5 +289,13 @@ export default function PlatformUpdatesPage() {
         </Table>
       )}
     </>
+  );
+}
+
+export default function Page() {
+  return (
+    <RequirePlatformAdmin>
+      <PlatformUpdatesPage />
+    </RequirePlatformAdmin>
   );
 }

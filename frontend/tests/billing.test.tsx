@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import PlatformBillingPage from "@/app/(platform)/platform/billing/page";
 import PlatformOrganizationDetailPage from "@/app/(platform)/platform/organizations/[id]/page";
-import { formatLimit, formatMoney } from "@/lib/format";
+import { formatLimit, formatMoney, limitLine } from "@/lib/format";
 import type { Discount, Plan, PlatformOrganizationDetail, SubscriptionInfo } from "@/lib/types";
 
 import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
@@ -57,6 +57,9 @@ describe("money and limit formatting", () => {
   it("calls a null limit unlimited, never blank or zero", () => {
     expect(formatLimit(null, "domains")).toBe("Unlimited");
     expect(formatLimit(10, "domains")).toBe("10 domains");
+    expect(formatLimit(1, "domains", "domain")).toBe("1 domain");
+    expect(limitLine(null, "domains")).toBe("Unlimited domains");
+    expect(limitLine(1, "mailboxes", "mailbox")).toBe("1 mailbox");
   });
 });
 
@@ -73,8 +76,9 @@ describe("platform billing page", () => {
     expect(await screen.findByText("10 domains")).toBeInTheDocument();
     expect(screen.getByText("365 days history")).toBeInTheDocument();
     expect(screen.getByText("5 mailboxes")).toBeInTheDocument();
-    // The two null limits read as "Unlimited", not as a blank or a zero.
-    expect(screen.getAllByText("Unlimited")).toHaveLength(2);
+    // Null limits read as "Unlimited" with their unit, not as a blank or a zero.
+    expect(screen.getByText("Unlimited members")).toBeInTheDocument();
+    expect(screen.getByText("Unlimited msg/month")).toBeInTheDocument();
     expect(screen.getByText("LAUNCH50")).toBeInTheDocument();
     expect(screen.getByText("50% off")).toBeInTheDocument();
     // The discount's plan name resolves from the plans list, not from the discount row.
@@ -363,6 +367,7 @@ describe("organization subscription panel", () => {
 
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Cancel subscription" }));
+    expect(await screen.findByText(/drops to the free tier/)).toBeInTheDocument();
     // The dialog's confirm button carries the same label; the last one is the dialog's.
     const buttons = await screen.findAllByRole("button", { name: "Cancel subscription" });
     await user.click(buttons[buttons.length - 1]);
