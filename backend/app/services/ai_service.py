@@ -78,15 +78,20 @@ def _row(db: Session, organization_id: uuid.UUID) -> AiSettings | None:
     return db.scalar(select(AiSettings).where(AiSettings.organization_id == organization_id))
 
 
+def used_this_month(db: Session, organization_id: uuid.UUID, now: datetime) -> int:
+    """AI uses made with Inbox Fairy's key this calendar month (UTC)."""
+    used = db.scalar(
+        select(AiUsage.summaries).where(
+            AiUsage.organization_id == organization_id, AiUsage.month == _month(now)
+        )
+    )
+    return used or 0
+
+
 def get_ai_settings(db: Session, ctx: OrgContext) -> AiSettingsOut:
     now = datetime.now(UTC)
     org_id = ctx.organization.id
     row = _row(db, org_id)
-    used = db.scalar(
-        select(AiUsage.summaries).where(
-            AiUsage.organization_id == org_id, AiUsage.month == _month(now)
-        )
-    )
     return AiSettingsOut(
         enabled=bool(row and row.enabled),
         reply_summaries=row.reply_summaries if row else True,
@@ -97,7 +102,7 @@ def get_ai_settings(db: Session, ctx: OrgContext) -> AiSettingsOut:
         model=row.model if row else None,
         has_key=bool(row and row.api_key_encrypted),
         platform_available=platform_key(db) is not None,
-        used_this_month=used or 0,
+        used_this_month=used_this_month(db, org_id, now),
         monthly_limit=_allowance(db, org_id),
         resets_at=_next_month(now),
     )

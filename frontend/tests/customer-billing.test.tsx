@@ -44,6 +44,8 @@ const onBasic: SubscriptionInfo = {
     members_limit: null,
     mailboxes_used: 0,
     mailboxes_limit: null,
+    ai_used: 12,
+    ai_limit: 100,
     max_messages_per_month: null,
     history_retention_days: 90,
   },
@@ -73,12 +75,31 @@ describe("customer billing page", () => {
 
     expect(await screen.findByText(/Paid until/)).toBeInTheDocument();
     expect(screen.getByText("1 / 2")).toBeInTheDocument(); // domains used / limit
+    expect(screen.getByText("12 / 100")).toBeInTheDocument(); // AI uses this month
     await screen.findByRole("listitem", { name: "Pro" });
     expect(card("Basic").getByText("Current plan")).toBeInTheDocument();
     expect(card("Basic").getByRole("button", { name: "Renew" })).toBeInTheDocument();
     expect(card("Pro").getByText("10 domains")).toBeInTheDocument();
     expect(card("Pro").getByText("Unlimited members")).toBeInTheDocument();
     expect(card("Free").getAllByText("Free")).toHaveLength(2); // name, and "Free" instead of ₹0
+  });
+
+  it("says the trial limits only AI uses", async () => {
+    server({
+      ...onBasic,
+      plan: null,
+      status: null,
+      current_period_end: null,
+      trial_ends_at: "2099-01-15T00:00:00Z",
+      currency: null,
+      usage: { ...onBasic.usage, domains_limit: null, ai_used: 0, ai_limit: 1000 },
+    });
+    renderWithAuth(<BillingPage />);
+
+    expect(await screen.findByText(/^Everything but AI uses is unlimited until/)).toHaveTextContent(
+      "After that the free tier allows 1 domain, 1 member, 1 mailbox and 100 AI uses a month.",
+    );
+    expect(screen.getByText("0 / 1,000")).toBeInTheDocument();
   });
 
   it("pays for an upgrade through Razorpay and confirms the signed result", async () => {

@@ -11,6 +11,7 @@ Two groups with different access:
 """
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request, Response, status
@@ -44,8 +45,8 @@ from app.schemas.billing import (
     UpdateDiscountRequest,
     UpdatePlanRequest,
 )
+from app.services import ai_service, org_service, payment_service, razorpay
 from app.services import billing_service as billing
-from app.services import org_service, payment_service, razorpay
 from app.services.errors import NotFoundError
 from app.services.org_service import OrgContext
 from app.services.permissions import Permission
@@ -327,6 +328,8 @@ def _subscription_out(db: DbSession, organization_id: uuid.UUID) -> Subscription
             members_limit=limits.max_members,
             mailboxes_used=int(mailboxes or 0),
             mailboxes_limit=limits.max_mailboxes,
+            ai_used=ai_service.used_this_month(db, organization_id, datetime.now(UTC)),
+            ai_limit=limits.max_ai_summaries_per_month,
             max_messages_per_month=limits.max_messages_per_month,
             history_retention_days=limits.history_retention_days,
         ),

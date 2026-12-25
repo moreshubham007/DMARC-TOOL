@@ -134,6 +134,8 @@ class PlanUsage(BaseModel):
     members_limit: int | None
     mailboxes_used: int
     mailboxes_limit: int | None
+    ai_used: int  # AI uses with Inbox Fairy's key this month; an own key's aren't counted
+    ai_limit: int | None
     max_messages_per_month: int | None
     history_retention_days: int | None
 

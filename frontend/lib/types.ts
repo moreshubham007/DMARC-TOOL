@@ -479,6 +479,8 @@ export interface PlanUsage {
   members_limit: number | null;
   mailboxes_used: number;
   mailboxes_limit: number | null;
+  ai_used: number; // AI uses with Inbox Fairy's key this month; an own key's aren't counted
+  ai_limit: number | null;
   max_messages_per_month: number | null;
   history_retention_days: number | null;
 }

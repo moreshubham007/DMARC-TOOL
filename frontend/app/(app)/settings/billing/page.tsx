@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/dialog";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
-import { CURRENCIES, CURRENCY_SYMBOL, formatDate, formatLimit, formatMoney } from "@/lib/format";
+import { CURRENCIES, CURRENCY_SYMBOL, formatCount, formatDate, formatLimit, formatMoney } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import { loadRazorpay } from "@/lib/razorpay";
 import type { CheckoutResult, Currency, Plan, Quote, SubscriptionInfo } from "@/lib/types";
@@ -58,11 +58,11 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
         </CardTitle>
         <CardDescription>
           {!info.plan
-            ? info.trial_ends_at
-              ? `Everything is unlimited until ${formatDate(info.trial_ends_at)}. After that the free tier allows 1 domain, 1 member and 1 mailbox.`
-              : info.usage.domains_limit === null
-                ? "Nothing is limited."
-                : "The free tier allows 1 domain, 1 member and 1 mailbox. Choose a plan below for more."
+            ? info.usage.domains_limit === null && info.usage.ai_limit === null
+              ? "Nothing is limited."
+              : info.trial_ends_at
+                ? `Everything but AI uses is unlimited until ${formatDate(info.trial_ends_at)}. After that the free tier allows 1 domain, 1 member, 1 mailbox and 100 AI uses a month.`
+                : "The free tier allows 1 domain, 1 member, 1 mailbox and 100 AI uses a month. Choose a plan below for more."
             : info.current_period_end
               ? expired
                 ? `Your paid period ended on ${formatDate(info.current_period_end)}. Choose a plan below to renew.`
@@ -71,7 +71,7 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <dl className="grid gap-4 text-sm sm:grid-cols-4">
+        <dl className="grid gap-4 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <div>
             <dt className="text-muted-foreground">Domains</dt>
             <dd>
@@ -88,6 +88,12 @@ function CurrentPlan({ info }: { info: SubscriptionInfo }) {
             <dt className="text-muted-foreground">Mailboxes</dt>
             <dd>
               {info.usage.mailboxes_used} / {formatLimit(info.usage.mailboxes_limit)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">AI uses this month</dt>
+            <dd>
+              {formatCount(info.usage.ai_used)} / {formatLimit(info.usage.ai_limit)}
             </dd>
           </div>
           <div>

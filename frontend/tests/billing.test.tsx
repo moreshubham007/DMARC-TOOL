@@ -312,6 +312,8 @@ const onPro: SubscriptionInfo = {
     members_limit: null,
     mailboxes_used: 0,
     mailboxes_limit: null,
+    ai_used: 40,
+    ai_limit: 500,
     max_messages_per_month: null,
     history_retention_days: 365,
   },
@@ -338,6 +340,7 @@ describe("organization subscription panel", () => {
     const card = await panel();
     await waitFor(() => expect(card.getByText("3 / 10")).toBeInTheDocument());
     expect(card.getByText("1 / Unlimited")).toBeInTheDocument(); // null member limit
+    expect(card.getByText("40 / 500")).toBeInTheDocument(); // AI uses this month
 
     const user = userEvent.setup();
     await user.click(card.getByRole("combobox", { name: "Assign a plan" }));
@@ -392,6 +395,8 @@ describe("organization subscription panel", () => {
           members_limit: null,
           mailboxes_used: 0,
           mailboxes_limit: null,
+          ai_used: 7,
+          ai_limit: null,
           max_messages_per_month: null,
           history_retention_days: null,
         },
@@ -400,6 +405,7 @@ describe("organization subscription panel", () => {
     renderWithAuth(<PlatformOrganizationDetailPage />);
 
     expect(await screen.findByText("No plan assigned, so nothing is limited.")).toBeInTheDocument();
+    expect(screen.getByText("7 / Unlimited")).toBeInTheDocument(); // AI uses, shown without a plan too
     expect(screen.queryByRole("button", { name: "Cancel subscription" })).not.toBeInTheDocument();
   });
 });

@@ -2476,6 +2476,9 @@ chose all four and one shared allowance on 2026-12-25 (PROJECT_PLAN §1.2 and §
   refunds it when the provider is busy, and maps AI errors to API errors.
   `run_for_member` adds the switch check and a limit of 30 AI requests an hour per person.
   Making an explanation or asking needs the new `ai:use` permission (analysts and up).
+  Settings → Billing and the platform admin's organization page show this month's AI uses
+  against the limit (`ai_used`, `ai_limit` in the subscription's usage), and their trial
+  and free tier texts say that AI uses are limited (1,000 a month in the trial, 100 after).
 - **Facts** (`services/insights_service.py`): the AI gets figures the app has worked out,
   as compact JSON between `<data>` tags, never report files. A domain's: its DNS checks,
   the `policy_guide` steps (whose "ready" the AI must not contradict), this 30 days and
@@ -2538,6 +2541,8 @@ chose all four and one shared allowance on 2026-12-25 (PROJECT_PLAN §1.2 and §
   light and dark themes: the cards, Settings → AI, billing labels and Ask AI. The dev
   server has no AI key, so every state but a real answer was checked; the monthly job ran
   against the dev database with its email kept in memory.
+- The billing follow-up: the billing, AI and platform admin tests (87) and the frontend
+  suite (171) pass; both pages were checked in the browser with throwaway organizations.
 
 ### Known issues and follow-ups
 

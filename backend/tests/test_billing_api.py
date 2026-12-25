@@ -9,10 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.database.models import Organization, User
+from app.database.models import AiUsage, Organization, User
 from app.services.billing_service import (
     EXPIRY_GRACE_DAYS,
     FREE_TIER,
+    TRIAL_MAX_AI_SUMMARIES,
     TRIAL_REMINDER_DAYS,
     apply_discount,
     send_trial_reminders,
@@ -381,6 +382,8 @@ def test_new_organization_gets_an_unlimited_trial(owner: TestClient) -> None:
     assert body["plan"] is None and body["status"] is None
     assert body["trial_ends_at"] is not None
     assert body["usage"]["domains_limit"] is None and body["usage"]["members_limit"] is None
+    assert body["usage"]["ai_used"] == 0
+    assert body["usage"]["ai_limit"] == TRIAL_MAX_AI_SUMMARIES  # AI is limited even then
     # ...and that is really unenforced, not merely displayed as null.
     for i in range(3):
         assert owner.post(f"{API}/domains", json={"domain": f"trial{i}.example"}).status_code == 201
@@ -393,8 +396,25 @@ def test_after_the_trial_the_free_tier_applies(owner: TestClient, api: ApiHarnes
     assert body["trial_ends_at"] is None
     assert body["usage"]["domains_limit"] == FREE_TIER.max_domains == 1
     assert body["usage"]["members_limit"] == FREE_TIER.max_members == 1
+    assert body["usage"]["ai_limit"] == FREE_TIER.max_ai_summaries_per_month == 100
     blocked = owner.post(f"{API}/domains", json={"domain": "two.example"})
     assert blocked.status_code == 409 and "allows 1 domain" in blocked.json()["detail"]
+
+
+def test_usage_counts_this_months_ai_uses(
+    admin: TestClient, owner: TestClient, api: ApiHarness
+) -> None:
+    this_month = datetime.now(UTC).date().replace(day=1)
+    last_month = (this_month - timedelta(days=1)).replace(day=1)
+    with api.sessions() as db:
+        org_id = db.scalars(select(Organization.id).where(Organization.name == "Acme")).one()
+        db.add(AiUsage(organization_id=org_id, month=this_month, summaries=3))
+        db.add(AiUsage(organization_id=org_id, month=last_month, summaries=7))
+        db.commit()
+
+    assert owner.get(f"{API}/billing/subscription").json()["usage"]["ai_used"] == 3
+    platform = admin.get(f"{API}/platform/organizations/{org_id}/subscription").json()
+    assert platform["usage"]["ai_used"] == 3  # the platform admin sees it too
 
 
 def test_platform_admin_organization_is_never_limited(admin: TestClient, api: ApiHarness) -> None:

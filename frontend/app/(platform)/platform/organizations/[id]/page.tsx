@@ -24,7 +24,7 @@ import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { ROLE_LABELS } from "@/lib/permissions";
-import { formatLimit, formatPrices } from "@/lib/format";
+import { formatCount, formatLimit, formatPrices } from "@/lib/format";
 import type { Plan, PlatformOrganizationDetail, Role, SubscriptionInfo } from "@/lib/types";
 
 const ROLES: Role[] = ["owner", "admin", "analyst", "viewer"];
@@ -61,8 +61,8 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
       <CardHeader>
         <CardTitle>Subscription</CardTitle>
         <CardDescription>
-          An organization with no plan has no limits. Assigning one starts enforcing its limits
-          immediately.
+          Without a plan, an organization has the free trial, then the free tier. Assigning a plan
+          starts enforcing its limits immediately.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -103,12 +103,20 @@ function SubscriptionCard({ organizationId }: { organizationId: string }) {
           <p className="text-sm text-muted-foreground">
             {!info
               ? null
-              : info.trial_ends_at
-                ? `No plan assigned. On the free trial (nothing limited) until ${formatDate(info.trial_ends_at)}.`
-                : info.usage.domains_limit === null
-                  ? "No plan assigned, so nothing is limited."
-                  : "No plan assigned, so the free tier applies: 1 domain and 1 member."}
+              : info.usage.domains_limit === null && info.usage.ai_limit === null
+                ? "No plan assigned, so nothing is limited." // a platform admin's organization
+                : info.trial_ends_at
+                  ? `No plan assigned. On the free trial until ${formatDate(info.trial_ends_at)}: only AI uses are limited.`
+                  : "No plan assigned, so the free tier applies: 1 domain, 1 member, 1 mailbox and 100 AI uses a month."}
           </p>
+        )}
+        {info && (
+          <dl className="text-sm">
+            <dt className="text-muted-foreground">AI uses this month</dt>
+            <dd>
+              {formatCount(info.usage.ai_used)} / {formatLimit(info.usage.ai_limit)}
+            </dd>
+          </dl>
         )}
         <div className="flex flex-wrap items-end gap-2">
           <div className="space-y-1.5">
