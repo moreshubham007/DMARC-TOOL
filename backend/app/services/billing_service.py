@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -132,10 +132,26 @@ def normalize_code(code: str) -> str:
 # --------------------------------------------------------------------------- plans
 
 
+# A cancelled subscription only remembers its plan: its organization is on the free tier.
+ON_PLAN = Subscription.status != SubscriptionStatus.CANCELED
+
+
+def subscriber_count(db: Session, plan_id: uuid.UUID) -> int:
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(Subscription)
+            .where(Subscription.plan_id == plan_id, ON_PLAN)
+        )
+        or 0
+    )
+
+
 def list_plans(db: Session, *, include_hidden: bool = False) -> list[tuple[Plan, int]]:
     """Plans with their subscriber count. Customers see active plans only."""
     counts = (
         select(Subscription.plan_id, func.count().label("n"))
+        .where(ON_PLAN)
         .group_by(Subscription.plan_id)
         .subquery()
     )
@@ -259,7 +275,7 @@ def update_plan(
     # interval under customers would sell a year for the price of a month.
     if interval not in (None, plan.interval):
         in_use = db.scalar(
-            select(Subscription.id).where(Subscription.plan_id == plan.id).limit(1)
+            select(Subscription.id).where(Subscription.plan_id == plan.id, ON_PLAN).limit(1)
         ) or db.scalar(select(Payment.id).where(Payment.plan_id == plan.id).limit(1))
         if in_use:
             raise ConflictError(
@@ -311,12 +327,7 @@ def delete_plan(db: Session, plan_id: uuid.UUID, *, actor: User) -> None:
     """Delete a plan nobody is subscribed to. Otherwise archive it instead: deleting a
     plan out from under a paying customer would destroy what they agreed to."""
     plan = get_plan(db, plan_id)
-    subscribers = (
-        db.scalar(
-            select(func.count()).select_from(Subscription).where(Subscription.plan_id == plan.id)
-        )
-        or 0
-    )
+    subscribers = subscriber_count(db, plan.id)
     if subscribers:
         raise ConflictError(
             f"{subscribers} organization(s) are on this plan. Archive it instead, or move "
@@ -324,6 +335,19 @@ def delete_plan(db: Session, plan_id: uuid.UUID, *, actor: User) -> None:
         )
     if db.scalar(select(Payment.id).where(Payment.plan_id == plan.id).limit(1)):
         raise ConflictError("Customers have paid for this plan. Archive it instead.")
+    # Cancelled subscriptions still point at the plan (RESTRICT), so they go with it. Their
+    # organizations stay on the free tier: without the row, an unexpired trial would restart.
+    now = datetime.now(UTC)
+    canceled = db.scalars(
+        delete(Subscription)
+        .where(Subscription.plan_id == plan.id, Subscription.status == SubscriptionStatus.CANCELED)
+        .returning(Subscription.organization_id)
+    ).all()
+    db.execute(
+        update(Organization)
+        .where(Organization.id.in_(canceled), Organization.trial_ends_at > now)
+        .values(trial_ends_at=now)
+    )
     record_audit(
         db,
         action="platform.plan_deleted",
@@ -331,7 +355,7 @@ def delete_plan(db: Session, plan_id: uuid.UUID, *, actor: User) -> None:
         actor_user_id=actor.id,
         target_type="plan",
         target_id=plan.id,
-        details={"slug": plan.slug, "name": plan.name},
+        details={"slug": plan.slug, "name": plan.name, "canceled_subscriptions": len(canceled)},
     )
     db.delete(plan)
     db.flush()

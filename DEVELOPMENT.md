@@ -2573,6 +2573,11 @@ pages, then archiving and deleting. It found the problems below, now fixed.
   that it starts once paid for; a cancelled plan on Settings → Billing shows the free
   tier's limits instead of "This plan has no end date"; the platform's cancel dialog says
   the organization drops to the free tier, not that its limits stop applying.
+- **Cancelled subscriptions** (`billing_service.ON_PLAN`): they no longer count as
+  subscribers in the platform plan list, and no longer stop a plan's billing interval from
+  changing or the plan from being deleted. Deleting a plan removes the cancelled
+  subscriptions that still point at it (the audit entry says how many). Their
+  organizations stay on the free tier: an unexpired trial is ended, not restarted.
 - **Instant navigation on the platform pages**: the platform layout no longer holds back
   the page while it checks the account, which Next.js flagged in development
   ("instant-unrendered-segment"). The layout always renders the page, and each of the 9
@@ -2581,8 +2586,9 @@ pages, then archiving and deleting. It found the problems below, now fixed.
 
 ### Verification (2026-12-25)
 
-- Backend: 601 tests pass; the free plan test now enters a code and checks that
-  it isn't used up.
+- Backend: 601 tests pass. The free plan test now enters a code and checks that it isn't
+  used up; the plan deletion test cancels the subscription, then changes the interval,
+  deletes the plan and checks the organization stays on the free tier.
 - Frontend: 172 tests pass, with new ones for the limit wording, the free plan dialog, the
   cancelled plan and the cancel dialog.
 - Browser: the whole walkthrough above, then the throwaway users, organization, plan and
@@ -2595,5 +2601,3 @@ pages, then archiving and deleting. It found the problems below, now fixed.
 
 - [ ] Regenerate the Razorpay test keys (Dashboard → Test mode → API Keys), put them in
       `.env`, then run `python -m scripts.razorpay_live_test`.
-- [ ] A cancelled subscription still counts as a subscriber in the platform plan list, and
-      it blocks deleting the plan ("1 organization(s) are on this plan"). Archiving works.

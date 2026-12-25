@@ -26,7 +26,6 @@ from app.database.models import (
     Organization,
     OrganizationMember,
     Plan,
-    Subscription,
 )
 from app.schemas.billing import (
     AssignPlanRequest,
@@ -204,10 +203,7 @@ def update_plan(
     # exclude_unset: a limit sent as null means "unlimited"; an omitted one is unchanged.
     plan = billing.update_plan(db, plan_id, actor=admin, **body.model_dump(exclude_unset=True))
     db.commit()
-    subscribers = db.scalar(
-        select(func.count()).select_from(Subscription).where(Subscription.plan_id == plan.id)
-    )
-    return _plan_out(plan, int(subscribers or 0))
+    return _plan_out(plan, billing.subscriber_count(db, plan.id))
 
 
 @router.delete("/platform/billing/plans/{plan_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -146,6 +146,19 @@ def test_plan_in_use_cannot_be_deleted(
     )
     assert owner.get(f"{API}/billing/subscription").json()["plan"]["name"] == "Pro"
 
+    # Cancelled, the organization is no longer on the plan: it isn't counted, the interval
+    # can change, and the plan can go. The organization stays on the free tier rather than
+    # getting the rest of its trial back.
+    assert admin.delete(f"{API}/platform/organizations/{org_id}/subscription").status_code == 200
+    listed = admin.get(f"{API}/platform/billing/plans").json()
+    assert next(p for p in listed if p["id"] == plan["id"])["subscriber_count"] == 0
+    url = f"{API}/platform/billing/plans/{plan['id']}"
+    assert admin.patch(url, json={"interval": "yearly"}).status_code == 200
+    assert admin.delete(url).status_code == 204
+    after = owner.get(f"{API}/billing/subscription").json()
+    assert after["plan"] is None and after["trial_ends_at"] is None
+    assert after["usage"]["domains_limit"] == FREE_TIER.max_domains
+
 
 def test_interval_is_fixed_once_customers_are_on_a_plan(
     admin: TestClient, owner: TestClient
