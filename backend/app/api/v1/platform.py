@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from app.api.deps import DbSession, PlatformAdmin
-from app.api.v1.organizations import Limiter, Summarizers
+from app.api.v1.organizations import AiClients, Limiter
 from app.schemas.ai import AiTestOut, PlatformAiOut, TestAiRequest, UpdatePlatformAiRequest
 from app.schemas.analytics import Page
 from app.schemas.auth import Message
@@ -264,7 +264,7 @@ def set_platform_ai(
     admin: PlatformAdmin,
     db: DbSession,
     limiter: Limiter,
-    summarizers: Summarizers,
+    clients: AiClients,
 ) -> PlatformAiOut:
     """A new key, provider or model is tried on a sample email before it is saved."""
     settings = ai_service.update_platform_ai(
@@ -273,7 +273,7 @@ def set_platform_ai(
         model=body.model,
         api_key=body.api_key.get_secret_value() if body.api_key else None,
         actor=admin,
-        make_summarizer=summarizers,
+        make_client=clients,
         limiter=limiter,
     )
     db.commit()
@@ -286,7 +286,7 @@ def try_platform_ai(
     admin: PlatformAdmin,
     db: DbSession,
     limiter: Limiter,
-    summarizers: Summarizers,
+    clients: AiClients,
 ) -> AiTestOut:
     """Summarize a sample email with this provider, model and key, without saving them."""
     return ai_service.try_platform_key(
@@ -294,7 +294,7 @@ def try_platform_ai(
         provider=body.provider,
         model=body.model,
         api_key=body.api_key.get_secret_value() if body.api_key else None,
-        make_summarizer=summarizers,
+        make_client=clients,
         limiter=limiter,
     )
 

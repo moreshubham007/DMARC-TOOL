@@ -2451,3 +2451,100 @@ instead of only `AI_PLATFORM_*` in the server's environment.
 - Frontend: 159 tests pass, with new ones for saving over the environment's key, removing
   it, trying a key and a refused key. Browser check of the card in light and dark
   themes; no key was saved, so no AI call was made.
+
+## Additional: AI for DMARC data (2026-12-25)
+
+AI now explains DMARC data, not only inbox replies: "Explain with AI" on a domain's page and
+on a sending source's page, an Ask AI page, and a monthly summary email. The product owner
+chose all four and one shared allowance on 2026-12-25 (PROJECT_PLAN §1.2 and §20.6).
+
+### What was built
+
+- **Providers** (`app/ai/providers.py`, moved out of `inbox/ai.py`): each client has
+  `complete(system, prompt, output_model)` for answers in a Pydantic shape (nested shapes
+  are written out inline for the OpenAI-compatible providers) and `chat(...)` for Ask AI.
+  `chat` is a manual tool loop: Anthropic `messages.create` with tools, the assistant turn
+  sent back unchanged with `tool_result` blocks, and `tool_calls` with `role: "tool"`
+  messages for OpenAI, xAI and Groq. At most 6 rounds of lookups and 90 seconds in all.
+  `inbox/ai.py` keeps only the reply summary prompt.
+- **Settings** (migration `c79b8f9f0cad`): `ai_settings` gets a switch for each use:
+  `reply_summaries` (on, so organizations that already use AI keep their summaries),
+  `insights` (explanations and Ask AI) and `monthly_summary` (both off). `enabled` stays
+  the master switch. Settings → AI shows them as "Use it for" checkboxes.
+- **Allowance** (`services/ai_service.py`): `run_for_organization` picks the key, claims
+  one use of `max_ai_summaries_per_month` (labelled "AI uses a month" everywhere),
+  refunds it when the provider is busy, and maps AI errors to API errors.
+  `run_for_member` adds the switch check and a limit of 30 AI requests an hour per person.
+  Making an explanation or asking needs the new `ai:use` permission (analysts and up).
+- **Facts** (`services/insights_service.py`): the AI gets figures the app has worked out,
+  as compact JSON between `<data>` tags, never report files. A domain's: its DNS checks,
+  the `policy_guide` steps (whose "ready" the AI must not contradict), this 30 days and
+  the 30 before, the 15 busiest senders, which domains signed DKIM and passed SPF for each
+  failing sender (new `analytics_service.auth_breakdown`), and TLS failures. A sender's:
+  its name, totals, From domains, reporters, DKIM and SPF results, and the SPF records of
+  the domains it sends as.
+- **Explanations** (`app/ai/insights.py`, table `ai_explanations`, `api/v1/ai.py`): a
+  domain gets a summary, up to 5 problems with their likely cause and fix, and the next
+  policy step; a sender gets a verdict (yours, forwarder, spoofing or unclear), a summary
+  and up to 4 steps. One saved per domain and per IP, replaced by "Explain again", and
+  deleted with its domain. The card (`components/ai-explanation.tsx`) is on the domain
+  page under the policy guide and at the top of the source page.
+- **Monthly summary email** (`send_monthly_summaries`, an hourly beat job on the
+  `mailsync` queue): in the first three days of a month, up to 20 organizations a run with
+  the switch on get one AI call for the month before (its 25 busiest domains). Owners and
+  admins get each domain's numbers, worked out by the app, with the AI's sentences below
+  them and up to 5 things to do. A busy provider is tried again each hour until the 3rd;
+  then, or after any other AI error or with no uses left, the numbers go alone with a
+  note. Domain names the AI invents are dropped. Organizations without reports get no
+  email. One run at a time: `one_run` (a PostgreSQL advisory lock) moved from
+  `inbox/sync.py` to `database/session.py` for both.
+- **Ask AI** (`POST /ai/ask`, page `/ask`, "Ask AI" in the menu): 7 read-only lookups
+  (domains, summary, trends, senders, one sender, domain health, TLS), always in the
+  session's organization. Domains are named and looked up there; dates go through
+  `make_scope`, so plan history limits hold; each result is cut at 8,000 characters; a
+  wrong domain or date comes back as an error the AI can correct. A conversation has at
+  most 20 turns and 2,000 characters a question; one question is one AI use. Nothing is
+  stored: the page keeps the conversation in the tab's sessionStorage, per organization.
+- **Release:** Nginx gives `/api/v1/ai/` 120 seconds; README, DEPLOYMENT.md (section 13),
+  PROJECT_PLAN and the privacy page (what each feature sends, what is kept, the
+  `ask-ai:…` session storage key).
+
+### Decisions
+
+- One shared allowance for every use of Inbox Fairy's key (product owner).
+- Report data holds text outsiders control (sending, DKIM and reporter domains, host
+  names). The prompts treat it as data, explanations get no tools, Ask AI's lookups are
+  read-only and scoped by the session, and answers show as plain text, so nothing the AI
+  writes becomes a link. The monthly email leaves out senders' host names, as no one reads
+  it before it is sent.
+- Viewers read saved explanations but can't make new ones, so clients given viewer access
+  don't spend an agency's allowance.
+- Ask AI doesn't fall back to other models: a refusal answers "The AI model declined to
+  answer."
+
+### Verification (2026-12-25)
+
+- Backend: 600 tests pass. New in `tests/test_ai_insights.py`: output shapes
+  and lengths, the tool loops for both kinds of provider (with the round cap and a
+  refusal), the facts, the switch, viewers, the allowance and its refund, own keys,
+  explanations replaced and deleted with their domain, other tenants, the monthly email
+  (once, owners and admins only, numbers alone, skipped when off, without reports or
+  suspended), Ask AI's lookups on real data with another tenant's domain and bad input,
+  conversation checks, and the migration's defaults.
+- Frontend: 170 tests pass, with new ones for every state of the explanation card, the
+  Ask AI page (a suggested and a typed question, an error, keeping the conversation, off,
+  viewers), the settings checkboxes and the "Ask AI" menu item.
+- In the browser, phase by phase, with a throwaway organization and seeded reports, in
+  light and dark themes: the cards, Settings → AI, billing labels and Ask AI. The dev
+  server has no AI key, so every state but a real answer was checked; the monthly job ran
+  against the dev database with its email kept in memory.
+
+### Known issues and follow-ups
+
+- [ ] Explanations, Ask AI and the monthly email have only been tested against mocks.
+      The first real answers need a key.
+- [ ] The monthly job reaches about 1,400 organizations in its three days (20 a run, each
+      hour). Past that, run it more often or take more a run.
+- [ ] Not built: saved Ask AI conversations, opting one person out of the monthly email,
+      explaining a single report, explanations on alerts, drafting DNS-change requests.
+- [ ] Paid plans without an "AI uses / month" limit are unlimited on Inbox Fairy's key.

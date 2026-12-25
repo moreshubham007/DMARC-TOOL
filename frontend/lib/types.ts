@@ -727,15 +727,61 @@ export type AiMode = "platform" | "own";
 export type AiProvider = "anthropic" | "openai" | "xai" | "groq";
 
 export interface AiSettings {
-  enabled: boolean;
+  enabled: boolean; // AI is on; each use also needs its own switch
+  reply_summaries: boolean; // summarize new replies in the master inbox
+  insights: boolean; // explain DMARC data, and answer questions about it
+  monthly_summary: boolean; // email owners and admins a summary of each month
   mode: AiMode;
   provider: AiProvider | null; // own key only
   model: string | null;
   has_key: boolean; // the key itself is never sent back
   platform_available: boolean; // Inbox Fairy AI is set up on this server
-  used_this_month: number;
+  used_this_month: number; // AI answers with Inbox Fairy AI, every use together
   monthly_limit: number | null; // null = unlimited
   resets_at: string;
+}
+
+export interface AiInsightsStatus {
+  insights: boolean; // AI explanations and questions are on
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AskAnswer {
+  answer: string; // plain text, written by AI
+}
+
+export interface ExplanationIssue {
+  problem: string;
+  cause: string;
+  fix: string;
+}
+
+export interface DomainExplanation {
+  summary: string;
+  issues: ExplanationIssue[];
+  next_step: string;
+}
+
+export type SenderVerdict = "yours" | "forwarder" | "spoofing" | "unclear";
+
+export interface SenderExplanation {
+  verdict: SenderVerdict;
+  summary: string;
+  steps: string[];
+}
+
+// Written by AI: plain text, possibly inaccurate.
+export interface Explanation<T = DomainExplanation | SenderExplanation> {
+  content: T;
+  period: { start: string; end: string };
+  provider: AiProvider;
+  model: string;
+  created_at: string;
+  created_by: string | null;
 }
 
 export interface AiTestResult {

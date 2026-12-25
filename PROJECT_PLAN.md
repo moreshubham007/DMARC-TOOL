@@ -75,6 +75,13 @@ Deliver a secure SaaS application where customers can:
     for each new reply, off until an organization turns them on, with
     the platform's key (a monthly limit per plan) or the organization's
     own key. (Moved in from §20.6 by the product owner, 2026-12-23.)
+-   AI for DMARC data: plain-English explanations of a domain and of a
+    sending source, Ask AI (questions answered from the organization's
+    own data through read-only lookups), and a monthly summary email to
+    owners and admins. Each is off until an organization turns it on,
+    and every AI use with the platform's key counts toward one monthly
+    allowance per plan. (Moved in from §20.6 by the product owner,
+    2026-12-25.)
 -   Docker-based local development and initial deployment.
 
 ### 1.3 Explicitly out of scope for v1
@@ -1448,7 +1455,9 @@ approval too.
 
 -   Plain-English monthly client summary; chat over the organization's
     own data; root-cause explanations on alerts; drafting DNS-change
-    requests.
+    requests. *The monthly summary, chat (Ask AI) and explanations of a
+    domain and of a sending source were done 2026-12-25 (§1.2).
+    Explanations on alerts and drafting DNS-change requests are not.*
 -   Bring-your-own AI key per organization: encrypted at rest
     (reversible encryption, unlike the hashed secrets used elsewhere),
     never returned by the API, with a per-organization usage dashboard

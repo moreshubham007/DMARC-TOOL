@@ -17,7 +17,9 @@ from pydantic import SecretStr
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.v1.organizations import get_summarizer_factory
+from app.ai import providers
+from app.ai.providers import T
+from app.api.v1.organizations import get_ai_client_factory
 from app.core import crypto
 from app.core.config import Settings
 from app.core.rate_limit import InMemoryRateLimiter
@@ -72,9 +74,9 @@ def test_the_prompt_holds_only_the_new_text_capped_and_fenced() -> None:
 # --------------------------------------------------------------------------- Anthropic
 
 
-def _claude(handler: Callable[[httpx2.Request], httpx2.Response]) -> ai.AnthropicSummarizer:
+def _claude(handler: Callable[[httpx2.Request], httpx2.Response]) -> providers.AnthropicClient:
     client = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler))
-    return ai.AnthropicSummarizer("claude-sonnet-5-5", "sk-ant-test", http_client=client)
+    return providers.AnthropicClient("claude-sonnet-5-5", "sk-ant-test", http_client=client)
 
 
 def _message(text: str | None, stop_reason: str = "end_turn") -> httpx2.Response:
@@ -100,12 +102,12 @@ def test_claude_answers_in_the_schema_at_low_effort_with_fallbacks() -> None:
         requests.append(request)
         return _message(json.dumps(ANSWER))
 
-    result = _claude(handler).summarize("<email>Hi</email>")
+    result = ai.summarize(_claude(handler), "<email>Hi</email>")
     assert result == ai.ReplySummary(summary=ANSWER["summary"], label=AiLabel.MEETING_REQUEST)
     (request,) = requests
     assert request.url.path == "/v1/messages"
     assert request.headers["authorization"] == "Bearer sk-ant-test"
-    assert request.headers["anthropic-beta"] == ai.FALLBACK_BETA
+    assert request.headers["anthropic-beta"] == providers.FALLBACK_BETA
     body = json.loads(request.content)
     assert body["model"] == "claude-sonnet-5-5" and body["fallbacks"] == "default"
     assert body["system"] == ai.SYSTEM_PROMPT
@@ -118,8 +120,8 @@ def test_claude_answers_in_the_schema_at_low_effort_with_fallbacks() -> None:
 
 
 def test_claude_refusals_and_bad_answers() -> None:
-    with pytest.raises(ai.AiRefusedError):
-        _claude(lambda _: _message(None, "refusal")).summarize("x")
+    with pytest.raises(providers.AiRefusedError):
+        ai.summarize(_claude(lambda _: _message(None, "refusal")), "x")
     answers = iter([_message('{"summary": "cut off'), _message(json.dumps(ANSWER))])
     calls: list[int] = []
 
@@ -129,23 +131,23 @@ def test_claude_refusals_and_bad_answers() -> None:
 
     assert ai.summarize(_claude(flaky), "x").label == AiLabel.MEETING_REQUEST  # retried once
     assert len(calls) == 2
-    with pytest.raises(ai.AiInvalidOutputError):
+    with pytest.raises(providers.AiInvalidOutputError):
         ai.summarize(_claude(lambda _: _message('{"label": "meeting_request"}')), "x")
 
 
 @pytest.mark.parametrize(
     ("status", "message", "error"),
     [
-        (401, "invalid x-api-key", ai.AiKeyError),
-        (404, "model: claude-nope", ai.AiRequestError),
-        (529, "Overloaded", ai.AiUnavailableError),
+        (401, "invalid x-api-key", providers.AiKeyError),
+        (404, "model: claude-nope", providers.AiRequestError),
+        (529, "Overloaded", providers.AiUnavailableError),
     ],
 )
-def test_claude_errors(status: int, message: str, error: type[ai.AiError]) -> None:
+def test_claude_errors(status: int, message: str, error: type[providers.AiError]) -> None:
     body = {"type": "error", "error": {"type": "x", "message": message}}
     with pytest.raises(error) as raised:
-        _claude(lambda _: httpx2.Response(status, json=body)).summarize("x")
-    if error is not ai.AiUnavailableError:
+        ai.summarize(_claude(lambda _: httpx2.Response(status, json=body)), "x")
+    if error is not providers.AiUnavailableError:
         assert message in str(raised.value)
 
 
@@ -154,10 +156,10 @@ def test_claude_errors(status: int, message: str, error: type[ai.AiError]) -> No
 
 def _compatible(
     handler: Callable[[httpx2.Request], httpx2.Response],
-) -> ai.OpenAICompatibleSummarizer:
+) -> providers.OpenAICompatibleClient:
     client = openai.DefaultHttpxClient(transport=httpx2.MockTransport(handler))
-    return ai.OpenAICompatibleSummarizer(
-        ai.BASE_URLS[AiProvider.XAI], "grok-4", "xai-test", http_client=client
+    return providers.OpenAICompatibleClient(
+        providers.BASE_URLS[AiProvider.XAI], "grok-4", "xai-test", http_client=client
     )
 
 
@@ -187,7 +189,7 @@ def test_compatible_providers_answer_in_the_schema() -> None:
         requests.append(request)
         return _completion(json.dumps(ANSWER))
 
-    assert _compatible(handler).summarize("<email>Hi</email>").label == AiLabel.MEETING_REQUEST
+    assert ai.summarize(_compatible(handler), "<email>Hi</email>").label == AiLabel.MEETING_REQUEST
     (request,) = requests
     assert str(request.url) == "https://api.x.ai/v1/chat/completions"
     assert request.headers["authorization"] == "Bearer xai-test"
@@ -197,31 +199,37 @@ def test_compatible_providers_answer_in_the_schema() -> None:
         {"role": "system", "content": ai.SYSTEM_PROMPT},
         {"role": "user", "content": "<email>Hi</email>"},
     ]
+    schema = providers.json_schema(ai.ReplySummary)
     assert body["response_format"] == {
         "type": "json_schema",
-        "json_schema": {"name": "reply_summary", "schema": ai.JSON_SCHEMA},
+        "json_schema": {"name": "reply_summary", "schema": schema},
     }
+    # Written out whole: some compatible APIs don't follow $ref.
+    assert "$defs" not in json.dumps(schema) and "$ref" not in json.dumps(schema)
+    assert schema["properties"]["label"]["enum"] == [label.value for label in AiLabel]
+    assert schema["additionalProperties"] is False and schema["required"] == ["summary", "label"]
     assert "tools" not in body
 
 
 def test_compatible_refusals_bad_answers_and_errors() -> None:
-    with pytest.raises(ai.AiRefusedError):
-        _compatible(lambda _: _completion(None, refusal="I can't help with that.")).summarize("x")
-    with pytest.raises(ai.AiInvalidOutputError):
-        _compatible(lambda _: _completion('{"summary": "x", "label": "maybe"}')).summarize("x")
+    with pytest.raises(providers.AiRefusedError):
+        refusal = _completion(None, refusal="I can't help with that.")
+        ai.summarize(_compatible(lambda _: refusal), "x")
+    with pytest.raises(providers.AiInvalidOutputError):
+        ai.summarize(_compatible(lambda _: _completion('{"summary": "x", "label": "maybe"}')), "x")
     xai_style = {"code": "invalid key", "error": "Incorrect API key provided: xa***st."}
-    with pytest.raises(ai.AiKeyError, match="Incorrect API key provided"):
-        _compatible(lambda _: httpx2.Response(401, json=xai_style)).summarize("x")
+    with pytest.raises(providers.AiKeyError, match="Incorrect API key provided"):
+        ai.summarize(_compatible(lambda _: httpx2.Response(401, json=xai_style)), "x")
     openai_style = {"error": {"message": "The model `gpt-x` does not exist", "type": "x"}}
-    with pytest.raises(ai.AiRequestError, match="does not exist"):
-        _compatible(lambda _: httpx2.Response(404, json=openai_style)).summarize("x")
+    with pytest.raises(providers.AiRequestError, match="does not exist"):
+        ai.summarize(_compatible(lambda _: httpx2.Response(404, json=openai_style)), "x")
 
 
 def test_each_provider_gets_its_client() -> None:
-    claude = ai.summarizer_for(AiProvider.ANTHROPIC, "claude-sonnet-5-5", "k")
-    assert isinstance(claude, ai.AnthropicSummarizer)
-    groq = ai.summarizer_for(AiProvider.GROQ, "openai/gpt-oss-120b", "k")
-    assert isinstance(groq, ai.OpenAICompatibleSummarizer)
+    claude = providers.client_for(AiProvider.ANTHROPIC, "claude-sonnet-5-5", "k")
+    assert isinstance(claude, providers.AnthropicClient)
+    groq = providers.client_for(AiProvider.GROQ, "openai/gpt-oss-120b", "k")
+    assert isinstance(groq, providers.OpenAICompatibleClient)
     assert str(groq.client.base_url).startswith("https://api.groq.com/openai/v1")
 
 
@@ -236,15 +244,17 @@ class Provider:
         self.emails: list[str] = []
         self.answers: list[ai.ReplySummary | Exception] = []
 
-    def __call__(self, provider: AiProvider, model: str, api_key: str) -> ai.Summarizer:
+    def __call__(self, provider: AiProvider, model: str, api_key: str) -> providers.AiClient:
         self.made.append((provider, model, api_key))
         return self
 
-    def summarize(self, email: str) -> ai.ReplySummary:
-        self.emails.append(email)
+    def complete(self, system: str, prompt: str, output: type[T]) -> T:
+        assert system == ai.SYSTEM_PROMPT and output is ai.ReplySummary
+        self.emails.append(prompt)
         answer = self.answers.pop(0) if self.answers else ai.ReplySummary.model_validate(ANSWER)
         if isinstance(answer, Exception):
             raise answer
+        assert isinstance(answer, output)
         return answer
 
 
@@ -324,7 +334,7 @@ class Inbox:
         ai_service.summarize_message(
             self.sessions,
             message_id,
-            make_summarizer=provider,
+            make_client=provider,
             limiter=self.limiter,
             now=lambda: NOW,
         )
@@ -379,8 +389,8 @@ def test_platform_summaries_stop_at_the_monthly_limit(
     monkeypatch.setattr(billing_service, "limits_for", lambda db, organization_id: limits)
     busy, first, second, third = (inbox.reply() for _ in range(4))
 
-    provider.answers = [ai.AiUnavailableError("busy")]
-    with pytest.raises(ai.AiUnavailableError):  # the task tries again later
+    provider.answers = [providers.AiUnavailableError("busy")]
+    with pytest.raises(providers.AiUnavailableError):  # the task tries again later
         inbox.run(busy, provider)
     assert inbox.used() == 0 and inbox.statuses(busy) == [AiStatus.PENDING]  # not counted
 
@@ -422,12 +432,12 @@ def test_own_keys_are_not_counted_but_have_an_hourly_safety_limit(
 @pytest.mark.integration
 def test_bad_answers_are_retried_once_and_refusals_fail(inbox: Inbox, provider: Provider) -> None:
     retried, failed, refused = inbox.reply(), inbox.reply(), inbox.reply()
-    bad = ai.AiInvalidOutputError("bad")
+    bad = providers.AiInvalidOutputError("bad")
     provider.answers = [bad]
     inbox.run(retried, provider)
     provider.answers = [bad, bad]
     inbox.run(failed, provider)
-    provider.answers = [ai.AiRefusedError("no")]
+    provider.answers = [providers.AiRefusedError("no")]
     inbox.run(refused, provider)
 
     assert inbox.statuses(retried, failed, refused) == [
@@ -445,12 +455,17 @@ def test_nothing_is_sent_once_ai_is_off_or_without_new_text(
 ) -> None:
     quoted = inbox.reply(body="> only the quoted original")
     inbox.run(quoted, provider)
+    with inbox.sessions() as db:  # AI on for explanations only
+        db.execute(update(AiSettings).values(reply_summaries=False, insights=True))
+        db.commit()
+    not_summaries = inbox.reply()
+    inbox.run(not_summaries, provider)
     with inbox.sessions() as db:
-        db.execute(update(AiSettings).values(enabled=False))
+        db.execute(update(AiSettings).values(enabled=False, reply_summaries=True))
         db.commit()
     off = inbox.reply()
     inbox.run(off, provider)
-    assert inbox.statuses(quoted, off) == [AiStatus.SKIPPED, AiStatus.SKIPPED]
+    assert inbox.statuses(quoted, not_summaries, off) == [AiStatus.SKIPPED] * 3
     assert provider.made == [] and inbox.used() is None
 
     stuck = inbox.reply()
@@ -478,7 +493,7 @@ def test_the_trial_and_the_free_tier_cap_platform_summaries(db: Session) -> None
 
 @pytest.fixture
 def ai_api(api: ApiHarness, provider: Provider, config: Settings) -> ApiHarness:
-    api.app.dependency_overrides[get_summarizer_factory] = lambda: provider
+    api.app.dependency_overrides[get_ai_client_factory] = lambda: provider
     return api
 
 
@@ -498,6 +513,9 @@ def test_ai_is_off_until_an_owner_or_admin_turns_it_on(
 
     assert _settings(owner.get(SETTINGS_URL).json()) == {
         "enabled": False,
+        "reply_summaries": True,
+        "insights": False,
+        "monthly_summary": False,
         "mode": "platform",
         "provider": None,
         "model": None,
@@ -518,6 +536,9 @@ def test_ai_is_off_until_an_owner_or_admin_turns_it_on(
         ).one()
     assert entry.details == {
         "enabled": True,
+        "reply_summaries": True,
+        "insights": False,
+        "monthly_summary": False,
         "mode": "platform",
         "provider": None,
         "model": None,
@@ -537,15 +558,18 @@ def test_an_own_key_is_tried_before_it_is_saved_and_never_returned(
         "model": "grok-4",
         "api_key": "xai-secret-key",
     }
-    provider.answers = [ai.AiKeyError("The AI provider refused the API key: Incorrect API key")]
+    provider.answers = [providers.AiKeyError("The AI provider refused the API key: Incorrect key")]
     refused = owner.put(SETTINGS_URL, json=body)
-    assert refused.status_code == 400 and "Incorrect API key" in refused.text
+    assert refused.status_code == 400 and "Incorrect key" in refused.text
     assert owner.get(SETTINGS_URL).json()["has_key"] is False  # nothing saved
 
     saved = owner.put(SETTINGS_URL, json=body)
     assert saved.status_code == 200, saved.text
     assert _settings(saved.json()) == {
         "enabled": True,
+        "reply_summaries": True,
+        "insights": False,
+        "monthly_summary": False,
         "mode": "own",
         "provider": "xai",
         "model": "grok-4",
@@ -632,9 +656,9 @@ def test_a_platform_admin_sets_up_inbox_fairy_ai_without_the_environment(
     assert owner.get(SETTINGS_URL).json()["platform_available"] is False
 
     body = {"provider": "openai", "model": "gpt-5", "api_key": "sk-panel"}
-    provider.answers = [ai.AiKeyError("The AI provider refused the API key: Incorrect API key")]
+    provider.answers = [providers.AiKeyError("The AI provider refused the API key: Incorrect key")]
     refused = platform_admin.put(PLATFORM_URL, json=body)
-    assert refused.status_code == 400 and "Incorrect API key" in refused.text
+    assert refused.status_code == 400 and "Incorrect key" in refused.text
     assert platform_admin.get(PLATFORM_URL).json()["saved"] is False  # saved only once it works
 
     saved = platform_admin.put(PLATFORM_URL, json=body)

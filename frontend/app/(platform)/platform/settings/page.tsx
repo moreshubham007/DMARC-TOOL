@@ -113,7 +113,7 @@ function InUse({ settings }: { settings: PlatformAiSettings }) {
   if (!settings.provider) {
     return (
       <p className="text-sm text-status-warning">
-        Not set up: organizations can only use their own API keys for AI summaries.
+        Not set up: organizations can only use AI with their own API keys.
       </p>
     );
   }

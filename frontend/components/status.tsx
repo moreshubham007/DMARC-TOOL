@@ -19,6 +19,7 @@ import type {
   DnsCheckStatus,
   DomainStatus,
   MailboxStatus,
+  SenderVerdict,
   SupportTicket,
 } from "@/lib/types";
 
@@ -171,6 +172,23 @@ export function SupportStatusBadge({ ticket }: { ticket: Pick<SupportTicket, "st
   return (
     <StatusBadge tone="neutral" icon={CircleSlash}>
       Closed
+    </StatusBadge>
+  );
+}
+
+// The AI's verdict on a sending IP: a guess from the reports, worded as one.
+const SENDER_VERDICTS: Record<SenderVerdict, [Tone, LucideIcon, string]> = {
+  yours: ["good", CheckCircle2, "Probably yours"],
+  forwarder: ["neutral", Info, "Probably a forwarder"],
+  spoofing: ["critical", AlertTriangle, "Probably spoofing"],
+  unclear: ["neutral", HelpCircle, "Unclear"],
+};
+
+export function SenderVerdictBadge({ verdict }: { verdict: SenderVerdict }) {
+  const [tone, icon, label] = SENDER_VERDICTS[verdict];
+  return (
+    <StatusBadge tone={tone} icon={icon}>
+      {label}
     </StatusBadge>
   );
 }

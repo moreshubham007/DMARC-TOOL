@@ -1,20 +1,25 @@
-"""AI reply summaries for the master inbox: each organization's AI settings, Inbox Fairy's
-own key (Inbox Fairy AI) and its monthly quota, and summarizing one message.
-app/inbox/ai.py talks to providers.
+"""AI for an organization: its AI settings, Inbox Fairy's own key (Inbox Fairy AI) and the
+monthly allowance every answer made with it counts toward, summarizing one inbox reply, and
+running an AI request a member asked for (explanations, questions).
+app/ai/providers.py talks to providers.
 
-AI is off until an owner or admin turns it on: it sends mail content to an AI provider.
+AI is off until an owner or admin turns it on, and each feature has its own switch: they
+send different data (mail content, report numbers) to an AI provider.
 """
 
 import logging
 import textwrap
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from typing import TypeVar
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai import providers
 from app.core import crypto
 from app.core.config import get_settings
 from app.core.rate_limit import RateLimiter, get_rate_limiter
@@ -31,15 +36,26 @@ from app.inbox import ai
 from app.schemas.ai import AiSettingsOut, AiTestOut, PlatformAiOut
 from app.services import billing_service
 from app.services.audit import record_audit
-from app.services.errors import ValidationError
+from app.services.errors import (
+    ConflictError,
+    RateLimitedError,
+    UnavailableError,
+    ValidationError,
+)
 from app.services.org_service import OrgContext
 
 logger = logging.getLogger(__name__)
 
-SummarizerFactory = Callable[[AiProvider, str, str], ai.Summarizer]
+T = TypeVar("T")
+AiClientFactory = Callable[[AiProvider, str, str], providers.AiClient]
 # Own keys have no quota; this only stops a mail loop from running up the organization's bill.
 OWN_KEY_HOURLY_LIMIT = 2000
 KEY_TESTS_PER_HOUR = 10  # every test costs the organization, and we mustn't be a key checker
+# Explanations and questions, per person: the allowance is the organization's, shared.
+MEMBER_HOURLY_LIMIT = 30
+INSIGHTS_OFF = (
+    "AI explanations and Ask AI are off. An owner or admin can turn them on under Settings → AI."
+)
 TEST_EMAIL = ai.email_prompt(
     sender="Priya Shah <priya@example.com>",
     subject="Re: Quick question",
@@ -73,15 +89,24 @@ def get_ai_settings(db: Session, ctx: OrgContext) -> AiSettingsOut:
     )
     return AiSettingsOut(
         enabled=bool(row and row.enabled),
+        reply_summaries=row.reply_summaries if row else True,
+        insights=bool(row and row.insights),
+        monthly_summary=bool(row and row.monthly_summary),
         mode=row.mode if row else AiMode.PLATFORM,
         provider=row.provider if row else None,
         model=row.model if row else None,
         has_key=bool(row and row.api_key_encrypted),
         platform_available=platform_key(db) is not None,
         used_this_month=used or 0,
-        monthly_limit=billing_service.limits_for(db, org_id).max_ai_summaries_per_month,
+        monthly_limit=_allowance(db, org_id),
         resets_at=_next_month(now),
     )
+
+
+def insights_on(db: Session, organization_id: uuid.UUID) -> bool:
+    """AI explanations and questions: on only while AI is on too."""
+    row = _row(db, organization_id)
+    return bool(row and row.enabled and row.insights)
 
 
 def _saved_key(row: AiSettings | PlatformAiSettings | None, provider: AiProvider) -> str | None:
@@ -98,14 +123,14 @@ def _check(
     provider: AiProvider,
     model: str,
     api_key: str,
-    make_summarizer: SummarizerFactory,
+    make_client: AiClientFactory,
     limiter: RateLimiter,
 ) -> ai.ReplySummary:
     limiter.hit("ai-key-test", who, limit=KEY_TESTS_PER_HOUR, window_seconds=3600)
     assert TEST_EMAIL is not None  # noqa: S101  # a fixed, non-empty email
     try:
-        return ai.summarize(make_summarizer(provider, model, api_key), TEST_EMAIL)
-    except ai.AiError as exc:
+        return ai.summarize(make_client(provider, model, api_key), TEST_EMAIL)
+    except providers.AiError as exc:
         raise ValidationError(str(exc)) from exc
 
 
@@ -116,11 +141,11 @@ def try_key(
     provider: AiProvider,
     model: str,
     api_key: str | None,
-    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    make_client: AiClientFactory = providers.client_for,
     limiter: RateLimiter | None = None,
 ) -> AiTestOut:
     org_id = ctx.organization.id
-    return _try(_row(db, org_id), str(org_id), provider, model, api_key, make_summarizer, limiter)
+    return _try(_row(db, org_id), str(org_id), provider, model, api_key, make_client, limiter)
 
 
 def _try(
@@ -129,14 +154,14 @@ def _try(
     provider: AiProvider,
     model: str,
     api_key: str | None,
-    make_summarizer: SummarizerFactory,
+    make_client: AiClientFactory,
     limiter: RateLimiter | None,
 ) -> AiTestOut:
     """Summarize the sample email with this key, or the saved one."""
     key = api_key or _saved_key(row, provider)
     if not key:
         raise ValidationError("Paste your API key.")
-    result = _check(who, provider, model, key, make_summarizer, limiter or get_rate_limiter())
+    result = _check(who, provider, model, key, make_client, limiter or get_rate_limiter())
     return AiTestOut(summary=_shorten(result.summary), label=result.label)
 
 
@@ -146,10 +171,13 @@ def update_ai_settings(
     *,
     enabled: bool,
     mode: AiMode,
+    reply_summaries: bool = True,
+    insights: bool = False,
+    monthly_summary: bool = False,
     provider: AiProvider | None = None,
     model: str | None = None,
     api_key: str | None = None,
-    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    make_client: AiClientFactory = providers.client_for,
     limiter: RateLimiter | None = None,
 ) -> AiSettingsOut:
     row = _row(db, ctx.organization.id)
@@ -167,7 +195,7 @@ def update_ai_settings(
         if api_key or (provider, model) != (row.provider, row.model):
             # Saved only once it has worked.
             who = str(ctx.organization.id)
-            _check(who, provider, model, key, make_summarizer, limiter or get_rate_limiter())
+            _check(who, provider, model, key, make_client, limiter or get_rate_limiter())
         if api_key:
             row.api_key_encrypted = crypto.encrypt(api_key)
         row.provider, row.model = provider, model
@@ -179,6 +207,8 @@ def update_ai_settings(
         # The organization's own key isn't kept once it stops using it.
         row.provider = row.model = row.api_key_encrypted = None
     row.enabled, row.mode, row.updated_by_user_id = enabled, mode, ctx.user.id
+    row.reply_summaries, row.insights = reply_summaries, insights
+    row.monthly_summary = monthly_summary
     db.flush()
     record_audit(
         db,
@@ -189,6 +219,9 @@ def update_ai_settings(
         target_id=row.id,
         details={
             "enabled": enabled,
+            "reply_summaries": reply_summaries,
+            "insights": insights,
+            "monthly_summary": monthly_summary,
             "mode": mode.value,
             "provider": row.provider.value if row.provider else None,
             "model": row.model,
@@ -246,10 +279,10 @@ def try_platform_key(
     provider: AiProvider,
     model: str,
     api_key: str | None,
-    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    make_client: AiClientFactory = providers.client_for,
     limiter: RateLimiter | None = None,
 ) -> AiTestOut:
-    return _try(_platform_row(db), "platform", provider, model, api_key, make_summarizer, limiter)
+    return _try(_platform_row(db), "platform", provider, model, api_key, make_client, limiter)
 
 
 def update_platform_ai(
@@ -259,7 +292,7 @@ def update_platform_ai(
     model: str,
     api_key: str | None,
     actor: User,
-    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    make_client: AiClientFactory = providers.client_for,
     limiter: RateLimiter | None = None,
 ) -> PlatformAiOut:
     """Save Inbox Fairy AI's provider, model and key; without a new key the saved one stays."""
@@ -269,7 +302,7 @@ def update_platform_ai(
         raise ValidationError("Paste your API key.")
     if row is None or api_key or (provider, model) != (row.provider, row.model):
         # Saved only once it has worked: every organization on Inbox Fairy AI uses it.
-        _check("platform", provider, model, key, make_summarizer, limiter or get_rate_limiter())
+        _check("platform", provider, model, key, make_client, limiter or get_rate_limiter())
     if row is None:
         row = PlatformAiSettings()
         db.add(row)
@@ -361,11 +394,108 @@ def _refund(db: Session, organization_id: uuid.UUID, month: date) -> None:
     db.commit()
 
 
+@dataclass(frozen=True)
+class OrgKey:
+    provider: AiProvider
+    model: str
+    key: str
+    platform: bool  # Inbox Fairy's key: each answer counts toward the plan's allowance
+
+
+def _org_key(db: Session, settings: AiSettings, limiter: RateLimiter) -> OrgKey | None:
+    """The provider, model and key the organization's AI uses: None when Inbox Fairy AI
+    isn't set up, or the own key can't be decrypted. Own keys count toward an hourly
+    safety limit (RateLimitedError)."""
+    if settings.mode == AiMode.PLATFORM:
+        platform = platform_key(db)
+        return OrgKey(*platform, platform=True) if platform else None
+    encrypted = settings.api_key_encrypted
+    # ck_ai_settings_own_key_complete guarantees all three in own mode.
+    assert settings.provider and settings.model and encrypted  # noqa: S101
+    limiter.hit(
+        "ai-own-key", str(settings.organization_id), limit=OWN_KEY_HOURLY_LIMIT, window_seconds=3600
+    )
+    try:
+        key = crypto.decrypt(encrypted)
+    except crypto.DecryptionError:
+        return None
+    return OrgKey(settings.provider, settings.model, key, platform=False)
+
+
+def _allowance(db: Session, organization_id: uuid.UUID) -> int | None:
+    return billing_service.limits_for(db, organization_id).max_ai_summaries_per_month
+
+
+def run_for_member(
+    db: Session,
+    ctx: OrgContext,
+    call: Callable[[providers.AiClient], T],
+    *,
+    make_client: AiClientFactory = providers.client_for,
+    limiter: RateLimiter | None = None,
+    now: datetime | None = None,
+) -> tuple[T, AiProvider, str]:
+    """Run one AI request a member asked for (an explanation, a question) on the
+    organization's AI, once the feature is on and within the member's hourly limit."""
+    settings = _row(db, ctx.organization.id)
+    if settings is None or not (settings.enabled and settings.insights):
+        raise ConflictError(INSIGHTS_OFF)
+    limiter = limiter or get_rate_limiter()
+    try:
+        limiter.hit("ai-insight", str(ctx.user.id), limit=MEMBER_HOURLY_LIMIT, window_seconds=3600)
+    except RateLimitedError as exc:
+        raise RateLimitedError(
+            f"You can ask AI {MEMBER_HOURLY_LIMIT} times an hour. Try again later."
+        ) from exc
+    return run_for_organization(
+        db, settings, call, make_client=make_client, limiter=limiter, now=now
+    )
+
+
+def run_for_organization(
+    db: Session,
+    settings: AiSettings,
+    call: Callable[[providers.AiClient], T],
+    *,
+    make_client: AiClientFactory = providers.client_for,
+    limiter: RateLimiter | None = None,
+    now: datetime | None = None,
+) -> tuple[T, AiProvider, str]:
+    """Run one AI request on the organization's AI: the answer, and the provider and model
+    that gave it. With Inbox Fairy's key it counts toward the month's allowance, refunded
+    when the provider is busy (UnavailableError)."""
+    org_id = settings.organization_id
+    org_key = _org_key(db, settings, limiter or get_rate_limiter())
+    if org_key is None:
+        raise ConflictError(
+            "Inbox Fairy AI isn't available on this server right now."
+            if settings.mode == AiMode.PLATFORM
+            else "Your organization's API key can't be read. An owner or admin can save it "
+            "again under Settings → AI."
+        )
+    now = now or datetime.now(UTC)
+    month = _month(now)
+    if org_key.platform and not _claim(db, org_id, month, _allowance(db, org_id)):
+        resets = _next_month(now)
+        raise RateLimitedError(
+            f"This month's AI uses are used up. They reset on {resets.day} {resets:%B}."
+        )
+    try:
+        answer = call(make_client(org_key.provider, org_key.model, org_key.key))
+    except providers.AiUnavailableError as exc:
+        if org_key.platform:
+            _refund(db, org_id, month)
+        raise UnavailableError("The AI provider is busy. Try again in a minute.") from exc
+    except providers.AiError as exc:
+        raise ValidationError(str(exc)) from exc
+    return answer, org_key.provider, org_key.model
+
+
 def summarize_message(
     sessions: sessionmaker[Session],
     message_id: uuid.UUID,
     *,
-    make_summarizer: SummarizerFactory = ai.summarizer_for,
+    make_client: AiClientFactory = providers.client_for,
     limiter: RateLimiter | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
@@ -393,44 +523,29 @@ def summarize_message(
         if (
             email is None
             or settings is None
-            or not settings.enabled
+            or not (settings.enabled and settings.reply_summaries)
             or org_status != OrganizationStatus.ACTIVE
         ):
             _finish(db, message_id, AiStatus.SKIPPED)
             return
 
         month = _month(now())
-        if settings.mode == AiMode.PLATFORM:
-            platform = platform_key(db)
-            if platform is None:
-                _finish(db, message_id, AiStatus.SKIPPED)
-                return
-            provider, model, key = platform
-            limit = billing_service.limits_for(db, org_id).max_ai_summaries_per_month
-            if not _claim(db, org_id, month, limit):
-                _finish(db, message_id, AiStatus.OVER_QUOTA)
-                return
-        else:
-            encrypted = settings.api_key_encrypted
-            # ck_ai_settings_own_key_complete guarantees all three in own mode.
-            assert settings.provider and settings.model and encrypted  # noqa: S101
-            provider, model = settings.provider, settings.model
-            (limiter or get_rate_limiter()).hit(
-                "ai-own-key", str(org_id), limit=OWN_KEY_HOURLY_LIMIT, window_seconds=3600
-            )
-            try:
-                key = crypto.decrypt(encrypted)
-            except crypto.DecryptionError:
-                _finish(db, message_id, AiStatus.FAILED)
-                return
+        org_key = _org_key(db, settings, limiter or get_rate_limiter())
+        if org_key is None:  # Inbox Fairy AI was taken down, or the own key can't be read
+            failed = settings.mode == AiMode.OWN
+            _finish(db, message_id, AiStatus.FAILED if failed else AiStatus.SKIPPED)
+            return
+        if org_key.platform and not _claim(db, org_id, month, _allowance(db, org_id)):
+            _finish(db, message_id, AiStatus.OVER_QUOTA)
+            return
 
         try:
-            result = ai.summarize(make_summarizer(provider, model, key), email)
-        except ai.AiUnavailableError:
-            if settings.mode == AiMode.PLATFORM:
+            result = ai.summarize(make_client(org_key.provider, org_key.model, org_key.key), email)
+        except providers.AiUnavailableError:
+            if org_key.platform:
                 _refund(db, org_id, month)
             raise
-        except ai.AiError as exc:
+        except providers.AiError as exc:
             logger.info(
                 "Reply summary failed: %s",
                 type(exc).__name__,

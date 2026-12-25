@@ -557,6 +557,61 @@ def _breakdown(db: Session, stmt: Select[Any], key: Any) -> list[Breakdown]:
     ]
 
 
+def auth_breakdown(
+    db: Session, scope: Scope, ips: Sequence[str], *, per_method: int = 3
+) -> dict[str, list[dict[str, Any]]]:
+    """For each IP, the domains its DKIM signatures and SPF checks were for, with the result
+    and whether it aligned with the From domain, weighted by message count: the most common
+    per_method of each method. This is what tells why a sender's mail fails DMARC."""
+    if not ips:
+        return {}
+    messages = func.sum(DmarcRecord.message_count)
+    rows = db.execute(
+        _records(
+            scope,
+            DmarcRecord.source_ip,
+            AuthResult.method,
+            AuthResult.domain,
+            AuthResult.selector,
+            AuthResult.result,
+            AuthResult.aligned,
+            messages.label("messages"),
+        )
+        .join(
+            AuthResult,
+            and_(
+                AuthResult.organization_id == DmarcRecord.organization_id,
+                AuthResult.record_id == DmarcRecord.id,
+            ),
+        )
+        .where(DmarcRecord.source_ip.in_([parse_ip(ip) for ip in ips]))
+        .group_by(
+            DmarcRecord.source_ip,
+            AuthResult.method,
+            AuthResult.domain,
+            AuthResult.selector,
+            AuthResult.result,
+            AuthResult.aligned,
+        )
+        .order_by(messages.desc(), AuthResult.domain)
+    ).all()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        items = out.setdefault(str(row.source_ip), [])
+        if sum(item["method"] == row.method for item in items) < per_method:
+            items.append(
+                {
+                    "method": row.method,
+                    "domain": row.domain,
+                    "selector": row.selector,
+                    "result": row.result,
+                    "aligned": row.aligned,
+                    "messages": int(row.messages),
+                }
+            )
+    return out
+
+
 def get_source(
     db: Session, scope: Scope, ip_text: str, *, page: int, page_size: int
 ) -> SourceDetail:

@@ -27,6 +27,7 @@ SYNC_MAILBOX_TASK_NAME = "app.workers.tasks.sync_mailbox"
 PUSH_FLAGS_TASK_NAME = "app.workers.tasks.push_message_flags"
 FILE_SENT_TASK_NAME = "app.workers.tasks.file_sent"
 SUMMARIZE_TASK_NAME = "app.workers.tasks.summarize_reply"
+MONTHLY_SUMMARIES_TASK_NAME = "app.workers.tasks.send_monthly_summaries"
 
 
 @setup_logging.connect  # type: ignore[untyped-decorator]
@@ -52,6 +53,7 @@ def create_celery() -> Celery:
             PUSH_FLAGS_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             FILE_SENT_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             SUMMARIZE_TASK_NAME: {"queue": MAILSYNC_QUEUE},
+            MONTHLY_SUMMARIES_TASK_NAME: {"queue": MAILSYNC_QUEUE},  # waits on AI providers
         },
         timezone="UTC",
         broker_connection_retry_on_startup=True,
@@ -87,6 +89,10 @@ def create_celery() -> Celery:
             "schedule-mailbox-syncs": {
                 "task": "app.workers.tasks.schedule_mailbox_syncs",
                 "schedule": timedelta(minutes=1),
+            },
+            "send-monthly-summaries": {
+                "task": MONTHLY_SUMMARIES_TASK_NAME,
+                "schedule": timedelta(hours=1),
             },
             "purge-old-inbox-mail": {
                 "task": "app.workers.tasks.purge_old_inbox_mail",

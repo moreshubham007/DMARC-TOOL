@@ -1,8 +1,9 @@
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
@@ -51,3 +52,29 @@ def session_scope() -> Iterator[Session]:
         raise
     finally:
         session.close()
+
+
+@contextmanager
+def one_run(sessions: sessionmaker[Session], run_id: uuid.UUID) -> Iterator[Session | None]:
+    """A session for one run of the job `run_id` names (a mailbox's sync, say), or None
+    while another run has it.
+
+    Leases can't promise that alone: in a slow queue a lease runs out before its run starts,
+    and the job is queued again. This lock lives on the run's own connection, so it ends
+    with the run, even one whose worker died.
+    """
+    # shortcut: session-level lock, so it needs direct connections to PostgreSQL; behind a
+    # pooler in transaction mode (PgBouncer), switch to a claim token checked at the start.
+    key = int.from_bytes(run_id.bytes[:8], "big", signed=True)
+    with sessions.kw["bind"].connect() as conn:
+        with conn.begin():
+            locked = conn.scalar(select(func.pg_try_advisory_lock(key)))
+        if not locked:
+            yield None
+            return
+        try:
+            with sessions(bind=conn) as db:
+                yield db
+        finally:
+            with conn.begin():
+                conn.execute(select(func.pg_advisory_unlock(key)))

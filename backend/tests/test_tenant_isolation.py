@@ -206,6 +206,13 @@ def test_other_tenant_cannot_reach_objects_by_id(victim: Victim, attacker: TestC
             assert resp.status_code == 200 and resp.json()["summary"]["messages"] == 0
             assert victim.client.get(url, params=PERIOD).json()["summary"]["messages"] == 10
             secrets = [s for s in secrets if s != victim.ids["ip"]]  # echoed back as asked
+        elif path == f"{API}/ai/explanations/sources/{{ip}}":
+            # Only the attacker's own explanation of that IP (none), and without reports of
+            # its own there is nothing to explain: the AI is never asked.
+            if method == "GET":
+                assert resp.status_code == 200 and resp.json() is None
+            else:
+                assert resp.status_code == 400 and "nothing to explain" in resp.text
         else:
             assert resp.status_code in (403, 404), f"{method} {path}: {resp.status_code}"
         assert not any(s in resp.text for s in secrets), f"{method} {path} leaked"

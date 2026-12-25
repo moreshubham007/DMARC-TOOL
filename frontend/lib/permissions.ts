@@ -12,6 +12,8 @@ export const can = {
   replyInInbox: (role?: Role) => !!role && RANK[role] >= RANK.analyst,
   manageInbox: (role?: Role) => !!role && RANK[role] >= RANK.admin,
   manageAi: (role?: Role) => !!role && RANK[role] >= RANK.admin,
+  // Each AI answer uses the organization's allowance, so viewers read saved ones only.
+  useAi: (role?: Role) => !!role && RANK[role] >= RANK.analyst,
   updateOrganization: (role?: Role) => role === "owner",
   deleteDomains: (role?: Role) => role === "owner",
   manageBilling: (role?: Role) => role === "owner",

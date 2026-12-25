@@ -2,6 +2,7 @@
 
 import { useParams } from "next/navigation";
 
+import { AiExplanationCard } from "@/components/ai-explanation";
 import { RequireOrg } from "@/components/app-shell";
 import { Pagination, StatTile } from "@/components/common";
 import { FilterBar, useFilters } from "@/components/filter-bar";
@@ -86,6 +87,7 @@ function SourceDetailPage() {
               value={formatPercent(ratio(source.data.summary.spf_aligned_pass, source.data.summary.messages))}
             />
           </section>
+          <AiExplanationCard kind="source" subject={ip} />
           <div className="grid gap-6 lg:grid-cols-2">
             <Card>
               <CardHeader>

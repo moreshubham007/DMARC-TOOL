@@ -11,7 +11,7 @@ Production runs on **one Linux server** with Docker Compose
 | `migrate` | Runs `alembic upgrade head`, then exits; `api` starts only if it succeeds | no |
 | `api` | FastAPI | no |
 | `worker`, `worker-parsing` | Celery workers (`default` and `parsing` queues) | no |
-| `worker-mailsync` | Celery worker for the master inbox (`mailsync` queue): mailbox sync and AI reply summaries (section 13) | no |
+| `worker-mailsync` | Celery worker for the master inbox (`mailsync` queue): mailbox sync, AI reply summaries and the monthly AI summary emails (section 13) | no |
 | `beat` | Celery beat (scheduled jobs) | no |
 | `collector` | Reads the report mailbox over IMAP | no |
 | `backup` | Daily database dump + raw report files into `./backups`, each test-restored | no |
@@ -359,6 +359,8 @@ them fails again. Jobs whose raw file was already deleted (section 11) are skipp
 | Mail copied from customers' mailboxes (master inbox) | `INBOX_HISTORY_DAYS` (default 90) after it arrived, then deleted by a daily job. Removing a mailbox deletes its copy and saved sign-in at once |
 | Attachments of that mail | never stored; fetched from the mailbox on each download |
 | AI reply summaries | with the message they summarize |
+| AI explanations of a domain or sending source | until someone asks for a new one, or their domain is deleted |
+| Ask AI conversations, monthly AI summary emails | never stored |
 | Backups | `BACKUP_KEEP_DAYS` (section 8), so a deleted raw file stays in backups that long |
 
 Files not parsed yet, or with a job queued or running, are never deleted. To keep raw
@@ -373,8 +375,8 @@ files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
   users clicking without pause; Docker Desktop on a 12-core laptop): with 4 workers the API
   served 34 requests/s with no errors; dashboard summary p50 0.56 s / p95 1.5 s, other
   pages p50 0.08-0.3 s. Ten users with no pauses is the load of many more real users.
-- **Rate limits, two layers:** the API limits sign-in, sign-up, password reset, domain and
-  invitation actions per account or IP (stored in Redis; if Redis is down these allow
+- **Rate limits, two layers:** the API limits sign-in, sign-up, password reset, domain,
+  invitation and AI actions per account or IP (stored in Redis; if Redis is down these allow
   requests rather than lock everyone out). Nginx also limits every client IP to 20 API
   requests/s (bursts of 100) and 2 sign-in-type requests/s (bursts of 20), answering
   `429`. Users behind one office NAT share an IP; raise the Nginx rates if they hit it.
@@ -469,18 +471,29 @@ Some organizations let only their admin approve apps; that admin must consent be
 users can connect. IMAP must also be on for the mailbox. If it is off, the mailbox shows a
 sign-in error that says to ask their Microsoft 365 admin.
 
-### AI reply summaries (optional)
+### AI (optional)
 
-Organizations turn summaries on under Settings → AI, with their own key or with Inbox
-Fairy's. Set ours in the platform admin panel under Settings → Inbox Fairy AI: the provider,
-the model and the API key, which is tried on a sample email before it is saved and is
-stored encrypted. Until one is saved there, `AI_PLATFORM_API_KEY` is used: an Anthropic API
-key from the Claude Console, with `AI_PLATFORM_MODEL` (default `claude-sonnet-5-5`). With
-neither, only organizations' own keys are offered.
+Organizations turn AI on under Settings → AI, with their own key or with Inbox Fairy's,
+and choose what it is used for: reply summaries, explanations and Ask AI, and the monthly
+summary email. Set ours in the platform admin panel under Settings → Inbox Fairy AI: the
+provider, the model and the API key, which is tried on a sample email before it is saved
+and is stored encrypted. Until one is saved there, `AI_PLATFORM_API_KEY` is used: an
+Anthropic API key from the Claude Console, with `AI_PLATFORM_MODEL` (default
+`claude-sonnet-5-5`). With neither, only organizations' own keys are offered.
 
-**Before you set the key, give every paid plan an "AI summaries / month" limit** on
-Platform → Billing. A plan without one gets unlimited summaries on your key. Organizations
-without a plan get 100 a month, and 1,000 during the trial.
+**Before you set the key, give every paid plan an "AI uses / month" limit** on Platform →
+Billing. Every summary, explanation, question and monthly email made with your key counts
+once. A plan without one gets unlimited uses on your key. Organizations without a plan get
+100 a month, and 1,000 during the trial.
+
+Explanations and Ask AI answers wait for the AI provider, so Nginx gives `/api/v1/ai/` 120
+seconds instead of 60 (`deploy/nginx/app.conf.template`). After the first deploy that
+brings this route, run `$COMPOSE restart nginx`; until then a slow answer ends in `504`.
+
+The monthly summary emails are sent by an hourly `beat` job on the `mailsync` queue during
+the first three days of each month, to at most 20 organizations a run. When the AI provider
+is busy, an organization is tried again the next hour until the 3rd, when its email goes
+out with the numbers alone, as it does at once after any other AI error.
 
 ### Changing the encryption key
 

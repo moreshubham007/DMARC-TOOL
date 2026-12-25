@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password, new_token
 from app.database.models import (
+    AiExplanation,
     AiSettings,
     AiUsage,
     Domain,
@@ -368,6 +369,7 @@ def delete_organization(db: Session, organization_id: uuid.UUID, actor: User) ->
     db.execute(delete(InboxAccount).where(InboxAccount.organization_id == org.id))
     db.execute(delete(AiSettings).where(AiSettings.organization_id == org.id))
     db.execute(delete(AiUsage).where(AiUsage.organization_id == org.id))
+    db.execute(delete(AiExplanation).where(AiExplanation.organization_id == org.id))
     db.execute(delete(OrganizationMember).where(OrganizationMember.organization_id == org.id))
     db.delete(org)
     db.flush()

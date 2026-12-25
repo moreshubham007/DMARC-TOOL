@@ -1,6 +1,6 @@
 """All ORM models. Importing this package registers every table on Base.metadata."""
 
-from app.database.models.ai import AiSettings, AiUsage, PlatformAiSettings
+from app.database.models.ai import AiExplanation, AiSettings, AiUsage, PlatformAiSettings
 from app.database.models.announcement import Announcement, AnnouncementAcknowledgement
 from app.database.models.audit import AuditLog
 from app.database.models.auth import OrganizationInvitation, UserSession, UserToken
@@ -26,6 +26,7 @@ from app.database.models.support import SupportMessage, SupportTicket
 from app.database.models.tenancy import Organization, OrganizationMember, User
 
 __all__ = [
+    "AiExplanation",
     "AiSettings",
     "AiUsage",
     "Announcement",

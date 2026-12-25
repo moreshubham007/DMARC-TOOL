@@ -32,6 +32,7 @@ describe("app shell", () => {
     renderWithAuth(<AppShell><RequireOrg>{page}</RequireOrg></AppShell>);
     expect(await screen.findByText("secret page content")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Ask AI" })).toHaveAttribute("href", "/ask");
     expect(within(screen.getByRole("banner")).getByText("Analyst")).toBeInTheDocument();
     // Owner-only nav item hidden for everyone else (cosmetic; the backend enforces it).
     expect(screen.queryByRole("link", { name: "Danger zone" })).not.toBeInTheDocument();
@@ -112,6 +113,7 @@ describe("app shell", () => {
     await waitFor(() => expect(navigation.push).toHaveBeenCalledWith("/dashboard"));
     expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ slug: "beta" });
     expect(await screen.findByRole("button", { name: /switch organization/i })).toHaveTextContent("Beta");
+    expect(screen.queryByRole("link", { name: "Ask AI" })).not.toBeInTheDocument(); // a viewer there
   });
 
   it("asks to pick an organization when the session has none selected", async () => {

@@ -9,16 +9,22 @@ import uuid
 from celery import Task
 from sqlalchemy.exc import OperationalError
 
+from app.ai.providers import AiUnavailableError
 from app.core.config import get_settings
 from app.core.crypto import DecryptionError
 from app.database.session import get_sessionmaker, session_scope
 from app.inbox import sync
-from app.inbox.ai import AiUnavailableError
 from app.inbox.imap_client import ImapAuthError, ImapError, ImapFolderError, open_mailbox
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
-from app.services import ai_service, billing_service, sender_names, support_service
+from app.services import (
+    ai_service,
+    billing_service,
+    insights_service,
+    sender_names,
+    support_service,
+)
 from app.services.dns.resolver import DnsPythonResolver
 from app.services.domain_service import domains_due_for_recheck, run_dns_check
 from app.services.email import get_email_sender, send_safely
@@ -27,6 +33,7 @@ from app.services.report_processing import JobOutcome, process_parse_job
 from app.services.retention import purge_old_inbox_mail, purge_raw_files
 from app.workers.celery_app import (
     FILE_SENT_TASK_NAME,
+    MONTHLY_SUMMARIES_TASK_NAME,
     PARSE_TASK_NAME,
     PUSH_FLAGS_TASK_NAME,
     SUMMARIZE_TASK_NAME,
@@ -169,6 +176,14 @@ def send_trial_reminders() -> int:
     sender = get_email_sender()
     with session_scope() as db:
         return billing_service.send_trial_reminders(db, lambda e: send_safely(sender, e))
+
+
+@celery_app.task(name=MONTHLY_SUMMARIES_TASK_NAME)  # type: ignore[untyped-decorator]
+def send_monthly_summaries() -> int:
+    sender = get_email_sender()
+    return insights_service.send_monthly_summaries(
+        get_sessionmaker(), lambda e: send_safely(sender, e)
+    )
 
 
 @celery_app.task(name="app.workers.tasks.purge_expired_raw_files")  # type: ignore[untyped-decorator]

@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { AiExplanationCard } from "@/components/ai-explanation";
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { ConfirmButton } from "@/components/confirm-button";
@@ -89,6 +90,7 @@ function DomainDetailPage() {
       />
 
       <PolicyGuideCard state={guide} domainName={d.domain_name} />
+      <AiExplanationCard kind="domain" subject={id} />
       <EmailHealthCard state={health} />
 
       {disabled && can.manageDomains(role) && (

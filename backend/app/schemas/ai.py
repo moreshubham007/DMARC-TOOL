@@ -1,21 +1,27 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr
 
+from app.ai.insights import DomainExplanation, SenderExplanation
 from app.database.models.enums import AiLabel, AiMode, AiProvider
+from app.schemas.analytics import Period
 
 # A model name as providers write them: claude-sonnet-5-5, grok-4, openai/gpt-oss-120b.
 MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$"
 
 
 class AiSettingsOut(BaseModel):
-    enabled: bool
+    enabled: bool  # AI is on; each feature also needs its own switch
+    reply_summaries: bool  # summarize new replies in the master inbox
+    insights: bool  # explanations of DMARC data, and questions about it
+    monthly_summary: bool  # emailed to owners and admins
     mode: AiMode
     provider: AiProvider | None  # own key only
     model: str | None
     has_key: bool  # the key itself is never returned
     platform_available: bool  # Inbox Fairy AI is set up on this server
-    used_this_month: int  # summaries with Inbox Fairy AI
+    used_this_month: int  # AI answers with Inbox Fairy AI, every feature together
     monthly_limit: int | None  # None = unlimited
     resets_at: datetime
 
@@ -26,6 +32,9 @@ class UpdateAiSettingsRequest(BaseModel):
 
     enabled: bool
     mode: AiMode
+    reply_summaries: bool = True
+    insights: bool = False
+    monthly_summary: bool = False
     provider: AiProvider | None = None
     model: str | None = Field(default=None, max_length=100, pattern=MODEL_PATTERN)
     api_key: SecretStr | None = Field(default=None, min_length=1, max_length=500)
@@ -56,3 +65,35 @@ class PlatformAiOut(BaseModel):
 
 class UpdatePlatformAiRequest(TestAiRequest):
     """Without api_key, the saved key is kept (same provider only)."""
+
+
+class AiStatusOut(BaseModel):
+    """For every member: whether AI explanations and questions are on."""
+
+    insights: bool
+
+
+class ExplanationOut(BaseModel):
+    """A saved AI explanation of a domain or a sending IP: plain text, possibly inaccurate."""
+
+    content: DomainExplanation | SenderExplanation
+    period: Period  # the reports it read
+    provider: AiProvider
+    model: str
+    created_at: datetime
+    created_by: str | None  # the member who asked, by name or email; None once removed
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=6000)  # answers are cut to fit (ANSWER_CHARS)
+
+
+class AskRequest(BaseModel):
+    """The whole conversation so far, ending with the new question: nothing is stored."""
+
+    messages: list[ChatMessage] = Field(min_length=1, max_length=20)
+
+
+class AskOut(BaseModel):
+    answer: str  # plain text, possibly inaccurate

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.database.models import (
+    AiExplanation,
     Attachment,
     AuthResult,
     DmarcRecord,
@@ -301,7 +302,8 @@ def delete_domain(
     actor_user_id: uuid.UUID | None = None,
 ) -> None:
     """Permanently delete a disabled domain and everything received for it: DMARC and TLS
-    reports, records, auth results, emails, attachments, jobs, endpoints and DNS history.
+    reports, records, auth results, emails, attachments, jobs, endpoints, DNS history and
+    its AI explanation.
 
     Disabling first is required, so deletion is always a deliberate second step and the
     collector has already stopped accepting mail for the domain. The audit entry
@@ -349,6 +351,9 @@ def delete_domain(
             ReportingEndpoint.organization_id == org, ReportingEndpoint.id.in_(endpoints)
         ),
         delete(DnsCheck).where(DnsCheck.organization_id == org, DnsCheck.domain_id == domain_id),
+        delete(AiExplanation).where(
+            AiExplanation.organization_id == org, AiExplanation.domain_id == domain_id
+        ),
     ):
         db.execute(stmt.execution_options(synchronize_session=False))
     record_audit(
@@ -478,7 +483,7 @@ def dkim_selectors_seen(
 # --------------------------------------------------------------------------- queries
 
 
-def _latest_check(
+def latest_check(
     db: Session, organization_id: uuid.UUID, domain_id: uuid.UUID, check_type: DnsCheckType
 ) -> DnsCheck | None:
     return db.scalar(
@@ -520,7 +525,7 @@ def _stored_outcome(check: DnsCheck | None) -> DnsCheckOutcome | None:
 
 def get_email_health(db: Session, organization_id: uuid.UUID, domain_id: uuid.UUID) -> EmailHealth:
     get_domain(db, organization_id, domain_id)
-    spf = _latest_check(db, organization_id, domain_id, DnsCheckType.SPF)
+    spf = latest_check(db, organization_id, domain_id, DnsCheckType.SPF)
     if spf is None:
         return EmailHealth(None, [])
     dkim = db.scalars(
@@ -549,8 +554,8 @@ def get_reporting_setup(
     accepted = reporting_addresses.accepted(db, settings)
     address = accepted[0]
 
-    dmarc_check = _latest_check(db, organization_id, domain_id, DnsCheckType.DMARC)
-    auth_check = _latest_check(db, organization_id, domain_id, DnsCheckType.REPORT_AUTHORIZATION)
+    dmarc_check = latest_check(db, organization_id, domain_id, DnsCheckType.DMARC)
+    auth_check = latest_check(db, organization_id, domain_id, DnsCheckType.REPORT_AUTHORIZATION)
     dmarc = _stored_outcome(dmarc_check)
     authorization = _stored_outcome(auth_check)
 

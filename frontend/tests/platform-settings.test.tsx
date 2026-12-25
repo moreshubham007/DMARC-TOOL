@@ -110,7 +110,7 @@ describe("platform settings", () => {
     renderWithAuth(<PlatformSettingsPage />);
     const user = userEvent.setup();
 
-    expect(await screen.findByText(/Not set up: organizations can only use their own API keys/)).toBeInTheDocument();
+    expect(await screen.findByText(/Not set up: organizations can only use AI with their own API keys/)).toBeInTheDocument();
     await user.type(screen.getByLabelText("API key"), "sk-try");
     await user.click(screen.getByRole("button", { name: "Test" }));
     expect(await screen.findByRole("status")).toHaveTextContent(

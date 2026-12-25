@@ -47,7 +47,8 @@ export function fakeApi(): FakeApi {
       const handler = routes.get(`${method} ${path}`);
       const result = handler ? handler(body, url) : { status: 404, json: { detail: "Not found." } };
       const status = result.status ?? 200;
-      return new Response(status === 204 ? null : JSON.stringify(result.json ?? {}), {
+      // `json: null` is sent as null, as FastAPI sends a None.
+      return new Response(status === 204 ? null : JSON.stringify(result.json === undefined ? {} : result.json), {
         status,
         headers: { "Content-Type": "application/json" },
       });

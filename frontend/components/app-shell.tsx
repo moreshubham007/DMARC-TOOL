@@ -13,6 +13,7 @@ import {
   Mail,
   Mails,
   Megaphone,
+  MessageCircleQuestionMark,
   PanelLeftClose,
   PanelLeftOpen,
   Server,
@@ -597,6 +598,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {MONITOR_NAV.map((item) => (
                 <NavLink key={item.href} {...item} active={isActive(item.href)} collapsed={collapsed} />
               ))}
+              {can.useAi(currentOrg.role) && (
+                <NavLink
+                  href="/ask"
+                  label="Ask AI"
+                  icon={MessageCircleQuestionMark}
+                  active={isActive("/ask")}
+                  collapsed={collapsed}
+                />
+              )}
             </NavSection>
             <NavSection title="Manage" collapsed={collapsed}>
               {MANAGE_NAV.map((item) => (

@@ -12,6 +12,9 @@ beforeEach(() => resetNavigation("/settings/ai"));
 const PATH = "/organizations/current/ai-settings";
 const OFF: AiSettings = {
   enabled: false,
+  reply_summaries: true,
+  insights: false,
+  monthly_summary: false,
   mode: "platform",
   provider: null,
   model: null,
@@ -34,13 +37,13 @@ describe("AI settings", () => {
     renderWithAuth(<AiSettingsPage />);
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("combobox", { name: "AI summaries" }));
+    await user.click(await screen.findByRole("combobox", { name: "AI" }));
     await user.click(await screen.findByRole("option", { name: "Inbox Fairy AI" }));
-    expect(screen.getByText(/0 of 100 summaries used this month/)).toBeInTheDocument();
+    expect(screen.getByText(/0 of 100 AI uses this month/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("AI settings saved.")).toBeInTheDocument();
-    expect(sent(server, "PUT")).toEqual([{ enabled: true, mode: "platform" }]);
+    expect(sent(server, "PUT")).toEqual([{ enabled: true, mode: "platform", reply_summaries: true, insights: false, monthly_summary: false }]);
   });
 
   it("tests and saves your own key, which is never shown again", async () => {
@@ -57,7 +60,7 @@ describe("AI settings", () => {
     const user = userEvent.setup();
 
     expect(await screen.findByText("Inbox Fairy AI isn't set up on this server.")).toBeInTheDocument();
-    await user.click(screen.getByRole("combobox", { name: "AI summaries" }));
+    await user.click(screen.getByRole("combobox", { name: "AI" }));
     expect(await screen.findByRole("option", { name: "Inbox Fairy AI" })).toHaveAttribute("aria-disabled", "true");
     await user.click(screen.getByRole("option", { name: "Your own API key" }));
     expect(screen.getByLabelText("Model")).toHaveValue("claude-sonnet-5-5");
@@ -71,7 +74,8 @@ describe("AI settings", () => {
     expect(sent(server, "POST")).toEqual([key]);
 
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(sent(server, "PUT")).toEqual([{ enabled: true, mode: "own", ...key }]));
+    const uses = { reply_summaries: true, insights: false, monthly_summary: false };
+    await waitFor(() => expect(sent(server, "PUT")).toEqual([{ enabled: true, mode: "own", ...uses, ...key }]));
     // The form starts again from what was saved: the key is kept but not shown.
     await waitFor(() => expect(screen.getByLabelText("API key")).toHaveAttribute("placeholder", "Saved. Leave empty to keep it."));
     expect(screen.getByLabelText("API key")).toHaveValue("");
@@ -94,6 +98,37 @@ describe("AI settings", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("OpenAI refused the API key.");
     expect(key).toHaveValue("sk-wrong");
+  });
+
+  it("turns on explanations and the monthly email without reply summaries, but not nothing at all", async () => {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: me("owner") });
+    server.on("GET", PATH, { json: { ...OFF, enabled: true } });
+    server.on("PUT", PATH, { json: { ...OFF, enabled: true, reply_summaries: false, insights: true, monthly_summary: true } });
+    renderWithAuth(<AiSettingsPage />);
+    const user = userEvent.setup();
+
+    const summaries = await screen.findByRole("checkbox", { name: /Reply summaries in the master inbox/ });
+    const explanations = screen.getByRole("checkbox", { name: /Explanations of your DMARC data/ });
+    const monthly = screen.getByRole("checkbox", { name: /A monthly summary email to owners and admins/ });
+    expect(summaries).toBeChecked();
+    expect(explanations).not.toBeChecked();
+    expect(monthly).not.toBeChecked();
+    expect(screen.getByText(/report numbers: sending IPs and their names/)).toBeInTheDocument();
+
+    await user.click(summaries);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Choose what to use AI for, or turn it off.");
+    expect(sent(server, "PUT")).toEqual([]);
+
+    await user.click(explanations);
+    await user.click(monthly);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(sent(server, "PUT")).toEqual([
+        { enabled: true, mode: "platform", reply_summaries: false, insights: true, monthly_summary: true },
+      ]),
+    );
   });
 
   it("is for owners and admins only", async () => {

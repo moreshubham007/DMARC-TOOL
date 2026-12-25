@@ -8,7 +8,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 // Keep in step with the backend: cookie names and lifetimes (core/config.py, api/v1/auth.py),
 // raw report retention (raw_report_retention_days), backups (deploy/backup, BACKUP_KEEP_DAYS),
 // the log size cap (x-logging in docker-compose.prod.yml), the copied mail's history
-// (inbox_history_days) and the AI providers (backend/app/inbox/ai.py).
+// (inbox_history_days), the AI providers (backend/app/ai/providers.py) and what each AI feature
+// sends (backend/app/inbox/ai.py, backend/app/services/insights_service.py).
 const PRODUCT = "Inbox Fairy";
 const CONTACT = "support@voltradix.com";
 const UPDATED = "25 December 2026";
@@ -55,6 +56,12 @@ const COOKIES = [
     purpose:
       "Keeps the recipients, subject and text of mail you are writing, so a reload doesn't lose it. Not the files you attach.",
     lasts: "Until you send or discard that mail",
+  },
+  {
+    name: "ask-ai:…",
+    kind: "Session storage",
+    purpose: "Keeps your Ask AI conversation, so a reload doesn't lose it.",
+    lasts: "Until you start a new conversation or close the tab",
   },
 ];
 
@@ -125,8 +132,10 @@ export default function PrivacyPage() {
                 set for each mailbox.
               </li>
               <li>
-                <strong>AI reply summaries, if your organization turns them on.</strong> A short summary and a
-                label for each new reply, and your organization&apos;s own AI provider key if it uses one.
+                <strong>AI features, if your organization turns them on.</strong> A short summary and a label for
+                each new reply, the latest AI explanation of each domain and sending source, and your
+                organization&apos;s own AI provider key if it uses one. We don&apos;t keep Ask AI conversations or
+                the monthly summary emails.
               </li>
               <li>
                 <strong>Support conversations.</strong> What you write to our support team, our replies, and the
@@ -153,6 +162,10 @@ export default function PrivacyPage() {
                 To show the mail of the mailboxes you connect, make the changes you ask for (such as moving or
                 deleting a message), send the mail you write and, if your organization turns them on, summarize new
                 replies.
+              </li>
+              <li>
+                If your organization turns them on, to explain your DMARC data in plain English, answer the
+                questions you ask about it, and email its owners and admins a monthly summary.
               </li>
               <li>
                 To send the emails the service needs: email verification, password resets, invitations, notices
@@ -189,9 +202,13 @@ export default function PrivacyPage() {
                 <strong>Our email delivery service</strong> sends our emails to you.
               </li>
               <li>
-                <strong>AI providers</strong>, only if your organization turns on AI reply summaries. For each new
-                reply, the provider receives its sender, subject and new text (not the earlier messages quoted
-                below it) and sends back the summary. With Inbox Fairy AI it is the provider we use; with your
+                <strong>AI providers</strong>, only for the AI features your organization turns on. For AI reply
+                summaries, the provider receives each new reply&apos;s sender, subject and new text (not the earlier
+                messages quoted below it) and sends back the summary. For AI explanations, Ask AI and the monthly
+                summary email, it receives figures worked out from your DMARC and TLS reports, such as message
+                counts, pass rates, sending IP addresses and sender and domain names, and your domains&apos; DNS
+                records, never the report files or any email. Ask AI also sends the questions you type and the
+                conversation so far. With Inbox Fairy AI it is the provider we use; with your
                 organization&apos;s own key, the one you chose. Either way it is Anthropic, OpenAI, xAI or Groq, and
                 each of them says in its API terms that it does not use data sent through its API to train its
                 models.
@@ -242,6 +259,7 @@ export default function PrivacyPage() {
                 deletes its copy and its sign-in details at once.
               </li>
               <li>AI reply summaries: as long as the message they summarize.</li>
+              <li>AI explanations: until someone asks for a new one, or the domain they explain is deleted.</li>
               <li>Signatures: until you change them, the mailbox is removed, or you leave the organization.</li>
               <li>Sign-in sessions: they end after 72 hours without use, and after 14 days at most.</li>
               <li>
@@ -283,8 +301,8 @@ export default function PrivacyPage() {
 
           <Section title="Cookies and browser storage">
             <p>
-              We use two cookies, both needed to sign you in securely, and keep your display preferences and the
-              mail you are still writing in your browser. We use no analytics, advertising or tracking cookies. Cookies this necessary do not need
+              We use two cookies, both needed to sign you in securely, and keep your display preferences, the
+              mail you are still writing and your Ask AI conversation in your browser. We use no analytics, advertising or tracking cookies. Cookies this necessary do not need
               your consent, so we do not show a cookie banner.
             </p>
             <div className="divide-y rounded-lg border">

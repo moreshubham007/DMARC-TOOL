@@ -8,11 +8,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
+from app.ai import providers
 from app.api.deps import CurrentOrg, DbSession, VerifiedAuth, require
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import Organization
 from app.database.models.enums import MemberRole
-from app.inbox import ai
 from app.schemas.ai import AiSettingsOut, AiTestOut, TestAiRequest, UpdateAiSettingsRequest
 from app.schemas.analytics import Page
 from app.schemas.auth import Message, OrganizationSummary, TokenRequest
@@ -99,11 +99,11 @@ def update_current_organization(
     return _current(organization, ctx.role)
 
 
-def get_summarizer_factory() -> ai_service.SummarizerFactory:
-    return ai.summarizer_for
+def get_ai_client_factory() -> ai_service.AiClientFactory:
+    return providers.client_for
 
 
-Summarizers = Annotated[ai_service.SummarizerFactory, Depends(get_summarizer_factory)]
+AiClients = Annotated[ai_service.AiClientFactory, Depends(get_ai_client_factory)]
 
 
 @router.get("/organizations/current/ai-settings", response_model=AiSettingsOut)
@@ -117,7 +117,7 @@ def update_ai_settings(
     ctx: AiManager,
     db: DbSession,
     limiter: Limiter,
-    summarizers: Summarizers,
+    clients: AiClients,
 ) -> AiSettingsOut:
     """A new own key, provider or model is tried on a sample email before it is saved."""
     settings = ai_service.update_ai_settings(
@@ -125,10 +125,13 @@ def update_ai_settings(
         ctx,
         enabled=body.enabled,
         mode=body.mode,
+        reply_summaries=body.reply_summaries,
+        insights=body.insights,
+        monthly_summary=body.monthly_summary,
         provider=body.provider,
         model=body.model,
         api_key=body.api_key.get_secret_value() if body.api_key else None,
-        make_summarizer=summarizers,
+        make_client=clients,
         limiter=limiter,
     )
     db.commit()
@@ -137,7 +140,7 @@ def update_ai_settings(
 
 @router.post("/organizations/current/ai-settings/test", response_model=AiTestOut)
 def try_ai_settings(
-    body: TestAiRequest, ctx: AiManager, db: DbSession, limiter: Limiter, summarizers: Summarizers
+    body: TestAiRequest, ctx: AiManager, db: DbSession, limiter: Limiter, clients: AiClients
 ) -> AiTestOut:
     """Summarize a sample email with this provider, model and key, without saving them."""
     return ai_service.try_key(
@@ -146,7 +149,7 @@ def try_ai_settings(
         provider=body.provider,
         model=body.model,
         api_key=body.api_key.get_secret_value() if body.api_key else None,
-        make_summarizer=summarizers,
+        make_client=clients,
         limiter=limiter,
     )
 

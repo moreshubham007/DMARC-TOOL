@@ -1,4 +1,5 @@
-"""Outgoing transactional email (verification, password reset, invitations).
+"""Outgoing transactional email (verification, password reset, invitations, the monthly
+summary).
 
 - SMTP with STARTTLS when SMTP_HOST is set.
 - Development without SMTP: each email is written to EMAIL_OUTBOX_DIR as a .eml file.
@@ -10,7 +11,7 @@ import smtplib
 import ssl
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Protocol
@@ -165,4 +166,17 @@ def invitation_email(to: str, organization_name: str, role: str, token: str) -> 
         f"{_link('/accept-invitation', token)}\n\n"
         f"Sign in (or create an account with this email address) to accept. "
         f"The invitation expires in {days} days.",
+    )
+
+
+def monthly_summary_email(
+    to: str, organization_name: str, month: date, summary: str
+) -> OutgoingEmail:
+    base = get_settings().frontend_base_url.rstrip("/")
+    return OutgoingEmail(
+        to,
+        f"{organization_name}: DMARC summary for {month:%B %Y}",
+        f"{summary}\n\nEvery report is on your dashboard:\n\n{base}/dashboard\n\n"
+        f"You get this email as an owner or admin of {organization_name}. An owner or admin "
+        f"can turn it off under Settings → AI:\n\n{base}/settings/ai\n",
     )

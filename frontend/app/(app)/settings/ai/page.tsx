@@ -31,18 +31,37 @@ function Usage({ settings }: { settings: AiSettings }) {
   if (limit !== null && used >= limit) {
     return (
       <p className="text-sm text-status-warning">
-        All {limit} summaries for this month are used. New replies get summaries again from {resets}, or
-        upgrade your plan.
+        All {limit} AI uses for this month are used. AI works again from {resets}, or upgrade your plan.
       </p>
     );
   }
   return (
     <p className="text-sm text-muted-foreground">
-      {limit === null ? `${used} summaries used this month.` : `${used} of ${limit} summaries used this month.`}{" "}
-      The count starts again on {resets}.
+      {limit === null ? `${used} AI uses this month.` : `${used} of ${limit} AI uses this month.`} Every
+      summary, explanation and monthly email counts once. The count starts again on {resets}.
     </p>
   );
 }
+
+// What each feature sends to the AI provider, shown next to its switch.
+const USES = [
+  {
+    key: "reply_summaries",
+    label: "Reply summaries in the master inbox",
+    hint: "Each new reply's text, not the quoted history, is sent to the AI provider.",
+  },
+  {
+    key: "insights",
+    label: "Explanations of your DMARC data, and Ask AI",
+    hint: "When someone asks, the AI provider gets report numbers: sending IPs and their names, domains, pass and fail counts and DNS records, and the questions typed into Ask AI.",
+  },
+  {
+    key: "monthly_summary",
+    label: "A monthly summary email to owners and admins",
+    hint: "At the start of each month, the AI provider gets last month's report numbers for your busiest domains, and owners and admins get its summary by email.",
+  },
+] as const;
+type Use = (typeof USES)[number]["key"];
 
 function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings: AiSettings) => void }) {
   const [choice, setChoice] = useState<Choice>(initial.enabled ? initial.mode : "off");
@@ -52,6 +71,11 @@ function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings:
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tested, setTested] = useState<AiTestResult | null>(null);
+  const [uses, setUses] = useState<Record<Use, boolean>>({
+    reply_summaries: initial.reply_summaries,
+    insights: initial.insights,
+    monthly_summary: initial.monthly_summary,
+  });
   const keySaved = initial.has_key && provider === initial.provider;
 
   function pickProvider(value: AiProvider) {
@@ -64,18 +88,22 @@ function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings:
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (choice !== "off" && !Object.values(uses).some(Boolean)) {
+      setError("Choose what to use AI for, or turn it off.");
+      return;
+    }
     const body =
       choice === "off"
-        ? { enabled: false, mode: initial.mode }
+        ? { enabled: false, mode: initial.mode, ...uses }
         : choice === "platform"
-          ? { enabled: true, mode: "platform" }
-          : { enabled: true, mode: "own", ...ownKey };
+          ? { enabled: true, mode: "platform", ...uses }
+          : { enabled: true, mode: "own", ...uses, ...ownKey };
     setBusy("save");
     setError(null);
     try {
       onSaved(await api<AiSettings>(AI_SETTINGS, { method: "PUT", body }));
       setApiKey("");
-      toast.success(choice === "off" ? "AI summaries are off." : "AI settings saved.");
+      toast.success(choice === "off" ? "AI is off." : "AI settings saved.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Saving failed.");
     } finally {
@@ -100,7 +128,7 @@ function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings:
     <form onSubmit={save} className="space-y-4" noValidate>
       <FormMessage error={error} />
       <div className="space-y-1.5">
-        <Label htmlFor="ai-choice">AI summaries</Label>
+        <Label htmlFor="ai-choice">AI</Label>
         <Select value={choice} onValueChange={(value) => setChoice(value as Choice)}>
           <SelectTrigger id="ai-choice" className="w-full">
             <SelectValue />
@@ -117,6 +145,26 @@ function AiForm({ initial, onSaved }: { initial: AiSettings; onSaved: (settings:
           <p className="text-xs text-muted-foreground">Inbox Fairy AI isn&apos;t set up on this server.</p>
         )}
       </div>
+
+      {choice !== "off" && (
+        <fieldset className="space-y-2">
+          <legend className="mb-2 text-sm font-medium">Use it for</legend>
+          {USES.map((use) => (
+            <label key={use.key} className="flex gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={uses[use.key]}
+                onChange={(event) => setUses({ ...uses, [use.key]: event.target.checked })}
+                className="mt-0.5 size-4 shrink-0 accent-primary"
+              />
+              <span>
+                {use.label}
+                <span className="block text-xs text-muted-foreground">{use.hint}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       {choice === "platform" && <Usage settings={initial} />}
 
@@ -194,11 +242,11 @@ function AiSettingsPage() {
       <PageHeader title="AI" />
       <Card className="max-w-xl">
         <CardHeader>
-          <CardTitle>AI reply summaries</CardTitle>
+          <CardTitle>AI</CardTitle>
           <CardDescription>
-            New replies in your mailboxes&apos; Inbox get a one or two sentence summary and a label, such as
-            Interested or Meeting request. While this is on, the new text of each reply (not the quoted
-            history) is sent to the AI provider.
+            AI can summarize new replies in your mailboxes and label them, such as Interested or Meeting
+            request, explain your DMARC reports in plain English, and sum up each month by email. Choose
+            which AI to use and what for: nothing is sent to an AI provider for a use that is off.
           </CardDescription>
         </CardHeader>
         <CardContent>

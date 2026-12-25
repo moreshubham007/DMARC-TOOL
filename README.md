@@ -50,11 +50,25 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
   90 days of every folder are copied, or only mail from a chosen day or from the moment of
   connecting; attachments are fetched when downloaded and never stored. Whoever connects a
   mailbox, and owners and admins, choose which members can read it.
-- **AI reply summaries** (off until an owner or admin turns them on under Settings → AI):
-  each new reply in an Inbox gets a one or two sentence summary and a label such as
-  Interested or Meeting request, and the inbox can be filtered by label. They use Inbox
-  Fairy's key, with a monthly limit per plan, or the organization's own Anthropic, OpenAI,
-  xAI or Groq key.
+- **AI** (off until an owner or admin turns it on under Settings → AI, with a switch for
+  each use). It runs on Inbox Fairy's key, where every use counts toward the plan's AI uses
+  a month, or on the organization's own Anthropic, OpenAI, xAI or Groq key:
+  - **Reply summaries:** each new reply in an Inbox gets a one or two sentence summary and
+    a label such as Interested or Meeting request, and the inbox can be filtered by label.
+  - **Explanations:** "Explain with AI" on a domain's page explains its last 30 days in
+    plain English: each problem with its likely cause and fix, and the next policy step.
+    On a sending source's page it says whether the sender is yours, a forwarder or
+    spoofing, and what to do. Each explanation is saved for every member until someone
+    asks again.
+  - **Ask AI:** questions about the organization's domains, senders and reports, answered
+    from its own data through read-only lookups. The conversation is kept only in the
+    browser tab.
+  - **Monthly summary email:** early each month, owners and admins get each domain's
+    numbers for the month before, with a short AI summary and what to do next.
+
+  Analysts, admins and owners can ask for explanations and use Ask AI (30 AI requests an
+  hour each); viewers read saved explanations. For DMARC data the AI gets only figures
+  the app has worked out, never report files.
 - **Team:** invite members and give them a role (see *Roles and access*).
 - **Billing** (Settings → Billing): see the current plan and usage, pick a plan, apply a
   discount code, and pay through Razorpay in **rupees or dollars**, whichever the customer
@@ -82,7 +96,7 @@ Production deployment (Docker Compose, Nginx, Let's Encrypt) is in [DEPLOYMENT.m
 - **Organizations and users:** create, suspend, reactivate and delete them, and manage
   membership.
 - **Billing:** create and edit plans with a price in ₹, $ or both and their limits
-  (domains, members, mailboxes, AI summaries a month, messages per month, history), create and edit discount codes, and
+  (domains, members, mailboxes, AI uses a month, messages per month, history), create and edit discount codes, and
   assign or cancel a plan for any organization.
 - **Updates:** post, edit and delete updates for all users, and see how many have
   acknowledged each one and who hasn't.
@@ -140,7 +154,7 @@ person can be an owner in one and a viewer in another.
 | Role | Can do |
 | ---- | ------ |
 | `viewer`  | Read-only: dashboard, domains, reports, sending sources, and the mail of mailboxes shared with them. |
-| `analyst` | Everything a viewer can, plus running a DNS check, connecting mailboxes, and marking, moving, deleting, writing and replying to mail in the mailboxes they can read. |
+| `analyst` | Everything a viewer can, plus running a DNS check, connecting mailboxes, marking, moving, deleting, writing and replying to mail in the mailboxes they can read, and asking for AI explanations and using Ask AI. |
 | `admin`   | Everything an analyst can, plus managing domains, members, who can read each mailbox, and AI settings - but never owners. |
 | `owner`   | Everything: rename the organization, transfer ownership, view the audit log, delete a domain permanently. |
 
@@ -223,7 +237,7 @@ make a key) so organizations can connect mailboxes. "Connect with Google" and "C
 Microsoft" appear only once their `*_OAUTH_CLIENT_*` settings are set. App setup is in
 [DEPLOYMENT.md](DEPLOYMENT.md) section 13; for development, register
 `http://localhost:3000/api/v1/inbox/oauth/google/callback` (or `.../microsoft/callback`) as
-the redirect URI. AI summaries with Inbox Fairy's key need a key saved under Platform →
+the redirect URI. AI with Inbox Fairy's key needs a key saved under Platform →
 Settings, or `AI_PLATFORM_API_KEY`; organizations' own keys work without either. Mail is copied only while the mailsync worker and
 beat run (see *Background services*).
 
@@ -296,12 +310,13 @@ celery -A app.workers.celery_app worker -Q default -l info -P solo   # -P solo i
 # Celery worker: report parsing (separate queue so parsing can be scaled on its own)
 celery -A app.workers.celery_app worker -Q parsing -l info -P solo
 
-# Celery worker: master inbox mailbox sync, flags, Sent copies and AI summaries
-# (production runs it with -P threads -c 8)
+# Celery worker: master inbox mailbox sync, flags, Sent copies, AI reply summaries and
+# the monthly AI summary emails (production runs it with -P threads -c 8)
 celery -A app.workers.celery_app worker -Q mailsync -l info -P solo
 
 # Celery beat: the schedule (DNS rechecks, sender naming, job re-dispatch, support
-# replies and reminders, mailbox syncs, raw file and copied mail retention)
+# replies and reminders, mailbox syncs, monthly AI summaries, raw file and copied mail
+# retention)
 celery -A app.workers.celery_app beat -l info
 
 # Mailbox collector: needs IMAP_HOST, IMAP_USERNAME and IMAP_PASSWORD in .env
