@@ -3,29 +3,29 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import PlatformGooglePage from "@/app/(platform)/platform/google/page";
-import type { PlatformGoogleSettings } from "@/lib/types";
+import type { PlatformSignInSettings } from "@/lib/types";
 
 import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
 
 const CLIENT = "123-abc.apps.googleusercontent.com";
-const FROM_ENVIRONMENT: PlatformGoogleSettings = {
+const FROM_ENVIRONMENT: PlatformSignInSettings = {
   saved: false,
   environment_client: true,
   client_id: "999-env.apps.googleusercontent.com",
   redirect_uri: "https://app.example.com/api/v1/inbox/oauth/google/callback",
   scope: "https://mail.google.com/",
   app_url: "https://app.example.com",
-  google_mailboxes: 0,
+  mailboxes: 0,
   updated_at: null,
 };
 
 /** The page shows only to a signed-in platform admin. */
-function adminApi(google: () => PlatformGoogleSettings) {
+function adminApi(google: () => PlatformSignInSettings) {
   const server = fakeApi();
   server.on("GET", "/auth/me", {
     json: { ...me(), user: { ...me().user, is_platform_admin: true } },
   });
-  server.on("GET", "/platform/google", () => ({ json: google() }));
+  server.on("GET", "/platform/sign-in/google", () => ({ json: google() }));
   return server;
 }
 
@@ -35,7 +35,7 @@ describe("platform Google APIs", () => {
   it("shows what to set up in Google Cloud, saves a client over the environment's, then removes it", async () => {
     let google = FROM_ENVIRONMENT;
     const server = adminApi(() => google);
-    server.on("PUT", "/platform/google", (body) => {
+    server.on("PUT", "/platform/sign-in/google", (body) => {
       google = {
         ...FROM_ENVIRONMENT,
         saved: true,
@@ -44,7 +44,7 @@ describe("platform Google APIs", () => {
       };
       return { json: google };
     });
-    server.on("DELETE", "/platform/google", () => ({
+    server.on("DELETE", "/platform/sign-in/google", () => ({
       json: (google = FROM_ENVIRONMENT),
     }));
     renderWithAuth(<PlatformGooglePage />);
@@ -88,10 +88,10 @@ describe("platform Google APIs", () => {
       ...FROM_ENVIRONMENT,
       saved: true,
       client_id: CLIENT,
-      google_mailboxes: 3,
+      mailboxes: 3,
     };
     const server = adminApi(() => google);
-    server.on("PUT", "/platform/google", {
+    server.on("PUT", "/platform/sign-in/google", {
       status: 400,
       json: { detail: "Google doesn't know this client ID and secret." },
     });

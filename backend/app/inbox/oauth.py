@@ -15,8 +15,8 @@ in memory until shortly before they expire.
 Google's one access token serves both IMAP and the Gmail API. Microsoft gives a token for one
 service at a time: one for its IMAP server, another for Microsoft Graph, which sends replies.
 
-Google's OAuth client is the one a platform admin saved (Platform → Google APIs), else
-GOOGLE_OAUTH_* from the environment. Microsoft's comes from the environment only.
+Each provider's OAuth client is the one a platform admin saved (Platform → Google APIs,
+Platform → Microsoft Entra), else GOOGLE_OAUTH_* or MICROSOFT_OAUTH_* from the environment.
 """
 
 import base64
@@ -38,7 +38,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import crypto
 from app.core.config import get_settings
-from app.database.models import InboxAccount, PlatformGoogleSettings
+from app.database.models import InboxAccount, PlatformOAuthClient
 from app.database.models.enums import InboxProvider
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,8 @@ GOOGLE = Provider(
 
 # Work and school accounts only: for personal Outlook.com accounts Microsoft's IMAP sign-in
 # and sending through Graph are unreliable.
-_ENTRA = "https://login.microsoftonline.com/organizations/oauth2/v2.0"
+_LOGIN = "https://login.microsoftonline.com/organizations"
+_ENTRA = f"{_LOGIN}/oauth2/v2.0"
 _IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All"
 _GRAPH = "https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read"
 MICROSOFT = Provider(
@@ -121,17 +122,8 @@ def http() -> httpx.Client:
     return httpx.Client(timeout=TIMEOUT_SECONDS, transport=transport)
 
 
-def _client(provider: Provider, db: Session | None) -> tuple[str, str]:
-    """The OAuth client's id and secret. Without `db` (a mailbox not loaded from the
-    database), the environment's."""
-    if provider.name == InboxProvider.GOOGLE and db is not None:
-        saved = db.scalar(select(PlatformGoogleSettings))  # one row at most
-        if saved is not None:
-            try:
-                return saved.client_id, crypto.decrypt(saved.client_secret_encrypted)
-            except crypto.DecryptionError as exc:
-                logger.warning("Cannot decrypt the saved Google client secret: save it again")
-                raise OAuthError("Google sign-in is not set up on this server.") from exc
+def environment_client(provider: Provider) -> tuple[str, str] | None:
+    """The OAuth client id and secret in GOOGLE_OAUTH_* or MICROSOFT_OAUTH_*, if both are set."""
     settings = get_settings()
     client_id, secret = {
         InboxProvider.GOOGLE: (
@@ -144,8 +136,29 @@ def _client(provider: Provider, db: Session | None) -> tuple[str, str]:
         ),
     }[provider.name]
     if not (client_id and secret.get_secret_value()):
-        raise OAuthError(f"{provider.label} sign-in is not set up on this server.")
+        return None
     return client_id, secret.get_secret_value()
+
+
+def _client(provider: Provider, db: Session | None) -> tuple[str, str]:
+    """The OAuth client's id and secret. Without `db` (a mailbox not loaded from the
+    database), the environment's."""
+    if db is not None:
+        saved = db.scalar(
+            select(PlatformOAuthClient).where(PlatformOAuthClient.provider == provider.name)
+        )
+        if saved is not None:
+            try:
+                return saved.client_id, crypto.decrypt(saved.client_secret_encrypted)
+            except crypto.DecryptionError as exc:
+                logger.warning(
+                    "Cannot decrypt the saved %s client secret: save it again", provider.label
+                )
+                raise OAuthError(f"{provider.label} sign-in is not set up on this server.") from exc
+    client = environment_client(provider)
+    if client is None:
+        raise OAuthError(f"{provider.label} sign-in is not set up on this server.")
+    return client
 
 
 def client_id(db: Session, provider: Provider) -> str | None:
@@ -164,6 +177,26 @@ def configured(db: Session, provider: Provider) -> bool:
 def redirect_uri(provider: Provider) -> str:
     base = get_settings().frontend_base_url.rstrip("/")
     return f"{base}/api/v1/inbox/oauth/{provider.name.value}/callback"
+
+
+ADMIN_CONSENT_STATE = "admin-consent"  # tells the callback a Microsoft 365 admin is back
+
+
+def admin_consent_url(db: Session) -> str | None:
+    """Microsoft's page where a Microsoft 365 admin approves Inbox Fairy for everyone in
+    their organization, as organizations that don't let people approve apps themselves
+    need. It comes back to the callback with ADMIN_CONSENT_STATE. None while Microsoft
+    sign-in is off."""
+    client = client_id(db, MICROSOFT)
+    if client is None:
+        return None
+    params = {
+        "client_id": client,
+        "scope": MICROSOFT.scope,
+        "redirect_uri": redirect_uri(MICROSOFT),
+        "state": ADMIN_CONSENT_STATE,
+    }
+    return f"{_LOGIN}/v2.0/adminconsent?{urlencode(params)}"
 
 
 # --------------------------------------------------------------------------- sign-in
@@ -406,33 +439,57 @@ def _save_refresh_token(account: InboxAccount, credentials: bytes) -> bytes | No
     return credentials
 
 
-def check_google_client(client_id: str, secret: str) -> None:
-    """Whether Google knows this OAuth client and its secret, without signing anyone in.
+_UNKNOWN_CLIENT = {
+    InboxProvider.GOOGLE: (
+        "Google doesn't know this client ID and secret. Copy both again from the OAuth "
+        "client in Google Cloud."
+    ),
+    InboxProvider.MICROSOFT: (
+        "Microsoft doesn't accept this client ID and secret. Paste the secret's Value, not "
+        "its Secret ID, and check that it hasn't expired."
+    ),
+}
+
+
+def check_client(provider: Provider, client_id: str, secret: str) -> None:
+    """Whether the provider knows this OAuth client and its secret, without signing anyone
+    in. Raises OAuthError, with a message safe to show.
+
     Google checks the client before the code, so a made-up code comes back invalid_grant
-    only when both are right. Raises OAuthError, with a message safe to show."""
-    form = {
-        "grant_type": "authorization_code",
-        "code": "made-up",
-        "redirect_uri": redirect_uri(GOOGLE),
-        "client_id": client_id,
-        "client_secret": secret,
-    }
+    only when both are right. Microsoft reads the code first, so it is asked for a token of
+    the app's own instead: it answers invalid_client to a wrong or expired secret."""
+    if provider is GOOGLE:
+        form = {
+            "grant_type": "authorization_code",
+            "code": "made-up",
+            "redirect_uri": redirect_uri(GOOGLE),
+        }
+    else:
+        # shortcut: an unknown client ID passes, since Microsoft answers it like a blocked
+        # request, and shows only at the first sign-in; check it another way if mistyped IDs
+        # become a support problem. A known app's secret is checked.
+        form = {"grant_type": "client_credentials", "scope": "https://graph.microsoft.com/.default"}
     try:
         with http() as client:
-            resp = client.post(GOOGLE.token_url, data=form)
+            resp = client.post(
+                provider.token_url,
+                data={**form, "client_id": client_id, "client_secret": secret},
+            )
         error = resp.json().get("error")
     except httpx.HTTPError as exc:
-        raise OAuthError(f"Couldn't reach Google: {exc}") from exc
+        raise OAuthError(f"Couldn't reach {provider.label}: {exc}") from exc
     except (ValueError, AttributeError) as exc:
-        raise OAuthError(f"Google answered {resp.status_code} without details.") from exc
-    if error == "invalid_grant":
-        return
+        raise OAuthError(f"{provider.label} answered {resp.status_code} without details.") from exc
     if error == "invalid_client":
+        raise OAuthError(_UNKNOWN_CLIENT[provider.name])
+    if provider is GOOGLE:
+        known = error == "invalid_grant"
+    else:
+        known = resp.status_code < 500 and error != "unauthorized_client"
+    if not known:
         raise OAuthError(
-            "Google doesn't know this client ID and secret. Copy both again from the OAuth "
-            "client in Google Cloud."
+            f"{provider.label} refused this OAuth client ({error or resp.status_code})."
         )
-    raise OAuthError(f"Google refused this OAuth client ({error or resp.status_code}).")
 
 
 def api_error(resp: httpx.Response) -> str:

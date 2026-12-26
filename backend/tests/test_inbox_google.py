@@ -18,13 +18,13 @@ from sqlalchemy import func, select, update
 
 from app.api.v1.inbox import get_mail_server_check
 from app.core import crypto
-from app.database.models import AuditLog, InboxAccount, Organization, PlatformGoogleSettings
+from app.database.models import AuditLog, InboxAccount, Organization, PlatformOAuthClient
 from app.database.models.enums import InboxAccountStatus, InboxProvider
 from app.inbox import gmail, imap_client, oauth, send
 from app.inbox.imap_client import ImapAuthError, ImapClient
 from app.inbox.reply import Mail
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
-from app.services import google_sign_in
+from app.services import sign_in_clients
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
 from tests.test_domains_api import _join
@@ -141,7 +141,7 @@ def google(monkeypatch: pytest.MonkeyPatch) -> FakeGoogle:
     )
     monkeypatch.setattr(crypto, "get_settings", lambda: settings)
     monkeypatch.setattr(oauth, "get_settings", lambda: settings)
-    monkeypatch.setattr(google_sign_in, "get_settings", lambda: settings)
+    monkeypatch.setattr(sign_in_clients, "get_settings", lambda: settings)
     fake = FakeGoogle()
     monkeypatch.setattr(oauth, "transport", httpx.MockTransport(fake.handler))
     monkeypatch.setattr(oauth, "_tokens", {})
@@ -402,9 +402,9 @@ def test_mail_from_google_mailboxes_goes_through_gmail(google: FakeGoogle) -> No
         send.send(account, _mail(raw))
 
 
-# --------------------------------------------------------------------------- Platform → Google
+# --------------------------------------------------------------------------- Platform → Google APIs
 
-PLATFORM_URL = "/api/v1/platform/google"
+PLATFORM_URL = "/api/v1/platform/sign-in/google"
 NEW_CLIENT = "123-abc.apps.googleusercontent.com"
 
 
@@ -420,7 +420,7 @@ def test_a_platform_admin_sets_up_google_sign_in_without_the_environment(
 ) -> None:
     unset = make_settings(google_oauth_client_id="", microsoft_oauth_client_id="")
     monkeypatch.setattr(oauth, "get_settings", lambda: unset)
-    monkeypatch.setattr(google_sign_in, "get_settings", lambda: unset)
+    monkeypatch.setattr(sign_in_clients, "get_settings", lambda: unset)
     admin = _platform_admin(api)
     owner = api.signup("owner@acme.example", "Acme")
     assert owner.get(PLATFORM_URL).status_code == 403
@@ -431,12 +431,13 @@ def test_a_platform_admin_sets_up_google_sign_in_without_the_environment(
         "redirect_uri": oauth.redirect_uri(oauth.GOOGLE),
         "scope": "https://mail.google.com/",
         "app_url": unset.frontend_base_url.rstrip("/"),
-        "google_mailboxes": 0,
+        "mailboxes": 0,
         "updated_at": None,
     }
     assert admin.get(PLATFORM_URL).json() == nothing
     assert owner.get(f"{API}/oauth/providers").json() == []
-    assert owner.get(f"{API}/oauth/google/client").json() == {"client_id": None}
+    no_client = {"client_id": None, "admin_consent_url": None}
+    assert owner.get(f"{API}/oauth/google/client").json() == no_client
 
     body = {"client_id": NEW_CLIENT, "client_secret": "GOCSPX-new"}
     for wrong, why in (
@@ -459,15 +460,15 @@ def test_a_platform_admin_sets_up_google_sign_in_without_the_environment(
     assert saved.json() | {"updated_at": None} == nothing | {"saved": True, "client_id": NEW_CLIENT}
     assert "GOCSPX" not in saved.text + admin.get(PLATFORM_URL).text
     with api.sessions() as db:
-        stored = db.scalars(select(PlatformGoogleSettings.client_secret_encrypted)).one()
+        stored = db.scalars(select(PlatformOAuthClient.client_secret_encrypted)).one()
     assert b"GOCSPX" not in stored and crypto.decrypt(stored) == "GOCSPX-new"
 
     # Customers connect with it, and see the client ID their Workspace admin trusts.
     assert owner.get(f"{API}/oauth/providers").json() == ["google"]
-    assert owner.get(f"{API}/oauth/google/client").json() == {"client_id": NEW_CLIENT}
+    assert owner.get(f"{API}/oauth/google/client").json() == no_client | {"client_id": NEW_CLIENT}
     outcome, params = _sign_in(owner, google)
     assert (outcome, params["client_id"]) == ("connected", NEW_CLIENT)
-    assert admin.get(PLATFORM_URL).json()["google_mailboxes"] == 1
+    assert admin.get(PLATFORM_URL).json()["mailboxes"] == 1
 
     del google.clients[NEW_CLIENT]  # unchanged: saved again without asking Google
     kept = admin.put(PLATFORM_URL, json={"client_id": NEW_CLIENT})
@@ -475,25 +476,26 @@ def test_a_platform_admin_sets_up_google_sign_in_without_the_environment(
 
     removed = admin.delete(PLATFORM_URL)
     assert removed.status_code == 200
-    assert removed.json() == nothing | {"google_mailboxes": 1}
+    assert removed.json() == nothing | {"mailboxes": 1}
     assert owner.get(f"{API}/oauth/providers").json() == []
     with api.sessions() as db:
         entries = [
             (e.action, e.details)
             for e in db.scalars(
                 select(AuditLog)
-                .where(AuditLog.action.like("platform.google%"))
+                .where(AuditLog.action.like("platform.oauth_client%"))
                 .order_by(AuditLog.created_at)
             )
         ]
-    updated = {"client_id": NEW_CLIENT, "previous_client_id": None, "new_secret": True}
+    client = {"provider": "google", "client_id": NEW_CLIENT}
+    updated = client | {"previous_client_id": None, "new_secret": True}
     assert entries == [
-        ("platform.google_settings_updated", updated),
+        ("platform.oauth_client_updated", updated),
         (
-            "platform.google_settings_updated",
+            "platform.oauth_client_updated",
             updated | {"previous_client_id": NEW_CLIENT, "new_secret": False},
         ),
-        ("platform.google_settings_removed", {"client_id": NEW_CLIENT}),
+        ("platform.oauth_client_removed", client),
     ]
 
 

@@ -46,6 +46,9 @@ PUBLIC = {
     ("POST", "/api/v1/auth/verify-email"),
     ("GET", "/api/v1/billing/plans"),
     ("POST", "/api/v1/billing/razorpay/webhook"),  # authenticated by its signature instead
+    # Also where a Microsoft 365 admin lands after approving Inbox Fairy; a sign-in coming
+    # back still needs its member's session (tests/test_inbox_microsoft.py).
+    ("GET", "/api/v1/inbox/oauth/{provider}/callback"),
 }
 # Routes with an ID that is not a tenant object.
 NOT_TENANT_IDS = {
@@ -53,6 +56,7 @@ NOT_TENANT_IDS = {
     # A provider's name; the mailbox, if any, is checked in tests/test_inbox_google.py.
     ("POST", "/api/v1/inbox/oauth/{provider}/start"),
     ("GET", "/api/v1/inbox/oauth/{provider}/callback"),
+    ("GET", "/api/v1/inbox/oauth/{provider}/client"),
 }
 # Reads that hold no tenant data (and need their own query parameters).
 NOT_TENANT_READS = {"/api/v1/billing/quote"}

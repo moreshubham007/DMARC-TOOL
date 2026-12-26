@@ -235,7 +235,8 @@ admin assigns still work. Use test keys in development. Payments in dollars need
 **Master inbox (optional):** set `MAILBOX_ENCRYPTION_KEYS` (`.env.example` shows how to
 make a key) so organizations can connect mailboxes. "Connect with Google" appears once a
 client is saved under Platform → Google APIs or `GOOGLE_OAUTH_CLIENT_*` is set, and "Connect
-with Microsoft" once `MICROSOFT_OAUTH_CLIENT_*` is set. App setup is in
+with Microsoft" once an app is saved under Platform → Microsoft Entra or
+`MICROSOFT_OAUTH_CLIENT_*` is set. App setup is in
 [DEPLOYMENT.md](DEPLOYMENT.md) section 13; for development, register
 `http://localhost:3000/api/v1/inbox/oauth/google/callback` (or `.../microsoft/callback`) as
 the redirect URI. AI with Inbox Fairy's key needs a key saved under Platform →

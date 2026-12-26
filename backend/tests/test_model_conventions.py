@@ -32,8 +32,8 @@ GLOBAL_TABLES = {
     "reporting_addresses",
     # Inbox Fairy AI's own key, set by a platform admin.
     "platform_ai_settings",
-    # The Google OAuth client mailboxes sign in with, set by a platform admin.
-    "platform_google_settings",
+    # The Google and Microsoft OAuth clients mailboxes sign in with, set by a platform admin.
+    "platform_oauth_clients",
     # Names of public sending IPs from reverse DNS: facts about the IP, shared by everyone.
     "sender_names",
 }

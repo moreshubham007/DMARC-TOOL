@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, CreditCard, KeyRound, LifeBuoy, Megaphone, Settings, Users } from "lucide-react";
+import { Building2, CreditCard, KeyRound, KeySquare, LifeBuoy, Megaphone, Settings, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense } from "react";
@@ -19,6 +19,7 @@ const NAV = [
   { href: "/platform/updates", label: "Updates", icon: Megaphone },
   { href: "/platform/support", label: "Support", icon: LifeBuoy },
   { href: "/platform/google", label: "Google APIs", icon: KeyRound },
+  { href: "/platform/microsoft", label: "Microsoft Entra", icon: KeySquare },
   { href: "/platform/settings", label: "Settings", icon: Settings },
 ];
 
@@ -41,8 +42,8 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen">
-      <header className="flex items-center justify-between gap-4 border-b bg-sidebar px-4 py-3 md:px-8">
-        <div className="flex items-center gap-6">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b bg-sidebar px-4 py-3 md:px-8">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <span className="flex items-center gap-2 font-semibold tracking-tight">
             <BrandMark className="size-6" />
             Inbox Fairy
@@ -50,14 +51,14 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
               Platform admin
             </span>
           </span>
-          <nav aria-label="Platform admin" className="flex gap-1">
+          <nav aria-label="Platform admin" className="flex flex-wrap gap-1">
             {NAV.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
                 aria-current={isActive(item.href) ? "page" : undefined}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors",
+                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm whitespace-nowrap transition-colors",
                   isActive(item.href)
                     ? "bg-muted font-medium text-foreground"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -69,7 +70,7 @@ function PlatformShell({ children }: { children: React.ReactNode }) {
             ))}
           </nav>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2">
           <ThemeToggle />
           {me.organizations.length > 0 && (
             <Button asChild variant="ghost" size="sm">

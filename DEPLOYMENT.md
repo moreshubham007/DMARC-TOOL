@@ -463,24 +463,38 @@ secret for the same client keeps them connected.
 
 ### Microsoft sign-in (optional)
 
-For work and school accounts (Microsoft 365). In the Microsoft Entra admin center, under
-App registrations, create a new registration:
+For work and school accounts (Microsoft 365). The platform admin panel's **Microsoft Entra**
+page lists these steps with the values to paste and copy buttons. In the Microsoft Entra
+admin center, under App registrations, create a new registration:
 
 1. Supported account types: **accounts in any organizational directory** (multitenant).
    Redirect URI: platform **Web**,
    `https://<APP_DOMAIN>/api/v1/inbox/oauth/microsoft/callback`.
-2. API permissions: add the Microsoft Graph delegated permissions `offline_access`,
+2. Branding & properties: the logo, the home page `https://<APP_DOMAIN>` and the privacy
+   statement `https://<APP_DOMAIN>/privacy`. People see them when Microsoft asks them to
+   allow the app.
+3. API permissions: add the Microsoft Graph delegated permissions `offline_access`,
    `IMAP.AccessAsUser.All`, `Mail.Send` and `User.Read`.
-3. Certificates & secrets: create a client secret. Put the application (client) ID in
-   `MICROSOFT_OAUTH_CLIENT_ID` and the secret's **Value** in `MICROSOFT_OAUTH_CLIENT_SECRET`,
-   then run `$COMPOSE up -d`. A secret lasts 24 months at most: put a reminder in your
-   calendar to replace it before then.
-4. Optional: publisher verification (with a free Microsoft partner ID) removes the
+4. Certificates & secrets: create a client secret. Save the application (client) ID and the
+   secret's **Value** (not its Secret ID) on the **Microsoft Entra** page: Microsoft is asked
+   whether it accepts the secret before it's saved (a mistyped client ID shows only at the
+   first sign-in), and the secret is stored encrypted. Or put them in
+   `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET`, then run
+   `$COMPOSE up -d`; an app saved on the page replaces them. A secret lasts 24 months at
+   most: put a reminder in your calendar to add a new one and save it before then.
+5. Optional: publisher verification (with a free Microsoft partner ID) removes the
    "unverified" warning at sign-in.
 
-Some organizations let only their admin approve apps; that admin must consent before their
-users can connect. IMAP must also be on for the mailbox. If it is off, the mailbox shows a
-sign-in error that says to ask their Microsoft 365 admin.
+Microsoft ties every mailbox's sign-in to the app it was made with: after the client ID
+changes, each Microsoft mailbox must be reconnected. A new secret for the same app keeps
+them connected.
+
+Some organizations let only their admin approve apps, and unverified apps often need it.
+The Connect mailbox dialog gives customers a link for their Microsoft 365 admin: Microsoft's
+admin consent page, which approves Inbox Fairy for the whole organization and comes back to
+a page of ours that says how it went (no Inbox Fairy account needed). IMAP must also be on
+for the mailbox. If it is off, the mailbox shows a sign-in error that says to ask their
+Microsoft 365 admin.
 
 ### AI (optional)
 

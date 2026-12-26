@@ -20,9 +20,10 @@ from app.database.models import InboxAccount
 from app.database.models.enums import InboxAccountStatus, InboxProvider
 from app.inbox import imap_client, oauth, send, sync
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.services import sign_in_clients
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
-from tests.test_inbox_google import _mail, _s256
+from tests.test_inbox_google import _mail, _platform_admin, _s256
 
 API = "/api/v1/inbox"
 GRAPH = urlsplit(oauth.GRAPH_API).path
@@ -37,6 +38,7 @@ class FakeMicrosoft:
             "mail": "Sales@Contoso.com",
             "userPrincipalName": "sales@contoso.onmicrosoft.com",
         }
+        self.clients = {"ms-client": "ms-secret"}  # registered apps: client ID -> secret
         self.codes: dict[str, str] = {}  # code -> the PKCE challenge it was issued for
         self.issued = 0  # tokens handed out
         self.imap_allowed = True
@@ -63,11 +65,19 @@ class FakeMicrosoft:
         return httpx.Response(status, json={"error": {"code": "Error", "message": message}})
 
     def _token(self, form: dict[str, str]) -> httpx.Response:
-        assert (form["client_id"], form["client_secret"]) == ("ms-client", "ms-secret")
         refused = {
             "error": "invalid_grant",
             "error_description": "AADSTS70000: The grant is expired.\r\nTrace ID: 1\r\n",
         }
+        if form["client_id"] not in self.clients:  # as Microsoft answered at /organizations
+            blocked = "AADSTS53003: Access has been blocked by Conditional Access policies."
+            return httpx.Response(400, json=refused | {"error_description": blocked})
+        if self.clients[form["client_id"]] != form["client_secret"]:
+            wrong = "AADSTS7000215: Invalid client secret provided."
+            return httpx.Response(401, json={"error": "invalid_client", "error_description": wrong})
+        if form["grant_type"] == "client_credentials":  # a token of the app's own
+            assert form["scope"] == "https://graph.microsoft.com/.default"
+            return httpx.Response(400, json={"error": "invalid_request"})  # no tenant named
         if form["grant_type"] == "authorization_code":
             assert form["redirect_uri"] == oauth.redirect_uri(oauth.MICROSOFT)
             assert form["scope"] == oauth.MICROSOFT.api_scope  # one service per token
@@ -109,6 +119,7 @@ def microsoft(monkeypatch: pytest.MonkeyPatch) -> FakeMicrosoft:
     )
     monkeypatch.setattr(crypto, "get_settings", lambda: settings)
     monkeypatch.setattr(oauth, "get_settings", lambda: settings)
+    monkeypatch.setattr(sign_in_clients, "get_settings", lambda: settings)
     fake = FakeMicrosoft()
     monkeypatch.setattr(oauth, "transport", httpx.MockTransport(fake.handler))
     monkeypatch.setattr(oauth, "_tokens", {})
@@ -276,3 +287,79 @@ def test_mail_from_microsoft_mailboxes_goes_through_graph(microsoft: FakeMicroso
         SmtpAuthError, match=r"accepts this sign-in \(AADSTS70000: The grant is expired\)"
     ):
         send.send(account, _mail(raw))
+
+
+# ----------------------------------------------------------------------- Platform → Microsoft Entra
+
+PLATFORM_URL = "/api/v1/platform/sign-in/microsoft"
+NEW_APP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+@pytest.mark.integration
+def test_a_platform_admin_sets_up_microsoft_sign_in_without_the_environment(
+    api: ApiHarness, microsoft: FakeMicrosoft, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unset = make_settings(google_oauth_client_id="", microsoft_oauth_client_id="")
+    monkeypatch.setattr(oauth, "get_settings", lambda: unset)
+    monkeypatch.setattr(sign_in_clients, "get_settings", lambda: unset)
+    admin = _platform_admin(api)
+    owner = api.signup("owner@contoso.example", "Contoso")
+    assert owner.get(PLATFORM_URL).status_code == 403
+    off = admin.get(PLATFORM_URL).json()
+    assert (off["saved"], off["environment_client"], off["client_id"]) == (False, False, None)
+    assert off["redirect_uri"] == oauth.redirect_uri(oauth.MICROSOFT)
+    no_client = {"client_id": None, "admin_consent_url": None}
+    assert owner.get(f"{API}/oauth/microsoft/client").json() == no_client
+
+    microsoft.clients[NEW_APP] = "ms-new"  # registered in Microsoft Entra
+    body = {"client_id": NEW_APP, "client_secret": "ms-new"}
+    for wrong, why in (
+        ({"client_id": "inbox-fairy"}, "isn't an application (client) ID"),
+        ({"client_secret": "the-secret-id"}, "Paste the secret's Value, not its Secret ID"),
+    ):
+        refused = admin.put(PLATFORM_URL, json=body | wrong)
+        assert refused.status_code == 400 and why in refused.json()["detail"], refused.text
+    saved = admin.put(PLATFORM_URL, json=body)
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["saved"], saved.json()["client_id"]) == (True, NEW_APP)
+    assert "ms-new" not in saved.text
+
+    # Customers sign in with it, and get the link their Microsoft 365 admin approves it with.
+    assert owner.get(f"{API}/oauth/providers").json() == ["microsoft"]
+    client = owner.get(f"{API}/oauth/microsoft/client").json()
+    assert client["client_id"] == NEW_APP
+    consent = urlsplit(client["admin_consent_url"])
+    assert consent._replace(query="").geturl() == (
+        "https://login.microsoftonline.com/organizations/v2.0/adminconsent"
+    )
+    assert parse_qs(consent.query) == {
+        "client_id": [NEW_APP],
+        "scope": [oauth.MICROSOFT.scope],
+        "redirect_uri": [oauth.redirect_uri(oauth.MICROSOFT)],
+        "state": [oauth.ADMIN_CONSENT_STATE],
+    }
+    outcome, params = _sign_in(owner, microsoft)
+    assert (outcome, params["client_id"]) == ("connected", NEW_APP)
+    assert admin.get(PLATFORM_URL).json()["mailboxes"] == 1
+
+    removed = admin.delete(PLATFORM_URL)
+    assert removed.status_code == 200 and removed.json()["client_id"] is None
+    assert owner.get(f"{API}/oauth/providers").json() == []
+
+
+@pytest.mark.integration
+def test_a_microsoft_365_admin_approving_inbox_fairy_needs_no_account(api: ApiHarness) -> None:
+    callback = f"{API}/oauth/microsoft/callback"
+    anyone = api.client()
+    for params, outcome in (
+        ({"admin_consent": "True", "tenant": str(uuid.uuid4())}, "granted"),
+        ({"error": "access_denied", "error_description": "AADSTS65004: Declined."}, "declined"),
+        ({"error": "invalid_request", "error_description": "AADSTS90094"}, "failed"),
+    ):
+        back = anyone.get(
+            callback, params=params | {"state": "admin-consent"}, follow_redirects=False
+        )
+        assert back.status_code == 303, back.text
+        assert back.headers["location"] == f"/admin-consent?outcome={outcome}"
+    # Coming back from signing in to a mailbox still needs the member who started it.
+    assert anyone.get(callback, params={"code": "c", "state": "s"}).status_code == 401

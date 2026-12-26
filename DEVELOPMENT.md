@@ -2645,3 +2645,63 @@ environment.
   the page back to off. Next.js reported no errors or compile issues.
 - Not checked: a real sign-in, which needs a Google Cloud OAuth client.
 
+
+## Additional: Microsoft Entra page for platform admins, and Microsoft 365 admin steps (2026-12-26)
+
+Microsoft's app could only be set in the server's environment, and customers whose
+organization lets only its admin approve apps had no way to ask for that approval.
+
+### What changed
+
+- **Platform → Microsoft Entra** (`app/(platform)/platform/microsoft/page.tsx`): the app
+  registration Microsoft mailboxes sign in with, beside Google APIs. Both pages use one form
+  (`components/platform-sign-in.tsx`): which client is in use, how many mailboxes, the ID and
+  secret, and a question before a new client ID signs mailboxes out. The Entra steps:
+  register (multitenant, Web redirect URI), Branding & properties (home page, privacy
+  statement), API permissions (Microsoft Graph delegated `offline_access`,
+  `IMAP.AccessAsUser.All`, `Mail.Send`, `User.Read`), Certificates & secrets (the Value, not
+  the Secret ID; 24 months at most) and publisher verification.
+- **One table for saved clients**: `platform_google_settings` became
+  `platform_oauth_clients`, one row per provider. The migration moves a saved Google client
+  across, and back on downgrade. `services/google_sign_in.py` became
+  `services/sign_in_clients.py`, which takes the provider. The platform API is
+  `GET/PUT/DELETE /platform/sign-in/{google|microsoft}` (was `/platform/google`), audited as
+  `platform.oauth_client_updated` / `_removed` with the provider in the details, and
+  `rotate-mailbox-keys` re-encrypts every saved client secret.
+- **Checking a Microsoft app before it's saved**: Microsoft reads the code before the
+  client, so Google's check (a made-up code) can't work. Microsoft is asked for a token of
+  the app's own instead (`client_credentials` at `/organizations`). A wrong or expired
+  secret, or the Secret ID pasted instead of the Value, comes back `invalid_client` and isn't
+  saved. An unknown client ID comes back like a blocked request, so it passes and shows at
+  the first sign-in (a `shortcut:` comment in `oauth.check_client`).
+- **Connect mailbox → Microsoft**: "Using Microsoft 365 at work? Your admin may need to
+  approve Inbox Fairy" gives the steps for their Microsoft 365 admin: open Microsoft's admin
+  consent page and select Accept, then check that IMAP is on (Exchange admin center →
+  Recipients → Mailboxes → Manage email apps settings). The link comes from
+  `GET /inbox/oauth/{provider}/client`, which now also returns `admin_consent_url`. One
+  component shows these steps and the Google Workspace ones.
+- **Where the admin lands**: Microsoft sends them back to the sign-in callback with
+  `state=admin-consent`. The callback handles that before asking for a session, since the
+  admin often has no Inbox Fairy account, and sends them to a new public page,
+  `/admin-consent`, which says whether it was approved, cancelled or failed (only its own
+  texts).
+- **Platform header**: it wraps instead of running off the screen, now that it has eight
+  items.
+
+### Verification (2026-12-26)
+
+- Backend: 597 tests pass (8 skipped), with new tests for saving a Microsoft app (a wrong ID
+  format, the Secret ID pasted, saved, used to sign in, the approval link, removed), the
+  admin landing without an account, and both providers' secrets in key rotation.
+- Migration: on the dev database, a saved Google client moved to the new table, back on
+  downgrade and across again, unchanged.
+- Frontend: 183 tests pass, with new ones for the Microsoft Entra page, the Microsoft 365
+  admin steps and their copied text, and the landing page.
+- Browser, with a throwaway platform admin (deleted afterwards): Microsoft's real token
+  endpoint refused a known app ID with a made-up secret (`invalid_client`: shown, not
+  saved). A made-up app ID was accepted, as the shortcut says; the Connect mailbox dialog
+  then showed the Microsoft sign-in and the admin steps with the approval link, and Remove
+  put the page back to off. Signed out, the callback with `admin_consent=True` and with
+  `access_denied` landed on the approved and cancelled texts; signed in, the page links back
+  to Mailboxes. Light and dark; Next.js reported no errors or compile issues.
+- Not checked: a real Microsoft sign-in or admin consent, which need a registered Entra app.

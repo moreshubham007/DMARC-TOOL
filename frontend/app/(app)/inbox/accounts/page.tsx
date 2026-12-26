@@ -43,7 +43,7 @@ import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { can, ROLE_LABELS } from "@/lib/permissions";
-import type { GoogleClient, Mailbox, MailboxMember } from "@/lib/types";
+import type { Mailbox, MailboxMember, SignInClient } from "@/lib/types";
 import { cn, leaveTo } from "@/lib/utils";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
@@ -222,55 +222,101 @@ function SignInForm({ provider }: { provider: "google" | "microsoft" }) {
   );
 }
 
-// What a Google Workspace admin does so the organization's mailboxes can sign in: Google blocks
-// apps their admin hasn't trusted when the organization allows only those.
-const WORKSPACE_STEPS = [
-  "Sign in to the Google Admin console (admin.google.com) as a super admin.",
-  "Go to Security → Access and data control → API controls, and select Manage Third-Party App Access.",
-  "Select Configure new app, search for Inbox Fairy's client ID, and select Inbox Fairy:",
-  "Choose who it applies to: everyone, or the organizational units whose mailboxes will be connected. Then select Trusted, and Finish.",
-  "Check that IMAP is on, under Apps → Google Workspace → Gmail → End User Access → POP and IMAP access. If only some mail clients are allowed there, add the same client ID to them.",
-];
-const WORKSPACE_DELAY = "Changes usually apply within minutes, and can take up to 24 hours.";
+// What an organization's admin does so its people can connect their mailboxes, where only the
+// admin may allow apps. Step `at` gives what the admin needs from Inbox Fairy, copied with the steps.
+const ADMIN_STEPS: Record<
+  "google" | "microsoft",
+  {
+    summary: string;
+    intro: string;
+    heading: string; // first line of the copied steps
+    steps: string[];
+    at: number;
+    detail: (client: SignInClient) => string | null;
+    copy: string;
+    link?: string; // the detail is a link, shown as this text
+    after: string;
+  }
+> = {
+  // Google blocks apps their admin hasn't trusted when the organization allows only those.
+  google: {
+    summary: "Using Google Workspace? Your admin may need to allow Inbox Fairy",
+    intro: "If Google says your organization's admin hasn't allowed Inbox Fairy, send them these steps.",
+    heading: "To let our Google Workspace mailboxes connect to Inbox Fairy:",
+    steps: [
+      "Sign in to the Google Admin console (admin.google.com) as a super admin.",
+      "Go to Security → Access and data control → API controls, and select Manage Third-Party App Access.",
+      "Select Configure new app, search for Inbox Fairy's client ID, and select Inbox Fairy:",
+      "Choose who it applies to: everyone, or the organizational units whose mailboxes will be connected. Then select Trusted, and Finish.",
+      "Check that IMAP is on, under Apps → Google Workspace → Gmail → End User Access → POP and IMAP access. If only some mail clients are allowed there, add the same client ID to them.",
+    ],
+    at: 2,
+    detail: (client) => client.client_id,
+    copy: "Copy client ID",
+    after: "Changes usually apply within minutes, and can take up to 24 hours.",
+  },
+  // Microsoft asks for an admin's approval where people may not allow apps themselves.
+  microsoft: {
+    summary: "Using Microsoft 365 at work? Your admin may need to approve Inbox Fairy",
+    intro: "If Microsoft says you need an admin's approval, send your Microsoft 365 admin these steps.",
+    heading: "To let our Microsoft 365 mailboxes connect to Inbox Fairy:",
+    steps: [
+      "Open this link, signed in as an admin who can approve apps, such as a Global Administrator or Cloud Application Administrator. Check the permissions Inbox Fairy asks for, then select Accept:",
+      "Check that IMAP is on for each mailbox to connect: in the Exchange admin center (admin.exchange.microsoft.com), go to Recipients → Mailboxes, select the mailbox, select Manage email apps settings, and turn on IMAP.",
+    ],
+    at: 0,
+    detail: (client) => client.admin_consent_url,
+    copy: "Copy link",
+    link: "Microsoft's approval page",
+    after: "The approval covers everyone in the organization.",
+  },
+};
 
-/** The steps above, with the client ID to trust, to read here or copy to the admin. */
-function WorkspaceAdminSteps() {
+/** The steps above, with what the admin needs from Inbox Fairy, to read here or copy to the admin. */
+function AdminSteps({ provider }: { provider: "google" | "microsoft" }) {
+  const { summary, intro, heading, steps, at, detail, copy, link, after } = ADMIN_STEPS[provider];
   const [open, setOpen] = useState(false);
-  const client = useApi<GoogleClient>(open ? "/inbox/oauth/google/client" : null);
-  const clientId = client.data?.client_id;
-  const text = [
-    "To let our Google Workspace mailboxes connect to Inbox Fairy:",
-    ...WORKSPACE_STEPS.map((step, i) => `${i + 1}. ${step}${i === 2 && clientId ? ` ${clientId}` : ""}`),
-    WORKSPACE_DELAY,
-  ].join("\n");
+  const client = useApi<SignInClient>(open ? `/inbox/oauth/${provider}/client` : null);
+  const value = client.data ? detail(client.data) : null;
+  const text = [heading, ...steps.map((step, i) => `${i + 1}. ${step}${i === at && value ? ` ${value}` : ""}`), after].join(
+    "\n",
+  );
   return (
     <details
       onToggle={(event) => setOpen(event.currentTarget.open)}
       className="mt-4 rounded-lg border bg-background p-3 text-sm"
     >
-      <summary className="cursor-pointer font-medium">
-        Using Google Workspace? Your admin may need to allow Inbox Fairy
-      </summary>
+      <summary className="cursor-pointer font-medium">{summary}</summary>
       <div className="mt-3 space-y-3">
-        <p className="text-muted-foreground">
-          If Google says your organization&apos;s admin hasn&apos;t allowed Inbox Fairy, send them these steps.
-        </p>
+        <p className="text-muted-foreground">{intro}</p>
         <ol className="list-decimal space-y-2 pl-5">
-          {WORKSPACE_STEPS.map((step, i) => (
+          {steps.map((step, i) => (
             <li key={step} className="space-y-2">
               <p>{step}</p>
-              {i === 2 && clientId && (
+              {i === at && value && (
                 <div className="flex items-center gap-2">
                   <div className="min-w-0 flex-1">
-                    <CodeValue value={clientId} />
+                    {link ? (
+                      <a
+                        href={value}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium underline underline-offset-3"
+                      >
+                        {link}
+                        <ExternalLink className="size-3.5" aria-hidden />
+                      </a>
+                    ) : (
+                      <CodeValue value={value} />
+                    )}
                   </div>
-                  <CopyButton value={clientId} label="Copy client ID" />
+                  <CopyButton value={value} label={copy} />
                 </div>
               )}
             </li>
           ))}
         </ol>
-        <p className="text-muted-foreground">{WORKSPACE_DELAY}</p>
+        <p className="text-muted-foreground">{after}</p>
         <CopyButton value={text} label="Copy these steps" />
       </div>
     </details>
@@ -599,7 +645,7 @@ function ConnectMailbox({ available, onSaved }: { available: Mailbox["provider"]
     details = (
       <>
         <SignInForm provider="google" />
-        <WorkspaceAdminSteps />
+        <AdminSteps provider="google" />
         <p className="mt-4 text-center text-xs text-muted-foreground">
           Is Google sign-in blocked for this mailbox?{" "}
           <button
@@ -614,7 +660,10 @@ function ConnectMailbox({ available, onSaved }: { available: Mailbox["provider"]
     );
   } else if (choice === "microsoft") {
     details = available.includes("microsoft") ? (
-      <SignInForm provider="microsoft" />
+      <>
+        <SignInForm provider="microsoft" />
+        <AdminSteps provider="microsoft" />
+      </>
     ) : (
       <div className="space-y-5">
         <PanelHeader provider="microsoft" title="Microsoft sign-in isn't set up yet">

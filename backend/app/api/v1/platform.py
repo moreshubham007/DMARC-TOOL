@@ -10,7 +10,10 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from app.api.deps import DbSession, PlatformAdmin
+from app.api.v1.inbox import SignInProvider
 from app.api.v1.organizations import AiClients, Limiter
+from app.database.models.enums import InboxProvider
+from app.inbox import oauth
 from app.schemas.ai import AiTestOut, PlatformAiOut, TestAiRequest, UpdatePlatformAiRequest
 from app.schemas.analytics import Page
 from app.schemas.auth import Message
@@ -18,18 +21,18 @@ from app.schemas.platform import (
     AddMemberRequest,
     CreateOrganizationForUserRequest,
     CreateUserRequest,
-    PlatformGoogleOut,
     PlatformOrganizationDetailOut,
     PlatformOrganizationOut,
     PlatformOrgMemberOut,
+    PlatformSignInOut,
     PlatformUserDetailOut,
     PlatformUserOrgOut,
     PlatformUserOut,
     ReportingAddressOut,
-    SetGoogleClientRequest,
     SetReportingAddressRequest,
+    SetSignInClientRequest,
 )
-from app.services import ai_service, google_sign_in, reporting_addresses
+from app.services import ai_service, reporting_addresses, sign_in_clients
 from app.services import platform_admin_service as platform
 from app.services.email import EmailSender, get_email_sender, send_safely
 
@@ -309,21 +312,27 @@ def remove_platform_ai(admin: PlatformAdmin, db: DbSession) -> PlatformAiOut:
     return settings
 
 
-# --------------------------------------------------------------------------- Google sign-in
+# --------------------------------------------------------------------------- mailbox sign-in
 
 
-@router.get("/google", response_model=PlatformGoogleOut)
-def get_google(admin: PlatformAdmin, db: DbSession) -> PlatformGoogleOut:
-    return google_sign_in.get(db)
+@router.get("/sign-in/{provider}", response_model=PlatformSignInOut)
+def get_sign_in(provider: SignInProvider, admin: PlatformAdmin, db: DbSession) -> PlatformSignInOut:
+    return sign_in_clients.get(db, oauth.PROVIDERS[InboxProvider(provider)])
 
 
-@router.put("/google", response_model=PlatformGoogleOut)
-def set_google(
-    body: SetGoogleClientRequest, admin: PlatformAdmin, db: DbSession, limiter: Limiter
-) -> PlatformGoogleOut:
-    """Google is asked whether it knows a new client ID or secret before they are saved."""
-    settings = google_sign_in.update(
+@router.put("/sign-in/{provider}", response_model=PlatformSignInOut)
+def set_sign_in(
+    provider: SignInProvider,
+    body: SetSignInClientRequest,
+    admin: PlatformAdmin,
+    db: DbSession,
+    limiter: Limiter,
+) -> PlatformSignInOut:
+    """The provider is asked whether it knows a new client ID or secret before they are
+    saved."""
+    settings = sign_in_clients.update(
         db,
+        oauth.PROVIDERS[InboxProvider(provider)],
         client_id=body.client_id,
         client_secret=body.client_secret.get_secret_value() if body.client_secret else None,
         actor=admin,
@@ -333,9 +342,11 @@ def set_google(
     return settings
 
 
-@router.delete("/google", response_model=PlatformGoogleOut)
-def remove_google(admin: PlatformAdmin, db: DbSession) -> PlatformGoogleOut:
-    """Back to GOOGLE_OAUTH_* from the environment."""
-    settings = google_sign_in.remove(db, actor=admin)
+@router.delete("/sign-in/{provider}", response_model=PlatformSignInOut)
+def remove_sign_in(
+    provider: SignInProvider, admin: PlatformAdmin, db: DbSession
+) -> PlatformSignInOut:
+    """Back to the client in the environment (GOOGLE_OAUTH_*, MICROSOFT_OAUTH_*)."""
+    settings = sign_in_clients.remove(db, oauth.PROVIDERS[InboxProvider(provider)], actor=admin)
     db.commit()
     return settings

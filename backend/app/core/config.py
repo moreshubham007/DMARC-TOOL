@@ -140,7 +140,8 @@ class Settings(BaseSettings):
     # accounts in any organizational directory, with a client secret, the delegated
     # permissions offline_access, IMAP.AccessAsUser.All, Mail.Send and User.Read, and the
     # redirect URI (type Web) {FRONTEND_BASE_URL}/api/v1/inbox/oauth/microsoft/callback.
-    # Empty = the "Connect with Microsoft" button is hidden.
+    # An app saved by a platform admin (Platform → Microsoft Entra) replaces these.
+    # Neither = the "Connect with Microsoft" button is hidden.
     microsoft_oauth_client_id: str = ""
     microsoft_oauth_client_secret: SecretStr = SecretStr("")
     # "Inbox Fairy AI": the key that summarizes replies for organizations that choose it,

@@ -90,20 +90,21 @@ class SetReportingAddressRequest(BaseModel):
     address: str = Field(max_length=320)
 
 
-class PlatformGoogleOut(BaseModel):
-    """Google sign-in for mailboxes, for platform admins. The secret is never returned."""
+class PlatformSignInOut(BaseModel):
+    """Google or Microsoft sign-in for mailboxes, for platform admins. The secret is never
+    returned."""
 
-    saved: bool  # set in the admin panel: it replaces GOOGLE_OAUTH_* from the environment
+    saved: bool  # set in the admin panel: it replaces *_OAUTH_* from the environment
     environment_client: bool  # the environment has a client, used while none is saved
-    client_id: str | None  # in use; None while Google sign-in is off
-    redirect_uri: str  # to add to the OAuth client in Google Cloud
-    scope: str  # to add on Google's Data access page
-    app_url: str  # Google asks for the home page, privacy policy and authorized domain
-    google_mailboxes: int  # connected with Google: a new client ID signs them all out
+    client_id: str | None  # in use; None while this sign-in is off
+    redirect_uri: str  # to add to the OAuth client (Google) or app registration (Microsoft)
+    scope: str  # what mailboxes sign in with: Google's Data access page lists it
+    app_url: str  # the home page and privacy policy the provider asks for
+    mailboxes: int  # connected with this provider: a new client ID signs them all out
     updated_at: datetime | None  # when it was saved
 
 
-class SetGoogleClientRequest(BaseModel):
+class SetSignInClientRequest(BaseModel):
     """Without client_secret, the saved one is kept (same client ID only)."""
 
     client_id: str = Field(max_length=255)

@@ -10,12 +10,30 @@ import uuid
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Path,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError as PydanticValidationError
 
-from app.api.deps import CurrentOrg, DbSession, require
+from app.api.deps import (
+    CurrentOrg,
+    DbSession,
+    get_auth,
+    get_org_context,
+    get_verified_auth,
+    require,
+)
 from app.core.rate_limit import RateLimiter, get_rate_limiter
 from app.database.models import User
 from app.database.models.enums import AiLabel, InboxProvider, MemberRole
@@ -29,7 +47,6 @@ from app.schemas.inbox import (
     AddressOut,
     ConnectMailboxRequest,
     FolderOut,
-    GoogleClientOut,
     MailboxOut,
     MailServerIn,
     MessageActionRequest,
@@ -41,6 +58,7 @@ from app.schemas.inbox import (
     SendRequest,
     SignatureOut,
     SignatureRequest,
+    SignInClientOut,
     SignInOut,
     SignInRequest,
     SyncOut,
@@ -221,10 +239,14 @@ def sign_in_providers(ctx: CurrentOrg, db: DbSession) -> list[InboxProvider]:
     return [p.name for p in oauth.PROVIDERS.values() if oauth.configured(db, p)]
 
 
-@router.get("/oauth/google/client", response_model=GoogleClientOut)
-def google_client(ctx: CurrentOrg, db: DbSession) -> GoogleClientOut:
-    """Our Google OAuth client, for a Google Workspace admin to trust it."""
-    return GoogleClientOut(client_id=oauth.client_id(db, oauth.GOOGLE))
+@router.get("/oauth/{provider}/client", response_model=SignInClientOut)
+def sign_in_client(provider: SignInProvider, ctx: CurrentOrg, db: DbSession) -> SignInClientOut:
+    """Our OAuth client, for a Google Workspace or Microsoft 365 admin to allow it."""
+    chosen = oauth.PROVIDERS[InboxProvider(provider)]
+    return SignInClientOut(
+        client_id=oauth.client_id(db, chosen),
+        admin_consent_url=oauth.admin_consent_url(db) if chosen is oauth.MICROSOFT else None,
+    )
 
 
 @router.post("/oauth/{provider}/start", response_model=SignInOut)
@@ -246,14 +268,29 @@ def start_sign_in(
 @router.get("/oauth/{provider}/callback")
 def finish_sign_in(
     provider: SignInProvider,
-    ctx: CurrentOrg,
+    request: Request,
     db: DbSession,
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
+    error_description: str | None = None,
+    admin_consent: str | None = None,
 ) -> RedirectResponse:
     """Where the provider sends the browser back after signing in. Goes on to the Mailboxes
-    page with how it ended."""
+    page with how it ended.
+
+    A Microsoft 365 admin who approved Inbox Fairy for their organization (admin_consent_url)
+    comes back here too, often without an account here: they go on to a public page instead."""
+    if state == oauth.ADMIN_CONSENT_STATE:
+        if admin_consent in ("True", "true") and not error:
+            consent = "granted"
+        elif error == "access_denied":
+            consent = "declined"  # they cancelled
+        else:
+            consent = "failed"
+            logger.info("Admin consent failed: %s %s", error, (error_description or "")[:300])
+        return RedirectResponse(f"/admin-consent?outcome={consent}", status_code=303)
+    ctx = get_org_context(get_verified_auth(get_auth(request, db)), db)  # CurrentOrg, by hand
     outcome: str
     if error == "access_denied":
         outcome = "denied"  # they cancelled

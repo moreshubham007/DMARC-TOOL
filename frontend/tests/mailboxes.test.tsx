@@ -243,6 +243,28 @@ describe("mailboxes", () => {
     expect(copied).toContain("Then select Trusted, and Finish.");
   }, 15_000);
 
+  it("gives the steps for a Microsoft 365 admin to approve Inbox Fairy, with the approval link", async () => {
+    const server = fakeApi();
+    const link = "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=abc";
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    server.on("GET", "/inbox/oauth/providers", { json: ["microsoft"] });
+    server.on("GET", "/inbox/oauth/microsoft/client", { json: { client_id: "abc", admin_consent_url: link } });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.click(await screen.findByRole("radio", { name: /^Microsoft/ }));
+    expect(screen.getByRole("button", { name: /Continue to Microsoft/ })).toBeInTheDocument();
+    await user.click(screen.getByText(/Using Microsoft 365 at work\?/));
+    expect(await screen.findByRole("link", { name: "Microsoft's approval page" })).toHaveAttribute("href", link);
+    expect(screen.getByText(/Manage email apps settings, and turn on IMAP/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy these steps" }));
+    const copied = await navigator.clipboard.readText();
+    expect(copied).toContain(`then select Accept: ${link}\n2. Check that IMAP is on`);
+    expect(copied).toMatch(/^To let our Microsoft 365 mailboxes connect to Inbox Fairy:\n1\. Open this link/);
+  }, 15_000);
+
   it("copies mail from a chosen day, counted from midnight where the user is", async () => {
     const server = fakeApi();
     let list: Mailbox[] = [];

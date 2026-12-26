@@ -107,9 +107,9 @@ def test_rotate_mailbox_keys_re_encrypts_with_the_first_key(
         AiSettings,
         InboxAccount,
         PlatformAiSettings,
-        PlatformGoogleSettings,
+        PlatformOAuthClient,
     )
-    from app.database.models.enums import AiMode, AiProvider
+    from app.database.models.enums import AiMode, AiProvider, InboxProvider
     from tests.test_inbox_foundations import KEY_A, KEY_B, _mailbox, _org, keys
 
     with session_factory() as db:
@@ -134,26 +134,35 @@ def test_rotate_mailbox_keys_re_encrypts_with_the_first_key(
                 api_key_encrypted=crypto.encrypt("sk-platform", keys(KEY_A)),
             )
         )
-        db.add(
-            PlatformGoogleSettings(
-                client_id="1-x.apps.googleusercontent.com",
-                client_secret_encrypted=crypto.encrypt("GOCSPX-x", keys(KEY_A)),
+        for provider, secret in (
+            (InboxProvider.GOOGLE, "GOCSPX-x"),
+            (InboxProvider.MICROSOFT, "ms-x"),
+        ):
+            db.add(
+                PlatformOAuthClient(
+                    provider=provider,
+                    client_id=f"{provider}-client",
+                    client_secret_encrypted=crypto.encrypt(secret, keys(KEY_A)),
+                )
             )
-        )
         db.commit()
 
     monkeypatch.setattr(crypto, "get_settings", lambda: keys(KEY_B, KEY_A))
     assert cli.main(["rotate-mailbox-keys"]) == 1  # one mailbox matches no key
     out = capsys.readouterr()
-    assert "Re-encrypted 1 mailbox(es), 2 AI key(s) and 1 Google client secret(s)" in out.out
+    assert "Re-encrypted 1 mailbox(es), 2 AI key(s) and 2 OAuth client secret(s)" in out.out
     assert "lost@example.com" in out.err
     with session_factory() as db:
         ai_key = db.scalars(select(AiSettings.api_key_encrypted)).one()
         platform_key = db.scalars(select(PlatformAiSettings.api_key_encrypted)).one()
-        google_secret = db.scalars(select(PlatformGoogleSettings.client_secret_encrypted)).one()
+        secrets = db.scalars(
+            select(PlatformOAuthClient.client_secret_encrypted).order_by(
+                PlatformOAuthClient.provider
+            )
+        ).all()
     assert ai_key is not None and crypto.decrypt(ai_key, keys(KEY_B)) == "sk-own"
     assert crypto.decrypt(platform_key, keys(KEY_B)) == "sk-platform"
-    assert crypto.decrypt(google_secret, keys(KEY_B)) == "GOCSPX-x"
+    assert [crypto.decrypt(s, keys(KEY_B)) for s in secrets] == ["GOCSPX-x", "ms-x"]
 
     with session_factory() as db:
         token = db.scalars(
