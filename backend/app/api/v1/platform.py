@@ -18,6 +18,7 @@ from app.schemas.platform import (
     AddMemberRequest,
     CreateOrganizationForUserRequest,
     CreateUserRequest,
+    PlatformGoogleOut,
     PlatformOrganizationDetailOut,
     PlatformOrganizationOut,
     PlatformOrgMemberOut,
@@ -25,9 +26,10 @@ from app.schemas.platform import (
     PlatformUserOrgOut,
     PlatformUserOut,
     ReportingAddressOut,
+    SetGoogleClientRequest,
     SetReportingAddressRequest,
 )
-from app.services import ai_service, reporting_addresses
+from app.services import ai_service, google_sign_in, reporting_addresses
 from app.services import platform_admin_service as platform
 from app.services.email import EmailSender, get_email_sender, send_safely
 
@@ -303,5 +305,37 @@ def try_platform_ai(
 def remove_platform_ai(admin: PlatformAdmin, db: DbSession) -> PlatformAiOut:
     """Back to AI_PLATFORM_* from the environment."""
     settings = ai_service.remove_platform_ai(db, actor=admin)
+    db.commit()
+    return settings
+
+
+# --------------------------------------------------------------------------- Google sign-in
+
+
+@router.get("/google", response_model=PlatformGoogleOut)
+def get_google(admin: PlatformAdmin, db: DbSession) -> PlatformGoogleOut:
+    return google_sign_in.get(db)
+
+
+@router.put("/google", response_model=PlatformGoogleOut)
+def set_google(
+    body: SetGoogleClientRequest, admin: PlatformAdmin, db: DbSession, limiter: Limiter
+) -> PlatformGoogleOut:
+    """Google is asked whether it knows a new client ID or secret before they are saved."""
+    settings = google_sign_in.update(
+        db,
+        client_id=body.client_id,
+        client_secret=body.client_secret.get_secret_value() if body.client_secret else None,
+        actor=admin,
+        limiter=limiter,
+    )
+    db.commit()
+    return settings
+
+
+@router.delete("/google", response_model=PlatformGoogleOut)
+def remove_google(admin: PlatformAdmin, db: DbSession) -> PlatformGoogleOut:
+    """Back to GOOGLE_OAUTH_* from the environment."""
+    settings = google_sign_in.remove(db, actor=admin)
     db.commit()
     return settings

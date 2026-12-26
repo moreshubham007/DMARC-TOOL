@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, CreditCard, LifeBuoy, Megaphone, Settings, Users } from "lucide-react";
+import { Building2, CreditCard, KeyRound, LifeBuoy, Megaphone, Settings, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense } from "react";
@@ -18,6 +18,7 @@ const NAV = [
   { href: "/platform/billing", label: "Billing", icon: CreditCard },
   { href: "/platform/updates", label: "Updates", icon: Megaphone },
   { href: "/platform/support", label: "Support", icon: LifeBuoy },
+  { href: "/platform/google", label: "Google APIs", icon: KeyRound },
   { href: "/platform/settings", label: "Settings", icon: Settings },
 ];
 

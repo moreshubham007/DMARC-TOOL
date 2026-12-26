@@ -233,8 +233,9 @@ admin assigns still work. Use test keys in development. Payments in dollars need
 [DEVELOPMENT.md](DEVELOPMENT.md) (*Razorpay payments*, Configuration).
 
 **Master inbox (optional):** set `MAILBOX_ENCRYPTION_KEYS` (`.env.example` shows how to
-make a key) so organizations can connect mailboxes. "Connect with Google" and "Connect with
-Microsoft" appear only once their `*_OAUTH_CLIENT_*` settings are set. App setup is in
+make a key) so organizations can connect mailboxes. "Connect with Google" appears once a
+client is saved under Platform → Google APIs or `GOOGLE_OAUTH_CLIENT_*` is set, and "Connect
+with Microsoft" once `MICROSOFT_OAUTH_CLIENT_*` is set. App setup is in
 [DEPLOYMENT.md](DEPLOYMENT.md) section 13; for development, register
 `http://localhost:3000/api/v1/inbox/oauth/google/callback` (or `.../microsoft/callback`) as
 the redirect URI. AI with Inbox Fairy's key needs a key saved under Platform →

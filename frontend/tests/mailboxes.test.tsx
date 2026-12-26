@@ -223,6 +223,26 @@ describe("mailboxes", () => {
     expect(screen.getByRole("button", { name: /Continue to Google/ })).toBeInTheDocument();
   }, 15_000);
 
+  it("gives the steps for a Google Workspace admin to trust Inbox Fairy, with its client ID", async () => {
+    const server = fakeApi();
+    const clientId = "123-abc.apps.googleusercontent.com";
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    server.on("GET", "/inbox/oauth/providers", { json: ["google"] });
+    server.on("GET", "/inbox/oauth/google/client", { json: { client_id: clientId } });
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.click(await screen.findByText(/Using Google Workspace\?/));
+    expect(await screen.findByText(clientId)).toBeInTheDocument(); // loaded once opened
+    expect(screen.getByText(/Manage Third-Party App Access/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy these steps" }));
+    const copied = await navigator.clipboard.readText();
+    expect(copied).toContain(`search for Inbox Fairy's client ID, and select Inbox Fairy: ${clientId}\n4. `);
+    expect(copied).toContain("Then select Trusted, and Finish.");
+  }, 15_000);
+
   it("copies mail from a chosen day, counted from midnight where the user is", async () => {
     const server = fakeApi();
     let list: Mailbox[] = [];
@@ -254,6 +274,10 @@ describe("mailboxes", () => {
 
   it.each([
     ["wrong_account", "You signed in to a different account. Reconnect with the mailbox's own account."],
+    [
+      "blocked",
+      "Your Google Workspace admin hasn't allowed Inbox Fairy yet. Connect mailbox → Google has the steps to send them.",
+    ],
     ["constructor", "Could not connect the mailbox. Try again in a minute."], // only our own texts
   ])("says how a Google sign-in ended (%s), then drops it from the address", async (outcome, text) => {
     resetNavigation("/inbox/accounts", `oauth=${outcome}`);

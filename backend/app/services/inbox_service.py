@@ -305,7 +305,7 @@ def start_sign_in(
 ) -> str:
     """The provider's sign-in page: to connect a new mailbox (copying mail from `sync_from`),
     or to reconnect `account_id`."""
-    if not oauth.configured(provider):
+    if not oauth.configured(db, provider):
         raise UnavailableError(f"{provider.label} sign-in is not set up on this server.")
     login_hint = None
     if account_id is None:
@@ -317,7 +317,7 @@ def start_sign_in(
             raise ValidationError(f"{account.email_address} doesn't sign in with {provider.label}.")
         login_hint = account.email_address
     state = oauth.new_state(provider, ctx.user.id, ctx.organization.id, account_id, sync_from)
-    return oauth.authorize_url(provider, state, login_hint=login_hint)
+    return oauth.authorize_url(db, provider, state, login_hint=login_hint)
 
 
 def finish_sign_in(
@@ -336,7 +336,7 @@ def finish_sign_in(
     ):
         return "expired"  # started by someone else, or in another organization
     try:
-        grant = oauth.exchange(provider, code, flow.verifier)
+        grant = oauth.exchange(db, provider, code, flow.verifier)
     except oauth.OAuthScopeError:
         return "scope"
     except oauth.OAuthGrantError:

@@ -132,7 +132,8 @@ class Settings(BaseSettings):
     # Google sign-in for Gmail and Google Workspace mailboxes: an OAuth client (type Web
     # application) in Google Cloud with the Gmail API on, scope https://mail.google.com/
     # and the redirect URI {FRONTEND_BASE_URL}/api/v1/inbox/oauth/google/callback.
-    # Empty = the "Connect with Google" button is hidden.
+    # A client saved by a platform admin (Platform → Google APIs) replaces these.
+    # Neither = the "Connect with Google" button is hidden.
     google_oauth_client_id: str = ""
     google_oauth_client_secret: SecretStr = SecretStr("")
     # Microsoft sign-in for Microsoft 365 mailboxes: an app registered in Microsoft Entra for

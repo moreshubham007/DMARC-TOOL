@@ -13,6 +13,7 @@ from app.database.models.inbox import (
     InboxFolder,
     InboxMessage,
     InboxSignature,
+    PlatformGoogleSettings,
 )
 from app.database.models.ingestion import (
     Attachment,
@@ -53,6 +54,7 @@ __all__ = [
     "Payment",
     "Plan",
     "PlatformAiSettings",
+    "PlatformGoogleSettings",
     "ProcessingJob",
     "ReportingAddress",
     "ReportingEndpoint",

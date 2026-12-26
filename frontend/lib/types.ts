@@ -799,3 +799,20 @@ export interface PlatformAiSettings {
   model: string | null;
   updated_at: string | null; // when it was saved
 }
+
+/** Google sign-in for mailboxes, for platform admins. The secret is never returned. */
+export interface PlatformGoogleSettings {
+  saved: boolean; // set in the admin panel: replaces GOOGLE_OAUTH_* from the server's environment
+  environment_client: boolean; // the environment has a client, used while none is saved
+  client_id: string | null; // in use; null while Google sign-in is off
+  redirect_uri: string; // to add to the OAuth client in Google Cloud
+  scope: string; // to add on Google's Data access page
+  app_url: string; // Google asks for the home page, privacy policy and authorized domain
+  google_mailboxes: number; // connected with Google: a new client ID signs them all out
+  updated_at: string | null; // when it was saved
+}
+
+/** Our Google OAuth client, for a customer's Google Workspace admin to trust. */
+export interface GoogleClient {
+  client_id: string | null; // null: no Google sign-in on this server
+}

@@ -210,3 +210,18 @@ class InboxSignature(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     account_id: Mapped[uuid.UUID]
     user_id: Mapped[uuid.UUID]
     html: Mapped[str] = mapped_column(Text)
+
+
+class PlatformGoogleSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """The Google OAuth client mailboxes sign in with, saved by a platform admin: it
+    replaces GOOGLE_OAUTH_* from the environment. Platform-wide, one row at most; the
+    secret is encrypted and never returned."""
+
+    __tablename__ = "platform_google_settings"
+    __table_args__ = (Index("uq_platform_google_settings_one_row", text("(true)"), unique=True),)
+
+    client_id: Mapped[str] = mapped_column(String(255))
+    client_secret_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )

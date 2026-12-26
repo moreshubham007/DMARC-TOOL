@@ -20,7 +20,13 @@ import uuid
 from sqlalchemy import select
 
 from app.core import crypto
-from app.database.models import AiSettings, InboxAccount, PlatformAiSettings, User
+from app.database.models import (
+    AiSettings,
+    InboxAccount,
+    PlatformAiSettings,
+    PlatformGoogleSettings,
+    User,
+)
 from app.database.session import get_sessionmaker, session_scope
 from app.services.audit import record_audit
 from app.services.email_address import normalize_email
@@ -131,7 +137,7 @@ def retry_jobs(job_ids: list[uuid.UUID], error_code: str | None) -> int:
 def rotate_mailbox_keys() -> int:
     """Re-encrypt stored mailbox sign-in details with the first MAILBOX_ENCRYPTION_KEYS key.
     Restart every service with the new key list first, so none writes with the old key."""
-    rotated = rotated_keys = failed = 0
+    rotated = rotated_keys = rotated_google = failed = 0
     with session_scope() as db:
         for account in db.scalars(select(InboxAccount).with_for_update()):
             try:
@@ -162,11 +168,22 @@ def rotate_mailbox_keys() -> int:
             except crypto.DecryptionError:
                 failed += 1
                 print("Cannot decrypt the Inbox Fairy AI key.", file=sys.stderr)
-    print(f"Re-encrypted {rotated} mailbox(es) and {rotated_keys} AI key(s) with the first key.")
+        google = db.scalar(select(PlatformGoogleSettings).with_for_update())
+        if google is not None:
+            try:
+                google.client_secret_encrypted = crypto.rotate(google.client_secret_encrypted)
+                rotated_google += 1
+            except crypto.DecryptionError:
+                failed += 1
+                print("Cannot decrypt the Google client secret.", file=sys.stderr)
+    print(
+        f"Re-encrypted {rotated} mailbox(es), {rotated_keys} AI key(s) and {rotated_google} "
+        "Google client secret(s) with the first key."
+    )
     if failed:
         print(
             f"{failed} saved secret(s) match no configured key: keep the old key, or "
-            "reconnect the mailbox and save the AI key again.",
+            "reconnect the mailbox and save the AI key or Google client secret again.",
             file=sys.stderr,
         )
         return 1

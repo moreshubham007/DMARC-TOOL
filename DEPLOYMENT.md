@@ -431,15 +431,23 @@ Until then, mail with more than about 2 MB of attachments is refused with `413`.
 
 ### Google sign-in (optional)
 
-In the Google Cloud console, in a project of your own:
+The platform admin panel's **Google APIs** page lists these steps with the values to paste
+and copy buttons. In the Google Cloud console, in a project of your own:
 
 1. Enable the **Gmail API**. Mail from Google mailboxes is sent through it.
 2. Set up the OAuth consent screen: an external app with your support email, the privacy
    page `https://<APP_DOMAIN>/privacy`, your domain as an authorized domain, and the scope
    `https://mail.google.com/`.
 3. Create an OAuth client ID of type "Web application" with the authorized redirect URI
-   `https://<APP_DOMAIN>/api/v1/inbox/oauth/google/callback`. Put its ID and secret in
-   `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, then run `$COMPOSE up -d`.
+   `https://<APP_DOMAIN>/api/v1/inbox/oauth/google/callback`. Save its ID and secret on the
+   **Google APIs** page: Google is asked whether it knows them before they're saved, and
+   the secret is stored encrypted. Or put them in `GOOGLE_OAUTH_CLIENT_ID` and
+   `GOOGLE_OAUTH_CLIENT_SECRET`, then run `$COMPOSE up -d`; a client saved on the page
+   replaces them.
+
+Google ties every mailbox's sign-in to the client it was made with. After the client ID
+changes, each Google mailbox stops syncing within an hour and must be reconnected. A new
+secret for the same client keeps them connected.
 
 `https://mail.google.com/` is a **restricted** scope:
 
@@ -449,6 +457,9 @@ In the Google Cloud console, in a project of your own:
 - Opening it to every customer needs Google's app verification plus a yearly paid security
   assessment (CASA). Allow several weeks.
 - Google requires the privacy page's "Limited Use" statement. It is already there.
+- Customers on Google Workspace can connect before verification if their Workspace admin
+  marks Inbox Fairy as trusted. The Connect mailbox dialog gives their admin the steps and
+  the client ID.
 
 ### Microsoft sign-in (optional)
 

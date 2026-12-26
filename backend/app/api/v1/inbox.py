@@ -29,6 +29,7 @@ from app.schemas.inbox import (
     AddressOut,
     ConnectMailboxRequest,
     FolderOut,
+    GoogleClientOut,
     MailboxOut,
     MailServerIn,
     MessageActionRequest,
@@ -215,9 +216,15 @@ SignInProvider = Literal["google", "microsoft"]
 
 
 @router.get("/oauth/providers", response_model=list[InboxProvider])
-def sign_in_providers(ctx: CurrentOrg) -> list[InboxProvider]:
+def sign_in_providers(ctx: CurrentOrg, db: DbSession) -> list[InboxProvider]:
     """The providers this server can sign in to: their buttons are shown."""
-    return [p.name for p in oauth.PROVIDERS.values() if oauth.configured(p)]
+    return [p.name for p in oauth.PROVIDERS.values() if oauth.configured(db, p)]
+
+
+@router.get("/oauth/google/client", response_model=GoogleClientOut)
+def google_client(ctx: CurrentOrg, db: DbSession) -> GoogleClientOut:
+    """Our Google OAuth client, for a Google Workspace admin to trust it."""
+    return GoogleClientOut(client_id=oauth.client_id(db, oauth.GOOGLE))
 
 
 @router.post("/oauth/{provider}/start", response_model=SignInOut)

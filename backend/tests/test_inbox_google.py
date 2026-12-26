@@ -18,16 +18,18 @@ from sqlalchemy import func, select, update
 
 from app.api.v1.inbox import get_mail_server_check
 from app.core import crypto
-from app.database.models import AuditLog, InboxAccount, Organization
+from app.database.models import AuditLog, InboxAccount, Organization, PlatformGoogleSettings
 from app.database.models.enums import InboxAccountStatus, InboxProvider
 from app.inbox import gmail, imap_client, oauth, send
 from app.inbox.imap_client import ImapAuthError, ImapClient
 from app.inbox.reply import Mail
 from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.services import google_sign_in
 from tests.conftest import ApiHarness
 from tests.helpers import make_settings
 from tests.test_domains_api import _join
 from tests.test_inbox_api import FakeCheck, _connect
+from tests.test_platform_admin_api import _promote
 
 API = "/api/v1/inbox"
 CALLBACK = f"{API}/oauth/google/callback"
@@ -64,6 +66,8 @@ class FakeGoogle:
     """Google's token endpoint and the parts of the Gmail API we use."""
 
     def __init__(self) -> None:
+        self.clients = {"client-1": "secret-1"}  # OAuth client id -> its secret
+        self.issued: dict[str, str] = {}  # refresh token -> the client it was made with
         self.email = "Sales@Gmail.com"
         self.scope = oauth.GOOGLE.scope
         self.codes: dict[str, str] = {}  # code -> the PKCE challenge it was issued for
@@ -94,12 +98,16 @@ class FakeGoogle:
         return httpx.Response(status, json={"id": "s1"} if status == 200 else error)
 
     def _token(self, form: dict[str, str]) -> httpx.Response:
-        assert (form["client_id"], form["client_secret"]) == ("client-1", "secret-1")
+        if self.clients.get(form["client_id"]) != form["client_secret"]:
+            return httpx.Response(
+                401, json={"error": "invalid_client", "error_description": "Unauthorized"}
+            )
         refused = {"error": "invalid_grant", "error_description": "Token has been expired."}
         if form["grant_type"] == "authorization_code":
             assert form["redirect_uri"] == oauth.redirect_uri(oauth.GOOGLE)
-            if self.codes.get(form["code"]) != _s256(form["code_verifier"]):
+            if self.codes.get(form["code"]) != _s256(form.get("code_verifier", "")):
                 return httpx.Response(400, json=refused)
+            self.issued["refresh-1"] = form["client_id"]
             return httpx.Response(
                 200,
                 json={
@@ -113,6 +121,10 @@ class FakeGoogle:
         assert form["grant_type"] == "refresh_token"
         if self.refresh_error:
             return httpx.Response(400, json=refused | {"error": self.refresh_error})
+        if self.issued.get(form["refresh_token"], "client-1") != form["client_id"]:
+            return httpx.Response(
+                400, json={"error": "unauthorized_client", "error_description": "Unauthorized"}
+            )
         self.refreshes += 1
         return httpx.Response(
             200, json={"access_token": f"access-{self.refreshes}", "expires_in": 3599}
@@ -129,6 +141,7 @@ def google(monkeypatch: pytest.MonkeyPatch) -> FakeGoogle:
     )
     monkeypatch.setattr(crypto, "get_settings", lambda: settings)
     monkeypatch.setattr(oauth, "get_settings", lambda: settings)
+    monkeypatch.setattr(google_sign_in, "get_settings", lambda: settings)
     fake = FakeGoogle()
     monkeypatch.setattr(oauth, "transport", httpx.MockTransport(fake.handler))
     monkeypatch.setattr(oauth, "_tokens", {})
@@ -352,6 +365,11 @@ def test_google_mailboxes_sign_in_to_imap_with_a_token(
     account.credentials_encrypted = crypto.encrypt("revoked")
     with pytest.raises(ImapAuthError, match="no longer accepts.*Reconnect the mailbox"):
         imap_client.open_mailbox(account)
+    # Made with another OAuth client, as after a platform admin changed it: also reconnect.
+    google.refresh_error, google.issued["made-before"] = None, "client-0"
+    account.credentials_encrypted = crypto.encrypt("made-before")
+    with pytest.raises(ImapAuthError, match=r"no longer accepts.*\(Unauthorized\).*Reconnect"):
+        imap_client.open_mailbox(account)
 
 
 def test_mail_from_google_mailboxes_goes_through_gmail(google: FakeGoogle) -> None:
@@ -382,3 +400,129 @@ def test_mail_from_google_mailboxes_goes_through_gmail(google: FakeGoogle) -> No
     account.credentials_encrypted = crypto.encrypt("revoked")
     with pytest.raises(SmtpAuthError, match="no longer accepts this sign-in"):
         send.send(account, _mail(raw))
+
+
+# --------------------------------------------------------------------------- Platform → Google
+
+PLATFORM_URL = "/api/v1/platform/google"
+NEW_CLIENT = "123-abc.apps.googleusercontent.com"
+
+
+def _platform_admin(api: ApiHarness) -> TestClient:
+    admin = api.signup("root@platform.example", "Root")
+    _promote(api, "root@platform.example")
+    return admin
+
+
+@pytest.mark.integration
+def test_a_platform_admin_sets_up_google_sign_in_without_the_environment(
+    api: ApiHarness, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unset = make_settings(google_oauth_client_id="", microsoft_oauth_client_id="")
+    monkeypatch.setattr(oauth, "get_settings", lambda: unset)
+    monkeypatch.setattr(google_sign_in, "get_settings", lambda: unset)
+    admin = _platform_admin(api)
+    owner = api.signup("owner@acme.example", "Acme")
+    assert owner.get(PLATFORM_URL).status_code == 403
+    nothing = {
+        "saved": False,
+        "environment_client": False,
+        "client_id": None,
+        "redirect_uri": oauth.redirect_uri(oauth.GOOGLE),
+        "scope": "https://mail.google.com/",
+        "app_url": unset.frontend_base_url.rstrip("/"),
+        "google_mailboxes": 0,
+        "updated_at": None,
+    }
+    assert admin.get(PLATFORM_URL).json() == nothing
+    assert owner.get(f"{API}/oauth/providers").json() == []
+    assert owner.get(f"{API}/oauth/google/client").json() == {"client_id": None}
+
+    body = {"client_id": NEW_CLIENT, "client_secret": "GOCSPX-new"}
+    for wrong, why in (
+        ({"client_id": "my-project-123"}, "isn't an OAuth client ID"),
+        ({"client_secret": "GOCSPX-typo"}, "Google doesn't know this client ID and secret"),
+        ({"client_secret": None}, "Paste the client secret"),
+    ):
+        refused = admin.put(PLATFORM_URL, json=body | wrong)
+        assert refused.status_code == 400 and why in refused.json()["detail"], refused.text
+    google.clients[NEW_CLIENT] = "GOCSPX-new"  # made in Google Cloud
+    google.down = True
+    down = admin.put(PLATFORM_URL, json=body)
+    assert down.status_code == 400 and "Couldn't reach Google" in down.json()["detail"]
+    assert admin.get(PLATFORM_URL).json()["saved"] is False  # saved only once Google knows it
+    google.down = False
+
+    saved = admin.put(PLATFORM_URL, json=body | {"client_id": f" {NEW_CLIENT} "})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["updated_at"] is not None
+    assert saved.json() | {"updated_at": None} == nothing | {"saved": True, "client_id": NEW_CLIENT}
+    assert "GOCSPX" not in saved.text + admin.get(PLATFORM_URL).text
+    with api.sessions() as db:
+        stored = db.scalars(select(PlatformGoogleSettings.client_secret_encrypted)).one()
+    assert b"GOCSPX" not in stored and crypto.decrypt(stored) == "GOCSPX-new"
+
+    # Customers connect with it, and see the client ID their Workspace admin trusts.
+    assert owner.get(f"{API}/oauth/providers").json() == ["google"]
+    assert owner.get(f"{API}/oauth/google/client").json() == {"client_id": NEW_CLIENT}
+    outcome, params = _sign_in(owner, google)
+    assert (outcome, params["client_id"]) == ("connected", NEW_CLIENT)
+    assert admin.get(PLATFORM_URL).json()["google_mailboxes"] == 1
+
+    del google.clients[NEW_CLIENT]  # unchanged: saved again without asking Google
+    kept = admin.put(PLATFORM_URL, json={"client_id": NEW_CLIENT})
+    assert kept.status_code == 200 and kept.json()["client_id"] == NEW_CLIENT
+
+    removed = admin.delete(PLATFORM_URL)
+    assert removed.status_code == 200
+    assert removed.json() == nothing | {"google_mailboxes": 1}
+    assert owner.get(f"{API}/oauth/providers").json() == []
+    with api.sessions() as db:
+        entries = [
+            (e.action, e.details)
+            for e in db.scalars(
+                select(AuditLog)
+                .where(AuditLog.action.like("platform.google%"))
+                .order_by(AuditLog.created_at)
+            )
+        ]
+    updated = {"client_id": NEW_CLIENT, "previous_client_id": None, "new_secret": True}
+    assert entries == [
+        ("platform.google_settings_updated", updated),
+        (
+            "platform.google_settings_updated",
+            updated | {"previous_client_id": NEW_CLIENT, "new_secret": False},
+        ),
+        ("platform.google_settings_removed", {"client_id": NEW_CLIENT}),
+    ]
+
+
+@pytest.mark.integration
+def test_a_new_client_replaces_the_environment_s_and_mailboxes_reconnect(
+    api: ApiHarness, google: FakeGoogle
+) -> None:
+    admin = _platform_admin(api)
+    current = admin.get(PLATFORM_URL).json()
+    assert (current["saved"], current["environment_client"], current["client_id"]) == (
+        False,
+        True,
+        "client-1",
+    )
+    owner = api.signup("owner@acme.example", "Acme")
+    assert _sign_in(owner, google)[0] == "connected"  # with the environment's client
+    (mailbox,) = owner.get(f"{API}/accounts").json()
+
+    google.clients[NEW_CLIENT] = "GOCSPX-new"
+    body = {"client_id": NEW_CLIENT, "client_secret": "GOCSPX-new"}
+    assert admin.put(PLATFORM_URL, json=body).status_code == 200
+    with api.sessions() as db:
+        account = db.get(InboxAccount, uuid.UUID(mailbox["id"]))
+        assert account is not None
+        with pytest.raises(oauth.OAuthGrantError, match="Unauthorized"):
+            oauth.access_token(account)  # Google ties its sign-in to the old client
+
+    assert _sign_in(owner, google, account_id=mailbox["id"])[0] == "reconnected"
+    with api.sessions() as db:
+        account = db.get(InboxAccount, uuid.UUID(mailbox["id"]))
+        assert account is not None
+        assert oauth.access_token(account) == "access-1"

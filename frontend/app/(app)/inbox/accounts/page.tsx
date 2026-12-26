@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
-import { BrandMark } from "@/components/common";
+import { BrandMark, CodeValue, CopyButton } from "@/components/common";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
 import { FormDialog } from "@/components/form-dialog";
@@ -43,7 +43,7 @@ import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { can, ROLE_LABELS } from "@/lib/permissions";
-import type { Mailbox, MailboxMember } from "@/lib/types";
+import type { GoogleClient, Mailbox, MailboxMember } from "@/lib/types";
 import { cn, leaveTo } from "@/lib/utils";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
@@ -54,7 +54,8 @@ const OUTCOMES: Record<string, string> = {
   connected: "Mailbox connected. Its mail is being copied now.",
   reconnected: "Mailbox reconnected.",
   denied: "The sign-in was cancelled.",
-  blocked: "Your organization's admin hasn't allowed Inbox Fairy to read mail. Ask them to allow it.",
+  blocked:
+    "Your Google Workspace admin hasn't allowed Inbox Fairy yet. Connect mailbox → Google has the steps to send them.",
   expired: "The sign-in expired or was started in another session. Try again.",
   scope: "Allow access to your mail when you sign in: Inbox Fairy needs it to copy and answer your mail.",
   wrong_account: "You signed in to a different account. Reconnect with the mailbox's own account.",
@@ -218,6 +219,61 @@ function SignInForm({ provider }: { provider: "google" | "microsoft" }) {
         </Button>
       </PanelButtons>
     </form>
+  );
+}
+
+// What a Google Workspace admin does so the organization's mailboxes can sign in: Google blocks
+// apps their admin hasn't trusted when the organization allows only those.
+const WORKSPACE_STEPS = [
+  "Sign in to the Google Admin console (admin.google.com) as a super admin.",
+  "Go to Security → Access and data control → API controls, and select Manage Third-Party App Access.",
+  "Select Configure new app, search for Inbox Fairy's client ID, and select Inbox Fairy:",
+  "Choose who it applies to: everyone, or the organizational units whose mailboxes will be connected. Then select Trusted, and Finish.",
+  "Check that IMAP is on, under Apps → Google Workspace → Gmail → End User Access → POP and IMAP access. If only some mail clients are allowed there, add the same client ID to them.",
+];
+const WORKSPACE_DELAY = "Changes usually apply within minutes, and can take up to 24 hours.";
+
+/** The steps above, with the client ID to trust, to read here or copy to the admin. */
+function WorkspaceAdminSteps() {
+  const [open, setOpen] = useState(false);
+  const client = useApi<GoogleClient>(open ? "/inbox/oauth/google/client" : null);
+  const clientId = client.data?.client_id;
+  const text = [
+    "To let our Google Workspace mailboxes connect to Inbox Fairy:",
+    ...WORKSPACE_STEPS.map((step, i) => `${i + 1}. ${step}${i === 2 && clientId ? ` ${clientId}` : ""}`),
+    WORKSPACE_DELAY,
+  ].join("\n");
+  return (
+    <details
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="mt-4 rounded-lg border bg-background p-3 text-sm"
+    >
+      <summary className="cursor-pointer font-medium">
+        Using Google Workspace? Your admin may need to allow Inbox Fairy
+      </summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-muted-foreground">
+          If Google says your organization&apos;s admin hasn&apos;t allowed Inbox Fairy, send them these steps.
+        </p>
+        <ol className="list-decimal space-y-2 pl-5">
+          {WORKSPACE_STEPS.map((step, i) => (
+            <li key={step} className="space-y-2">
+              <p>{step}</p>
+              {i === 2 && clientId && (
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <CodeValue value={clientId} />
+                  </div>
+                  <CopyButton value={clientId} label="Copy client ID" />
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+        <p className="text-muted-foreground">{WORKSPACE_DELAY}</p>
+        <CopyButton value={text} label="Copy these steps" />
+      </div>
+    </details>
   );
 }
 
@@ -543,6 +599,7 @@ function ConnectMailbox({ available, onSaved }: { available: Mailbox["provider"]
     details = (
       <>
         <SignInForm provider="google" />
+        <WorkspaceAdminSteps />
         <p className="mt-4 text-center text-xs text-muted-foreground">
           Is Google sign-in blocked for this mailbox?{" "}
           <button

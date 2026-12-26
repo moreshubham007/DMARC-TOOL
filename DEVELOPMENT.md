@@ -2601,3 +2601,47 @@ pages, then archiving and deleting. It found the problems below, now fixed.
 
 - [ ] Regenerate the Razorpay test keys (Dashboard → Test mode → API Keys), put them in
       `.env`, then run `python -m scripts.razorpay_live_test`.
+
+## Additional: Google APIs page for platform admins, and Workspace admin steps (2026-12-26)
+
+Customers on Google Workspace often can't connect a mailbox until their Workspace admin
+trusts Inbox Fairy, and the only way to set Google's OAuth client was the server's
+environment.
+
+### What changed
+
+- **Platform → Google APIs** (`app/(platform)/platform/google/page.tsx`): the OAuth client
+  that Google mailboxes sign in with. It shows which client is in use (saved here, or
+  `GOOGLE_OAUTH_*` from the environment) and how many Google mailboxes are connected. It
+  takes a client ID and secret, and lists the Google Cloud steps (Gmail API, Branding,
+  Audience, Data access, Clients, Verification) with the values to paste: home page,
+  privacy policy, authorized domain, scope and redirect URI.
+- **Saved client** (`platform_google_settings`, one row; `services/google_sign_in.py`): it
+  replaces the environment's. The secret is encrypted with `MAILBOX_ENCRYPTION_KEYS`, never
+  returned, and re-encrypted by `rotate-mailbox-keys`. Before saving, a made-up code is sent
+  to Google's token endpoint with the client: `invalid_grant` means Google knows the client
+  and secret, `invalid_client` means it doesn't. At most 10 checks an hour. Saving and
+  removing are audited (`platform.google_settings_updated` / `_removed`).
+- **Changing the client**: the page asks first when Google mailboxes are connected. Google
+  then answers their token refreshes with `unauthorized_client`, which now counts as a
+  refused sign-in, so the mailboxes show Reconnect instead of retrying.
+- **Connect mailbox → Google**: "Using Google Workspace? Your admin may need to allow Inbox
+  Fairy" opens the Admin console steps to trust the app (Security → API controls → Manage
+  Third-Party App Access → Configure new app → Trusted), and to check that IMAP is on. It
+  shows the client ID (`GET /inbox/oauth/google/client`), with buttons to copy it and the
+  steps. The "blocked" sign-in outcome now points there.
+
+### Verification (2026-12-26)
+
+- Backend: 595 tests pass (8 skipped), with new ones for saving, checking, keeping and
+  removing the client, what customers see before and after, a client change that makes a
+  mailbox reconnect, and the key rotation.
+- Frontend: 177 tests pass, with new ones for the platform page (steps, saving, confirming
+  a client change, a refused client, off) and for the Workspace steps and their copied text.
+- Browser, with a throwaway platform admin (deleted afterwards): the page in light and dark;
+  a made-up client sent to Google's real token endpoint came back `invalid_client` and was
+  not saved; with a client row put in the dev database by hand, the page showed it as saved,
+  the Connect mailbox dialog showed the Workspace steps with its client ID, and Remove put
+  the page back to off. Next.js reported no errors or compile issues.
+- Not checked: a real sign-in, which needs a Google Cloud OAuth client.
+

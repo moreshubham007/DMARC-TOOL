@@ -14,11 +14,15 @@ in memory until shortly before they expire.
 
 Google's one access token serves both IMAP and the Gmail API. Microsoft gives a token for one
 service at a time: one for its IMAP server, another for Microsoft Graph, which sends replies.
+
+Google's OAuth client is the one a platform admin saved (Platform → Google APIs), else
+GOOGLE_OAUTH_* from the environment. Microsoft's comes from the environment only.
 """
 
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import time
 import uuid
@@ -28,15 +32,16 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, object_session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import crypto
 from app.core.config import get_settings
-from app.database.models import InboxAccount
+from app.database.models import InboxAccount, PlatformGoogleSettings
 from app.database.models.enums import InboxProvider
 
+logger = logging.getLogger(__name__)
 TIMEOUT_SECONDS = 15.0
 STATE_TTL_SECONDS = 600
 REFRESH_EARLY_SECONDS = 300  # a token that expires sooner than this is replaced first
@@ -116,7 +121,17 @@ def http() -> httpx.Client:
     return httpx.Client(timeout=TIMEOUT_SECONDS, transport=transport)
 
 
-def _client(provider: Provider) -> tuple[str, str]:
+def _client(provider: Provider, db: Session | None) -> tuple[str, str]:
+    """The OAuth client's id and secret. Without `db` (a mailbox not loaded from the
+    database), the environment's."""
+    if provider.name == InboxProvider.GOOGLE and db is not None:
+        saved = db.scalar(select(PlatformGoogleSettings))  # one row at most
+        if saved is not None:
+            try:
+                return saved.client_id, crypto.decrypt(saved.client_secret_encrypted)
+            except crypto.DecryptionError as exc:
+                logger.warning("Cannot decrypt the saved Google client secret: save it again")
+                raise OAuthError("Google sign-in is not set up on this server.") from exc
     settings = get_settings()
     client_id, secret = {
         InboxProvider.GOOGLE: (
@@ -133,12 +148,17 @@ def _client(provider: Provider) -> tuple[str, str]:
     return client_id, secret.get_secret_value()
 
 
-def configured(provider: Provider) -> bool:
+def client_id(db: Session, provider: Provider) -> str | None:
+    """The OAuth client's id, None while sign-in isn't set up. Not a secret: the provider's
+    sign-in page shows it."""
     try:
-        _client(provider)
+        return _client(provider, db)[0]
     except OAuthError:
-        return False
-    return True
+        return None
+
+
+def configured(db: Session, provider: Provider) -> bool:
+    return client_id(db, provider) is not None
 
 
 def redirect_uri(provider: Provider) -> str:
@@ -199,11 +219,13 @@ def decode_state(value: str) -> State:
         raise OAuthGrantError("The sign-in expired or was started elsewhere.") from exc
 
 
-def authorize_url(provider: Provider, state: State, *, login_hint: str | None = None) -> str:
+def authorize_url(
+    db: Session, provider: Provider, state: State, *, login_hint: str | None = None
+) -> str:
     """The provider's sign-in page, which sends the browser back to redirect_uri()."""
     challenge = base64.urlsafe_b64encode(hashlib.sha256(state.verifier.encode()).digest())
     params = {
-        "client_id": _client(provider)[0],
+        "client_id": _client(provider, db)[0],
         "redirect_uri": redirect_uri(provider),
         "response_type": "code",
         "scope": provider.scope,
@@ -223,7 +245,7 @@ class Grant:
     refresh_token: str
 
 
-def exchange(provider: Provider, code: str, verifier: str) -> Grant:
+def exchange(db: Session, provider: Provider, code: str, verifier: str) -> Grant:
     """Trade the code from the callback for tokens, and find which address signed in."""
     form = {
         "grant_type": "authorization_code",
@@ -233,7 +255,7 @@ def exchange(provider: Provider, code: str, verifier: str) -> Grant:
     }
     if provider.api_scope:
         form["scope"] = provider.api_scope  # Microsoft: Graph's token, which says who it is
-    data = _token(provider, form)
+    data = _token(provider, form, db)
     # Google lets people untick the mail box on its consent screen.
     granted = str(data.get("scope", "")).split()
     if provider.name == InboxProvider.GOOGLE and provider.scope not in granted:
@@ -251,6 +273,7 @@ def exchange(provider: Provider, code: str, verifier: str) -> Grant:
                     "refresh_token": refresh_token,
                     "scope": provider.imap_scope,
                 },
+                db,
             )
         except OAuthGrantError as exc:
             raise OAuthScopeError("Access to the mail over IMAP was not allowed.") from exc
@@ -279,8 +302,8 @@ def _address(provider: Provider, access_token: str) -> str:
 # --------------------------------------------------------------------------- tokens
 
 
-def _token(provider: Provider, form: dict[str, str]) -> dict[str, Any]:
-    client_id, secret = _client(provider)
+def _token(provider: Provider, form: dict[str, str], db: Session | None) -> dict[str, Any]:
+    client_id, secret = _client(provider, db)
     try:
         with http() as client:
             resp = client.post(
@@ -295,7 +318,9 @@ def _token(provider: Provider, form: dict[str, str]) -> dict[str, Any]:
     if resp.status_code == 200 and isinstance(data, dict):
         return data
     error = data.get("error") if isinstance(data, dict) else None
-    if error == "invalid_grant":
+    # Google: unauthorized_client when the sign-in was made with another OAuth client, as
+    # after a platform admin changed it. Signing in again with the new one fixes it.
+    if error == "invalid_grant" or (provider is GOOGLE and error == "unauthorized_client"):
         # Microsoft adds trace and correlation ids on further lines.
         why = str(data.get("error_description") or error).splitlines()[0][:200].rstrip(".")
         raise OAuthGrantError(f"{provider.label} no longer accepts this sign-in ({why}).")
@@ -343,7 +368,7 @@ def access_token(account: InboxAccount, *, api: bool = False, fresh: bool = Fals
     form = {"grant_type": "refresh_token", "refresh_token": refresh_token}
     if scope:
         form["scope"] = scope
-    data = _token(provider, form)
+    data = _token(provider, form, object_session(account))
     token, expires_at = _access(data)
     made_from = {account.credentials_encrypted}
     replaced = _refresh_token(data)
@@ -379,6 +404,35 @@ def _save_refresh_token(account: InboxAccount, credentials: bytes) -> bytes | No
     # The loaded mailbox shows it too, without its own session writing it again.
     set_committed_value(account, "credentials_encrypted", credentials)
     return credentials
+
+
+def check_google_client(client_id: str, secret: str) -> None:
+    """Whether Google knows this OAuth client and its secret, without signing anyone in.
+    Google checks the client before the code, so a made-up code comes back invalid_grant
+    only when both are right. Raises OAuthError, with a message safe to show."""
+    form = {
+        "grant_type": "authorization_code",
+        "code": "made-up",
+        "redirect_uri": redirect_uri(GOOGLE),
+        "client_id": client_id,
+        "client_secret": secret,
+    }
+    try:
+        with http() as client:
+            resp = client.post(GOOGLE.token_url, data=form)
+        error = resp.json().get("error")
+    except httpx.HTTPError as exc:
+        raise OAuthError(f"Couldn't reach Google: {exc}") from exc
+    except (ValueError, AttributeError) as exc:
+        raise OAuthError(f"Google answered {resp.status_code} without details.") from exc
+    if error == "invalid_grant":
+        return
+    if error == "invalid_client":
+        raise OAuthError(
+            "Google doesn't know this client ID and secret. Copy both again from the OAuth "
+            "client in Google Cloud."
+        )
+    raise OAuthError(f"Google refused this OAuth client ({error or resp.status_code}).")
 
 
 def api_error(resp: httpx.Response) -> str:

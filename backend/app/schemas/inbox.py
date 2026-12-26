@@ -48,6 +48,10 @@ class SignInOut(BaseModel):
     url: str  # the provider's sign-in page
 
 
+class GoogleClientOut(BaseModel):
+    client_id: str | None  # what a Google Workspace admin trusts; None: no Google sign-in
+
+
 class MailboxOut(BaseModel):
     id: uuid.UUID
     provider: InboxProvider
