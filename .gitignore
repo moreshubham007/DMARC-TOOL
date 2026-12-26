@@ -5,6 +5,8 @@
 !.env.production.example
 *.pem
 *.key
+# OAuth client downloads from Google Cloud (they hold the client secret)
+client_secret_*.json
 
 # Python
 __pycache__/
