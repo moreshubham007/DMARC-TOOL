@@ -289,7 +289,7 @@ def test_mail_from_microsoft_mailboxes_goes_through_graph(microsoft: FakeMicroso
         send.send(account, _mail(raw))
 
 
-# ----------------------------------------------------------------------- Platform → Microsoft Entra
+# ------------------------------------------------------------ Platform → Settings → Microsoft Entra
 
 PLATFORM_URL = "/api/v1/platform/sign-in/microsoft"
 NEW_APP = "0f8fad5b-d9cb-469f-a165-70867728950e"

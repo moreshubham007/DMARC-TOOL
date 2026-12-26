@@ -2,7 +2,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import PlatformGooglePage from "@/app/(platform)/platform/google/page";
+import PlatformGooglePage from "@/app/(platform)/platform/settings/google/page";
 import type { PlatformSignInSettings } from "@/lib/types";
 
 import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
@@ -30,7 +30,7 @@ function adminApi(google: () => PlatformSignInSettings) {
 }
 
 describe("platform Google APIs", () => {
-  beforeEach(() => resetNavigation("/platform/google"));
+  beforeEach(() => resetNavigation("/platform/settings/google"));
 
   it("shows what to set up in Google Cloud, saves a client over the environment's, then removes it", async () => {
     let google = FROM_ENVIRONMENT;

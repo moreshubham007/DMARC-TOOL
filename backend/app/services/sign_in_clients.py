@@ -1,5 +1,5 @@
-"""The OAuth clients mailboxes sign in with, set by a platform admin (Platform → Google APIs,
-Platform → Microsoft Entra). Until one is saved it is GOOGLE_OAUTH_* or MICROSOFT_OAUTH_*
+"""The OAuth clients mailboxes sign in with, set by a platform admin (Platform → Settings →
+Google APIs or Microsoft Entra). Until one is saved it is GOOGLE_OAUTH_* or MICROSOFT_OAUTH_*
 from the environment.
 
 Google and Microsoft tie every mailbox's sign-in to the client it was made with: after the

@@ -132,7 +132,7 @@ class Settings(BaseSettings):
     # Google sign-in for Gmail and Google Workspace mailboxes: an OAuth client (type Web
     # application) in Google Cloud with the Gmail API on, scope https://mail.google.com/
     # and the redirect URI {FRONTEND_BASE_URL}/api/v1/inbox/oauth/google/callback.
-    # A client saved by a platform admin (Platform → Google APIs) replaces these.
+    # A client saved by a platform admin (Platform → Settings → Google APIs) replaces these.
     # Neither = the "Connect with Google" button is hidden.
     google_oauth_client_id: str = ""
     google_oauth_client_secret: SecretStr = SecretStr("")
@@ -140,7 +140,7 @@ class Settings(BaseSettings):
     # accounts in any organizational directory, with a client secret, the delegated
     # permissions offline_access, IMAP.AccessAsUser.All, Mail.Send and User.Read, and the
     # redirect URI (type Web) {FRONTEND_BASE_URL}/api/v1/inbox/oauth/microsoft/callback.
-    # An app saved by a platform admin (Platform → Microsoft Entra) replaces these.
+    # An app saved by a platform admin (Platform → Settings → Microsoft Entra) replaces these.
     # Neither = the "Connect with Microsoft" button is hidden.
     microsoft_oauth_client_id: str = ""
     microsoft_oauth_client_secret: SecretStr = SecretStr("")

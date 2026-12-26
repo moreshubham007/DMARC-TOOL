@@ -15,8 +15,8 @@ in memory until shortly before they expire.
 Google's one access token serves both IMAP and the Gmail API. Microsoft gives a token for one
 service at a time: one for its IMAP server, another for Microsoft Graph, which sends replies.
 
-Each provider's OAuth client is the one a platform admin saved (Platform → Google APIs,
-Platform → Microsoft Entra), else GOOGLE_OAUTH_* or MICROSOFT_OAUTH_* from the environment.
+Each provider's OAuth client is the one a platform admin saved (Platform → Settings → Google
+APIs or Microsoft Entra), else GOOGLE_OAUTH_* or MICROSOFT_OAUTH_* from the environment.
 """
 
 import base64

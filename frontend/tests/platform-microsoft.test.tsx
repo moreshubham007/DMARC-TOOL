@@ -2,7 +2,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import PlatformMicrosoftPage from "@/app/(platform)/platform/microsoft/page";
+import PlatformMicrosoftPage from "@/app/(platform)/platform/settings/microsoft/page";
 import type { PlatformSignInSettings } from "@/lib/types";
 
 import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
@@ -20,7 +20,7 @@ const OFF: PlatformSignInSettings = {
 };
 
 describe("platform Microsoft Entra", () => {
-  beforeEach(() => resetNavigation("/platform/microsoft"));
+  beforeEach(() => resetNavigation("/platform/settings/microsoft"));
 
   it("shows what to set up in Microsoft Entra, and saves the app once Microsoft accepts its secret", async () => {
     let settings = OFF;

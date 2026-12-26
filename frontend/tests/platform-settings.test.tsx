@@ -42,6 +42,16 @@ describe("platform settings", () => {
     expect(server.calls.find((c) => c.method === "PUT")?.body).toEqual({ address: "dmarc@new.example" });
   });
 
+  it("links to the mailbox sign-in pages", async () => {
+    adminApi();
+    renderWithAuth(<PlatformSettingsPage />);
+
+    const google = await screen.findByRole("link", { name: /Google APIs/ });
+    expect(google).toHaveAttribute("href", "/platform/settings/google");
+    const microsoft = screen.getByRole("link", { name: /Microsoft Entra/ });
+    expect(microsoft).toHaveAttribute("href", "/platform/settings/microsoft");
+  });
+
   it("shows the server's reason when the address is refused", async () => {
     const server = adminApi();
     server.on("GET", "/platform/reporting-address", { json: { current: "reports@old.example", previous: [] } });

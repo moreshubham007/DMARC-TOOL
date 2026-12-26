@@ -2705,3 +2705,24 @@ organization lets only its admin approve apps had no way to ask for that approva
   `access_denied` landed on the approved and cancelled texts; signed in, the page links back
   to Mailboxes. Light and dark; Next.js reported no errors or compile issues.
 - Not checked: a real Microsoft sign-in or admin consent, which need a registered Entra app.
+
+## Additional: the mailbox sign-in pages moved into platform Settings (2026-12-26)
+
+- **Google APIs** and **Microsoft Entra** left the platform menu: they are now
+  `/platform/settings/google` and `/platform/settings/microsoft`
+  (`app/(platform)/platform/settings/{google,microsoft}/page.tsx`), opened from a new
+  "Mailbox sign-in" card on the Settings page. Settings stays highlighted in the menu on
+  them, and the menu is back to six items.
+- The old addresses (`/platform/google`, `/platform/microsoft`) now show the 404 page, with
+  no redirect: only platform admins used them, for one day.
+- Docs, `.env` examples and code comments now say Platform → Settings → Google APIs or
+  Microsoft Entra.
+
+### Verification (2026-12-26)
+
+- Frontend: 184 tests pass (a new one for the Settings card's links); tsc and eslint clean.
+- Backend: only comments changed; ruff clean, and the 15 Google and Microsoft sign-in tests
+  pass.
+- Browser, with a throwaway platform admin (deleted afterwards): the card's two links open
+  the moved pages with Settings highlighted, the old address shows the 404 page, and the
+  card looks right in light and dark. Next.js reported no errors or compile issues.

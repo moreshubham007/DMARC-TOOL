@@ -402,7 +402,7 @@ def test_mail_from_google_mailboxes_goes_through_gmail(google: FakeGoogle) -> No
         send.send(account, _mail(raw))
 
 
-# --------------------------------------------------------------------------- Platform → Google APIs
+# ---------------------------------------------------------------- Platform → Settings → Google APIs
 
 PLATFORM_URL = "/api/v1/platform/sign-in/google"
 NEW_CLIENT = "123-abc.apps.googleusercontent.com"

@@ -431,8 +431,8 @@ Until then, mail with more than about 2 MB of attachments is refused with `413`.
 
 ### Google sign-in (optional)
 
-The platform admin panel's **Google APIs** page lists these steps with the values to paste
-and copy buttons. In the Google Cloud console, in a project of your own:
+The platform admin panel's **Settings → Google APIs** page lists these steps with the values
+to paste and copy buttons. In the Google Cloud console, in a project of your own:
 
 1. Enable the **Gmail API**. Mail from Google mailboxes is sent through it.
 2. Set up the OAuth consent screen: an external app with your support email, the privacy
@@ -463,9 +463,9 @@ secret for the same client keeps them connected.
 
 ### Microsoft sign-in (optional)
 
-For work and school accounts (Microsoft 365). The platform admin panel's **Microsoft Entra**
-page lists these steps with the values to paste and copy buttons. In the Microsoft Entra
-admin center, under App registrations, create a new registration:
+For work and school accounts (Microsoft 365). The platform admin panel's **Settings →
+Microsoft Entra** page lists these steps with the values to paste and copy buttons. In the
+Microsoft Entra admin center, under App registrations, create a new registration:
 
 1. Supported account types: **accounts in any organizational directory** (multitenant).
    Redirect URI: platform **Web**,

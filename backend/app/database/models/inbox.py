@@ -214,7 +214,7 @@ class InboxSignature(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
 
 class PlatformOAuthClient(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """The OAuth client a provider's mailboxes sign in with, saved by a platform admin
-    (Platform → Google APIs, Platform → Microsoft Entra): it replaces GOOGLE_OAUTH_* or
+    (Platform → Settings → Google APIs or Microsoft Entra): it replaces GOOGLE_OAUTH_* or
     MICROSOFT_OAUTH_* from the environment. Platform-wide, one row per provider at most;
     the secret is encrypted and never returned."""
 

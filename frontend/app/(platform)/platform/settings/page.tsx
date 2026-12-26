@@ -1,11 +1,14 @@
 "use client";
 
+import { ChevronRight } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { CodeValue } from "@/components/common";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Field, FormMessage } from "@/components/form";
+import { ProviderLogo } from "@/components/inbox/provider-logos";
 import { RequirePlatformAdmin } from "@/components/require-platform-admin";
 import { ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -287,6 +290,49 @@ function InboxFairyAiCard() {
   );
 }
 
+// Pages of their own, for their setup steps.
+const SIGN_IN_PAGES = [
+  {
+    provider: "google",
+    title: "Google APIs",
+    text: "The OAuth client Gmail and Google Workspace mailboxes sign in with.",
+  },
+  {
+    provider: "microsoft",
+    title: "Microsoft Entra",
+    text: "The app Outlook and Microsoft 365 mailboxes sign in with.",
+  },
+];
+
+function MailboxSignInCard() {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Mailbox sign-in</CardTitle>
+        <CardDescription>
+          The Google and Microsoft apps customers&apos; mailboxes sign in with, and how to set them up.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3 sm:grid-cols-2">
+        {SIGN_IN_PAGES.map(({ provider, title, text }) => (
+          <Link
+            key={provider}
+            href={`/platform/settings/${provider}`}
+            className="flex items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-muted"
+          >
+            <ProviderLogo provider={provider} className="size-6 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">{title}</span>
+              <span className="block text-xs text-muted-foreground">{text}</span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          </Link>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 function PlatformSettingsPage() {
   const settings = useApi<ReportingAddressSettings>("/platform/reporting-address");
   return (
@@ -301,6 +347,7 @@ function PlatformSettingsPage() {
           <ReportingAddressCard data={settings.data} onSaved={settings.reload} />
         )}
         <InboxFairyAiCard />
+        <MailboxSignInCard />
       </div>
     </>
   );
