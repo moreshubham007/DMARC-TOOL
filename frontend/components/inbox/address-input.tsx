@@ -7,6 +7,8 @@ import { useApi } from "@/hooks/use-api";
 import type { MailAddress } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { Avatar } from "./colors";
+
 export interface Recipient {
   name: string | null;
   address: string;
@@ -83,10 +85,11 @@ export function AddressInput({
               key={`${r.address}:${i}`}
               title={r.address}
               className={cn(
-                "inline-flex max-w-full items-center gap-0.5 rounded-full bg-muted py-0.5 pr-0.5 pl-2 text-xs",
+                "inline-flex max-w-full items-center gap-1 rounded-full bg-accent py-0.5 pr-1 pl-0.5 text-xs",
                 bad && "bg-destructive/10 text-destructive line-through",
               )}
             >
+              <Avatar name={r.name || r.address} address={r.address} className="size-5 text-[0.625rem]" />
               <span className="truncate">{r.name || r.address}</span>
               {bad && <span className="sr-only"> (not an email address)</span>}
               <button
@@ -148,7 +151,7 @@ export function AddressInput({
           id={listId}
           role="listbox"
           aria-label={`Suggestions for ${label}`}
-          className="absolute top-full left-0 z-50 mt-1 w-full max-w-sm rounded-md border bg-popover p-1 text-sm shadow-md"
+          className="absolute top-full left-0 z-50 mt-1 w-full max-w-sm rounded-xl border bg-popover p-1 text-sm shadow-lg"
         >
           {options.map((c, i) => (
             <li
@@ -160,10 +163,13 @@ export function AddressInput({
                 e.preventDefault(); // the field keeps its focus
                 add([c]);
               }}
-              className={cn("cursor-pointer rounded-sm px-2 py-1.5", i === current && "bg-accent")}
+              className={cn("flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5", i === current && "bg-accent")}
             >
-              <span className="block truncate">{c.name || c.address}</span>
-              {c.name && <span className="block truncate text-xs text-muted-foreground">{c.address}</span>}
+              <Avatar name={c.name || c.address} address={c.address} className="size-7 text-xs" />
+              <span className="min-w-0">
+                <span className="block truncate">{c.name || c.address}</span>
+                {c.name && <span className="block truncate text-xs text-muted-foreground">{c.address}</span>}
+              </span>
             </li>
           ))}
         </ul>

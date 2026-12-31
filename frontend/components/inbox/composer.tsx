@@ -1,6 +1,18 @@
 "use client";
 
-import { ChevronDown, Paperclip, Send, Signature, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  Forward,
+  type LucideIcon,
+  MailPlus,
+  Paperclip,
+  Reply,
+  ReplyAll,
+  Send,
+  Signature,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -34,6 +46,7 @@ import type { MailAddress, Mailbox, MailMessage, MailSignature } from "@/lib/typ
 import { cn } from "@/lib/utils";
 
 import { AddressInput, isAddress, type Recipient } from "./address-input";
+import { Avatar, FileTile, senderColor, tint } from "./colors";
 import { asWritten, MailEditor, useMailEditor } from "./editor";
 import type { Outgoing } from "./outbox";
 import { fullDate, mailboxName } from "./reading-pane";
@@ -45,7 +58,12 @@ const MB = 2 ** 20;
 // The server's caps: Microsoft's API takes 4 MB at most, attachments base64-encoded.
 const LIMIT = 25 * MB;
 const MICROSOFT_LIMIT = 2 * MB;
-const TITLES: Record<ComposeMode, string> = { new: "New email", reply: "Reply", all: "Reply all", forward: "Forward" };
+const TITLES: Record<ComposeMode, [string, LucideIcon]> = {
+  new: ["New email", MailPlus],
+  reply: ["Reply", Reply],
+  all: ["Reply all", ReplyAll],
+  forward: ["Forward", Forward],
+};
 const RE = /^\s*re\s*(\[\d+\])?\s*:/i;
 const FW = /^\s*fwd?\s*(\[\d+\])?\s*:/i;
 
@@ -60,6 +78,17 @@ const people = (list: MailAddress[]): Recipient[] =>
   list.flatMap((a) => (a.address ? [{ name: a.name, address: a.address }] : []));
 const names = (list: MailAddress[]) =>
   list.map((a) => (a.name && a.address ? `${a.name} <${a.address}>` : a.address || a.name)).join("; ");
+
+function FileName({ name, size }: { name: string; size: number | null }) {
+  return (
+    <span className="min-w-0">
+      <span className="block max-w-52 truncate font-medium" title={name}>
+        {name}
+      </span>{" "}
+      {size !== null && <span className="block text-xs text-muted-foreground">{formatBytes(size)}</span>}
+    </span>
+  );
+}
 
 /** What is kept in this browser while writing, until the mail is sent or discarded. Not files. */
 interface Draft {
@@ -276,14 +305,19 @@ export function Composer({
   const addFiles = (list: FileList | null) => list && setFiles((f) => [...f, ...Array.from(list)]);
   const field = (label: string, input: React.ReactNode) => (
     <>
-      <span className="text-muted-foreground">{label}</span>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
       {input}
     </>
   );
+  const [title, TitleIcon] = TITLES[mode];
   return (
     <form
-      aria-label={TITLES[mode]}
+      aria-label={title}
       className="space-y-3 border-b p-4"
+      // A wash of the mailbox's colour, as an open message has its sender's.
+      style={{
+        background: `linear-gradient(${tint(senderColor(box?.email_address ?? ""), 14)}, transparent 10rem)`,
+      }}
       onSubmit={(e) => e.preventDefault()} // Send is a button: Enter in a field doesn't send
       onKeyDownCapture={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -309,9 +343,15 @@ export function Composer({
         addFiles(e.dataTransfer.files);
       }}
     >
+      <p className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+        <span aria-hidden className="flex size-9 items-center justify-center rounded-xl bg-primary/15 text-primary">
+          <TitleIcon className="size-4.5" />
+        </span>
+        {title}
+      </p>
       <div className="flex flex-wrap items-center gap-1">
-        <div className="flex">
-          <Button type="button" size="sm" className="rounded-r-none" onClick={send} disabled={busy} title="Send (Ctrl+Enter)">
+        <div className="mr-1 flex rounded-full shadow-md shadow-primary/25">
+          <Button type="button" size="sm" className="rounded-l-full rounded-r-none pl-3.5" onClick={send} disabled={busy} title="Send (Ctrl+Enter)">
             <Send aria-hidden />
             {busy ? "Scheduling…" : "Send"}
           </Button>
@@ -320,7 +360,7 @@ export function Composer({
               <Button
                 type="button"
                 size="sm"
-                className="rounded-l-none border-l border-l-primary-foreground/30 px-1.5"
+                className="rounded-l-none rounded-r-full border-l border-l-primary-foreground/30 pr-2.5 pl-1.5"
                 disabled={busy}
                 aria-label="Send later"
                 title="Send later"
@@ -369,7 +409,7 @@ export function Composer({
           }}
         />
       </div>
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5 text-sm">
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 rounded-2xl border bg-card p-3 text-sm">
         {field(
           "From",
           mode === "new" && mailboxes.length > 1 ? (
@@ -386,7 +426,16 @@ export function Composer({
               </SelectContent>
             </Select>
           ) : (
-            <span className="truncate">{box ? mailboxName(box) : message?.mailbox}</span>
+            <span className="flex min-w-0 items-center gap-2">
+              {box && (
+                <Avatar
+                  name={box.display_name ?? box.email_address}
+                  address={box.email_address}
+                  className="size-6 text-[0.6875rem]"
+                />
+              )}
+              <span className="truncate">{box ? mailboxName(box) : message?.mailbox}</span>
+            </span>
           ),
         )}
         {field(
@@ -409,36 +458,40 @@ export function Composer({
         {showBcc && field("Bcc", <AddressInput label="Bcc" value={bcc} onChange={setBcc} />)}
         {field(
           "Subject",
-          <Input aria-label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={998} className="h-8" />,
+          <Input aria-label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={998} className="h-8 font-medium" />,
         )}
       </div>
-      <MailEditor editor={editor} />
+      <MailEditor editor={editor} className={cn(mode === "new" && "[&_.mail-editor]:min-h-52")} />
       {(originals.length > 0 || files.length > 0) && (
         <ul aria-label="Attachments" className="flex flex-wrap gap-2 text-sm">
           {originals.map((a) => (
             <li key={a.part}>
-              <label className="flex items-center gap-1.5 rounded-md border px-2 py-1">
+              <label
+                className={cn(
+                  "flex cursor-pointer items-center gap-2.5 rounded-xl border bg-card p-2 pr-3",
+                  left.includes(a.part) && "opacity-60",
+                )}
+              >
                 <input
                   type="checkbox"
                   className="accent-primary"
                   checked={!left.includes(a.part)}
                   onChange={(e) => setLeft(e.target.checked ? left.filter((p) => p !== a.part) : [...left, a.part])}
                 />
-                {a.filename ?? "Attachment"}
-                {a.size !== null && <span className="text-muted-foreground">{formatBytes(a.size)}</span>}
+                <FileTile type={a.content_type} />
+                <FileName name={a.filename ?? "Attachment"} size={a.size} />
               </label>
             </li>
           ))}
           {files.map((f, i) => (
-            <li key={`${f.name}:${i}`} className="flex items-center gap-1.5 rounded-md border py-1 pr-1 pl-2">
-              <Paperclip className="size-3.5 text-muted-foreground" aria-hidden />
-              {f.name}
-              <span className="text-muted-foreground">{formatBytes(f.size)}</span>
+            <li key={`${f.name}:${i}`} className="flex items-center gap-2.5 rounded-xl border bg-card p-2">
+              <FileTile type={f.type} />
+              <FileName name={f.name} size={f.size} />
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="size-6"
+                className="size-6 rounded-full"
                 aria-label={`Remove ${f.name}`}
                 onClick={() => setFiles(files.filter((_, j) => j !== i))}
               >
@@ -454,7 +507,7 @@ export function Composer({
       {message && (
         <details className="text-sm">
           <summary className="cursor-pointer text-muted-foreground">Original message</summary>
-          <div className="mt-2 max-h-60 overflow-y-auto rounded-md border bg-muted/40 p-3 text-xs break-words whitespace-pre-wrap">
+          <div className="mt-2 max-h-60 overflow-y-auto rounded-xl border bg-muted/40 p-3 text-xs break-words whitespace-pre-wrap">
             {[
               `From: ${names([{ name: message.from_name, address: message.from_address }])}`,
               `Sent: ${fullDate(message.sent_at ?? message.received_at)}`,

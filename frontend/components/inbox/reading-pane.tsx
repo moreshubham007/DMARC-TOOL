@@ -4,13 +4,7 @@ import {
   ArrowLeft,
   ChevronUp,
   Download,
-  File,
-  FileArchive,
-  FileSpreadsheet,
-  FileText,
   Forward,
-  ImageIcon,
-  type LucideIcon,
   MoreHorizontal,
   Reply,
   ReplyAll,
@@ -35,7 +29,7 @@ import { formatBytes } from "@/lib/format";
 import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients, MailSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { AiLabelBadge, Avatar, senderColor, tint } from "./colors";
+import { AiLabelBadge, Avatar, FileTile, senderColor, tint } from "./colors";
 import type { ComposeMode } from "./composer";
 import type { ActionChoice, ActionEntry } from "./mail-actions";
 
@@ -98,19 +92,8 @@ function Recipients({ label, list }: { label: string; list: MailAddress[] }) {
   );
 }
 
-/** An attachment's icon and colour, by its content type. */
-function fileLook(type: string): [LucideIcon, string] {
-  if (type.startsWith("image/")) return [ImageIcon, "var(--metric-pink)"];
-  if (/sheet|excel|csv/.test(type)) return [FileSpreadsheet, "var(--metric-teal)"];
-  if (type.includes("pdf")) return [FileText, "var(--status-critical)"];
-  if (/word|^text\//.test(type)) return [FileText, "var(--metric-blue)"];
-  if (/zip|compressed|x-tar/.test(type)) return [FileArchive, "var(--status-warning)"];
-  return [File, "var(--series-pass)"];
-}
-
 function AttachmentButton({ messageId, attachment }: { messageId: string; attachment: MailAttachment }) {
   const [busy, setBusy] = useState(false);
-  const [Icon, color] = fileLook(attachment.content_type);
 
   async function download() {
     setBusy(true);
@@ -142,13 +125,7 @@ function AttachmentButton({ messageId, attachment }: { messageId: string; attach
       disabled={busy}
       onClick={() => void download()}
     >
-      <span
-        aria-hidden
-        className="flex size-9 shrink-0 items-center justify-center rounded-lg"
-        style={{ background: tint(color), color }}
-      >
-        <Icon className="size-4.5" />
-      </span>
+      <FileTile type={attachment.content_type} />
       <span className="min-w-0">
         <span className="block max-w-52 truncate" title={attachment.filename ?? undefined}>
           {attachment.filename ?? "Attachment"}

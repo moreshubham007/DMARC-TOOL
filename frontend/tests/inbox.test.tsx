@@ -508,7 +508,7 @@ describe("master inbox", () => {
     const pane = await screen.findByRole("article", { name: "Message" });
     await user.click(await within(pane).findByRole("button", { name: "Reply all" }));
     const form = screen.getByRole("form", { name: "Reply all" });
-    expect(form).toHaveTextContent("FromSales <sales@acme.example>");
+    expect(form).toHaveTextContent("Sales <sales@acme.example>");
     expect(within(form).getByRole("button", { name: "Remove Priya Patel" })).toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Remove Ben" })).toBeInTheDocument();
     expect(within(form).getByRole("textbox", { name: "Subject" })).toHaveValue("Re: Invoice 42");
@@ -631,7 +631,8 @@ describe("master inbox", () => {
     const [first, second, third] = within(view).getAllByRole("listitem");
     expect(first).toHaveTextContent(", 08:00");
     expect(first).toHaveTextContent("From Sales to ben@client.example");
-    expect(second).toHaveTextContent("Not sentReconnect the mailbox.");
+    expect(second).toHaveTextContent("Not sent");
+    expect(second).toHaveTextContent("Reconnect the mailbox.");
     expect(within(third).queryByRole("button", { name: "Send now" })).not.toBeInTheDocument(); // it went out
 
     await user.click(within(second).getByRole("button", { name: "Send now" }));
@@ -802,7 +803,7 @@ describe("master inbox", () => {
     await user.click(within(form).getByRole("button", { name: "Send" }));
     expect(await screen.findAllByText("Attachments can be 2 MB in all from this mailbox.")).toHaveLength(2);
     await user.click(within(form).getByRole("button", { name: "Remove big.bin" }));
-    expect(within(form).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt5 B");
+    expect(within(form).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt 5 B");
     expect(sends(server)).toEqual([]);
 
     // Undo brings all of it back, the file and the mailbox too.
@@ -812,7 +813,7 @@ describe("master inbox", () => {
     await undoTimePasses();
     expect(sends(server)).toEqual([]);
     const again = await screen.findByRole("form", { name: "New email" });
-    expect(within(again).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt5 B");
+    expect(within(again).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt 5 B");
     expect(again).toHaveTextContent("Support <support@acme.example>");
 
     await user.click(within(again).getByRole("button", { name: "Send" }));

@@ -48,7 +48,7 @@ export function useMailEditor({
         role: "textbox",
         "aria-multiline": "true",
         "aria-label": label,
-        class: "mail-editor min-h-40 px-3 py-2 text-sm outline-none",
+        class: "mail-editor min-h-40 px-4 py-3 text-sm outline-none",
       },
     },
   });
@@ -62,7 +62,7 @@ function linkTo(typed: string): string {
 
 export function MailEditor({ editor, className }: { editor: Editor | null; className?: string }) {
   // Ribbon mounts with the editor: useEditorState keeps the editor it started with until a transaction.
-  if (!editor) return <div className={cn("min-h-52 rounded-md border", className)} />;
+  if (!editor) return <div className={cn("min-h-52 rounded-2xl border bg-card", className)} />;
   return <Ribbon editor={editor} className={className} />;
 }
 
@@ -97,6 +97,7 @@ function Ribbon({ editor, className }: { editor: Editor; className?: string }) {
       type="button"
       variant="ghost"
       size="icon-sm"
+      className="aria-pressed:bg-primary/15 aria-pressed:text-primary"
       aria-label={label}
       title={keys ? `${label} (${keys})` : label}
       aria-pressed={pressed}
@@ -108,7 +109,7 @@ function Ribbon({ editor, className }: { editor: Editor; className?: string }) {
   );
   return (
     <div
-      className={cn("rounded-md border focus-within:border-ring", className)}
+      className={cn("overflow-hidden rounded-2xl border bg-card transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20", className)}
       onKeyDownCapture={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
           e.preventDefault(); // the browser's search box otherwise
@@ -116,7 +117,7 @@ function Ribbon({ editor, className }: { editor: Editor; className?: string }) {
         }
       }}
     >
-      <div role="group" aria-label="Formatting" className="flex flex-wrap items-center gap-0.5 border-b p-1">
+      <div role="group" aria-label="Formatting" className="flex flex-wrap items-center gap-0.5 border-b bg-muted/50 p-1.5">
         {button("Bold", "Ctrl+B", Bold, marks.bold, () => editor.chain().focus().toggleBold().run())}
         {button("Italic", "Ctrl+I", Italic, marks.italic, () => editor.chain().focus().toggleItalic().run())}
         {button("Underline", "Ctrl+U", Underline, marks.underline, () => editor.chain().focus().toggleUnderline().run())}

@@ -1,3 +1,5 @@
+import { File, FileArchive, FileSpreadsheet, FileText, ImageIcon, type LucideIcon } from "lucide-react";
+
 import { Badge } from "@/components/ui/badge";
 import { AI_LABELS } from "@/lib/format";
 import type { AiLabel } from "@/lib/types";
@@ -56,6 +58,29 @@ export function Avatar({ name, address, className }: { name: string; address: st
       style={{ background: `linear-gradient(135deg, ${tint(color, 36)}, ${tint(color, 14)})`, color: `color-mix(in oklab, ${color} 65%, var(--foreground))` }}
     >
       {initials(name)}
+    </span>
+  );
+}
+
+/** An attachment's icon and colour, by its content type. */
+function fileLook(type: string): [LucideIcon, string] {
+  if (type.startsWith("image/")) return [ImageIcon, "var(--metric-pink)"];
+  if (/sheet|excel|csv/.test(type)) return [FileSpreadsheet, "var(--metric-teal)"];
+  if (type.includes("pdf")) return [FileText, "var(--status-critical)"];
+  if (/word|^text\//.test(type)) return [FileText, "var(--metric-blue)"];
+  if (/zip|compressed|x-tar/.test(type)) return [FileArchive, "var(--status-warning)"];
+  return [File, "var(--series-pass)"];
+}
+
+export function FileTile({ type }: { type: string }) {
+  const [Icon, color] = fileLook(type);
+  return (
+    <span
+      aria-hidden
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg"
+      style={{ background: tint(color), color }}
+    >
+      <Icon className="size-4.5" />
     </span>
   );
 }
