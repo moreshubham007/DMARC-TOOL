@@ -78,7 +78,7 @@ function InboxPage() {
   const labelParam = params.get("label") ?? "";
   const label = Object.hasOwn(AI_LABELS, labelParam) ? (labelParam as AiLabel) : null;
   const sortParam = params.get("sort") ?? "";
-  const sort: Sort = sortParam !== "date" && Object.hasOwn(SORTS, sortParam) ? (sortParam as Sort) : "date";
+  const sort: Sort = Object.hasOwn(SORTS, sortParam) && (q || sortParam !== "relevance") ? (sortParam as Sort) : "date";
   const ascending = params.get("order") === "asc";
   const openId = params.get("message");
 

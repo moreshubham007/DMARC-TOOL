@@ -26,6 +26,7 @@ from sqlalchemy import (
     cast,
     column,
     func,
+    literal,
     or_,
     select,
     true,
@@ -89,6 +90,10 @@ logger = logging.getLogger(__name__)
 # A download fetches the whole message again (attachments are not stored), up to this size.
 DOWNLOAD_LIMIT = 50 * 1024 * 1024
 MAX_SEARCH_TERMS = 8
+# How alike a word must be to count as a typo, 0 to 1. Low, because swapped letters cost a lot:
+# "invioce" scores 0.375 against "invoice".
+TYPO_SIMILARITY = 0.35
+TYPO_MIN_LENGTH = 4  # shorter words resemble too many others
 SENDS_PER_HOUR = 60  # per mailbox
 ATTACHMENTS_LIMIT = 25 * 2**20  # in all, per message
 # shortcut: Graph takes a request of 4 MB at most, and counts MIME base64-encoded, so
@@ -112,8 +117,8 @@ DESTINATIONS = {  # the role of the folder an action moves mail to; "move" names
 TO_PREVIEW = 3  # To addresses in a list row
 PARTICIPANTS_SHOWN = 5  # senders in a conversation's row
 THREAD_SHOWN = 50  # a conversation's newest messages, in the reading pane
-Sort = Literal["date", "from", "subject", "size"]
-SORTS: dict[str, Any] = {
+Sort = Literal["date", "from", "subject", "size", "relevance"]
+SORTS: dict[str, Any] = {  # relevance depends on the search: see list_messages
     "date": InboxMessage.received_at,
     "from": func.lower(func.coalesce(InboxMessage.from_name, InboxMessage.from_address, "")),
     "subject": func.lower(func.coalesce(InboxMessage.subject, "")),
@@ -237,10 +242,36 @@ def request_sync(db: Session, ctx: OrgContext, limiter: RateLimiter) -> list[uui
     return claim_due_accounts(db, only=granted_accounts(db, ctx))
 
 
+def _search_terms(text: str) -> list[str]:
+    terms = [t for t in (w.strip("@.+-_") for w in _TERM.findall(text.lower())) if t]
+    return terms[:MAX_SEARCH_TERMS]
+
+
 def search_query(text: str) -> str | None:
     """Every word typed as a prefix (to_tsquery syntax), so "inv" finds "invoice"."""
-    terms = [t for t in (w.strip("@.+-_") for w in _TERM.findall(text.lower())) if t]
-    return " & ".join(f"'{t}':*" for t in terms[:MAX_SEARCH_TERMS]) or None
+    return " & ".join(f"'{t}':*" for t in _search_terms(text)) or None
+
+
+def _matches(query: str) -> ColumnElement[bool]:
+    return InboxMessage.search.op("@@", is_comparison=True)(func.to_tsquery("simple", query))
+
+
+def _typo_filters(text: str) -> list[ColumnElement[bool]]:
+    """Each word as typed, or one like it in the subject or sender. Empty if no word can be a
+    typo: numbers and addresses must match, or invoice 4521 would find 4522."""
+    terms = _search_terms(text)
+    typos = {t for t in terms if t.isalpha() and len(t) >= TYPO_MIN_LENGTH}
+    if not typos:
+        return []
+    return [
+        or_(
+            _matches(f"'{t}':*"),
+            literal(t).op("<%", is_comparison=True)(InboxMessage.search_fuzzy),
+        )
+        if t in typos
+        else _matches(f"'{t}':*")
+        for t in terms
+    ]
 
 
 def list_folders(db: Session, ctx: OrgContext) -> list[FolderOut]:
@@ -321,6 +352,9 @@ def list_messages(
 
     With `conversations`, each conversation's messages in a folder show as its newest, read
     once all are, with the count and senders of the whole conversation in the mailbox.
+
+    A search that finds nothing is tried again allowing for typos. By relevance, the best
+    match comes first; without a search, that is by date.
     """
     granted = granted_accounts(db, ctx)
     filters = [
@@ -354,11 +388,35 @@ def list_messages(
         filters.append(func.jsonb_array_length(InboxMessage.attachments) > 0)
     if label is not None:
         filters.append(InboxMessage.ai_label == label)
-    if q and (query := search_query(q)):
-        filters.append(InboxMessage.search.op("@@")(func.to_tsquery("simple", query)))
-    total = db.scalar(select(func.count()).select_from(InboxMessage).where(*filters)) or 0
+    query = search_query(q) if q else None
+    if sort == "relevance" and not query:
+        sort = "date"
+
+    def count(*where: ColumnElement[bool]) -> int:
+        return db.scalar(select(func.count()).select_from(InboxMessage).where(*where)) or 0
+
+    if q and query:
+        exact = [*filters, _matches(query)]
+        relevance: Any = func.ts_rank(InboxMessage.search, func.to_tsquery("simple", query))
+        total = count(*exact)
+        if total == 0 and (typos := _typo_filters(q)):
+            # What <% compares with, for this transaction only
+            db.execute(
+                select(
+                    func.set_config(
+                        "pg_trgm.word_similarity_threshold", str(TYPO_SIMILARITY), true()
+                    )
+                )
+            )
+            filters += typos
+            relevance = func.word_similarity(q, InboxMessage.search_fuzzy)
+            total = count(*filters)
+        else:
+            filters = exact
+    else:
+        total = count(*filters)
     after = _cursor(cursor, sort)
-    key = SORTS[sort]
+    key = relevance if sort == "relevance" else SORTS[sort]
     order = [key.asc() if ascending else key.desc()]
     if sort != "date":
         order.append(InboxMessage.received_at.desc())

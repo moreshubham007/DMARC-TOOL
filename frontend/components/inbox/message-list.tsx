@@ -43,7 +43,7 @@ import { cn } from "@/lib/utils";
 import type { Density } from "./layout";
 import type { ActionChoice } from "./mail-actions";
 
-export type Sort = "date" | "from" | "subject" | "size";
+export type Sort = "date" | "from" | "subject" | "size" | "relevance";
 export type Filter = "all" | "unread" | "flagged" | "attachments";
 export type FlagChange = Partial<Pick<MailSummary, "seen" | "flagged" | "answered" | "forwarded">>;
 type Query = Record<string, string | null>;
@@ -54,6 +54,7 @@ export const SORTS: Record<Sort, [string, string, string]> = {
   from: ["From", "Z on top", "A on top"],
   subject: ["Subject", "Z on top", "A on top"],
   size: ["Size", "Largest on top", "Smallest on top"],
+  relevance: ["Best match", "Best on top", "Worst on top"], // only for a search
 };
 const FILTERS: [Filter, string][] = [
   ["all", "All"],
@@ -232,7 +233,17 @@ export function dateGroup(iso: string, now = new Date()): string {
   return months === 1 ? "Last month" : "Older";
 }
 
-function SortMenu({ sort, ascending, onSort }: { sort: Sort; ascending: boolean; onSort: (sort: Sort, ascending: boolean) => void }) {
+function SortMenu({
+  sort,
+  ascending,
+  onSort,
+  searching,
+}: {
+  sort: Sort;
+  ascending: boolean;
+  onSort: (sort: Sort, ascending: boolean) => void;
+  searching: boolean;
+}) {
   const [name, desc, asc] = SORTS[sort];
   return (
     <DropdownMenu>
@@ -246,7 +257,7 @@ function SortMenu({ sort, ascending, onSort }: { sort: Sort; ascending: boolean;
         <DropdownMenuLabel>Sort by</DropdownMenuLabel>
         {/* Names start A to Z, as in Outlook; dates and sizes start with the newest and largest. */}
         <DropdownMenuRadioGroup value={sort} onValueChange={(v) => onSort(v as Sort, v === "from" || v === "subject")}>
-          {(Object.keys(SORTS) as Sort[]).map((s) => (
+          {(Object.keys(SORTS) as Sort[]).filter((s) => searching || s !== "relevance").map((s) => (
             <DropdownMenuRadioItem key={s} value={s}>
               {SORTS[s][0]}
             </DropdownMenuRadioItem>
@@ -490,7 +501,7 @@ export function MessageList({
         {header}
         <div className="flex items-center gap-2">
           <h2 className="min-w-0 flex-1 truncate font-semibold">{title}</h2>
-          <SortMenu sort={sort} ascending={ascending} onSort={onSort} />
+          <SortMenu sort={sort} ascending={ascending} onSort={onSort} searching={searching} />
         </div>
         <div className="flex flex-wrap items-center gap-1">
           <div role="group" aria-label="Show" className="flex flex-wrap gap-1">

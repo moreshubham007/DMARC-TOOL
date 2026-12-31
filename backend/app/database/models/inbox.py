@@ -132,6 +132,9 @@ class InboxFolder(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     reconciled_at: Mapped[datetime | None]
 
 
+_FILENAMES = "jsonb_path_query_array(attachments, '$[*].filename ? (@ != null)')"
+
+
 class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     __tablename__ = "inbox_messages"
     __table_args__ = (
@@ -147,6 +150,12 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
         Index("ix_inbox_messages_folder_id_received_at", "folder_id", "received_at"),
         Index("ix_inbox_messages_account_id_thread_key", "account_id", "thread_key"),
         Index("ix_inbox_messages_search", "search", postgresql_using="gin"),
+        Index(
+            "ix_inbox_messages_search_fuzzy",
+            "search_fuzzy",
+            postgresql_using="gin",
+            postgresql_ops={"search_fuzzy": "gin_trgm_ops"},
+        ),
     )
 
     account_id: Mapped[uuid.UUID]
@@ -181,12 +190,32 @@ class InboxMessage(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     ai_summary: Mapped[str | None] = mapped_column(String(300))
     ai_label: Mapped[AiLabel | None] = mapped_column(str_enum(AiLabel, "ai_label"))
     ai_summarized_at: Mapped[datetime | None]
+    # Weighted for ts_rank: subject, then sender, then To, Cc and file names, then the text.
     search: Mapped[Any] = mapped_column(
         TSVECTOR,
         Computed(
-            "to_tsvector('simple'::regconfig, coalesce(subject, '') || ' ' || "
-            "coalesce(from_name, '') || ' ' || coalesce(from_address, '') || ' ' || "
-            "coalesce(body_text, ''))",
+            "setweight(to_tsvector('simple'::regconfig, coalesce(subject, '')), 'A') || "
+            "setweight(to_tsvector('simple'::regconfig, "
+            "coalesce(from_name, '') || ' ' || coalesce(from_address, '')), 'B') || "
+            "setweight(jsonb_to_tsvector("
+            "'simple'::regconfig, to_addresses, '[\"string\"]'), 'C') || "
+            "setweight(jsonb_to_tsvector("
+            "'simple'::regconfig, cc_addresses, '[\"string\"]'), 'C') || "
+            "setweight(jsonb_to_tsvector("
+            f"'simple'::regconfig, {_FILENAMES}, '[\"string\"]'), 'C') || "
+            # Again in words: PostgreSQL reads "q3-report_final.pdf" as one.
+            "setweight(to_tsvector('simple'::regconfig, "
+            f"translate({_FILENAMES}::text, '._-', '   ')), 'C') || "
+            "to_tsvector('simple'::regconfig, coalesce(body_text, ''))",
+            persisted=True,
+        ),
+    )
+    # The subject and sender, for searches with typos (pg_trgm)
+    search_fuzzy: Mapped[str] = mapped_column(
+        Text,
+        Computed(
+            "coalesce(subject, '') || ' ' || coalesce(from_name, '') || ' ' || "
+            "coalesce(from_address, '')",
             persisted=True,
         ),
     )

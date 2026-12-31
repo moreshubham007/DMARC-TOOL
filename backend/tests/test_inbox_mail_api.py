@@ -273,6 +273,51 @@ def test_folders_lists_search_and_filters(setup: Setup) -> None:
     assert missing.status_code == 404
 
 
+def test_search_covers_recipients_and_file_names(setup: Setup) -> None:
+    with setup.api.sessions() as db:
+        meeting = db.get(InboxMessage, uuid.UUID(setup.ids["meeting"]))
+        assert meeting is not None
+        meeting.cc_addresses = [{"name": "Priya Shah", "address": "priya@partner.example"}]
+        meeting.attachments = [
+            {"part": "2", "filename": "Q3-Budget_final.pdf", "content_type": "x/y", "size": 1},
+            {"part": "3", "filename": None, "content_type": "x/y", "size": 1},
+        ]
+        db.commit()
+    assert setup.subjects(q="sales@acme.example") == ["Invoice 42"]  # To
+    assert setup.subjects(q="fä.pdf") == ["Invoice 42"]
+    for q in ("priya", "priya@partner.example", "budget", "final", "q3-budget_final.pdf"):
+        assert setup.subjects(q=q) == ["Meeting on Monday"], q
+    assert setup.subjects(q="null") == []  # a file without a name
+
+
+def test_a_search_without_results_allows_for_typos(setup: Setup) -> None:
+    assert setup.subjects(q="invioce") == ["Invoice 42"]
+    assert setup.subjects(q="meetting client") == ["Meeting on Monday"]
+    assert setup.subjects(q="invioce", folder_id=setup.ids["sent"]) == ["Re: Invoice 42"]
+    assert setup.subjects(q="invioce", sort="relevance") == ["Invoice 42"]
+    assert setup.subjects(q="invioce 43") == []  # numbers must match
+    assert setup.subjects(q="zebra") == []
+    other = setup.api.signup("owner@other.example", "Other")
+    assert setup.subjects(other, q="invioce", scope="all") == []
+
+
+def test_a_search_sorts_by_relevance(setup: Setup) -> None:
+    with setup.api.sessions() as db:
+        db.execute(
+            update(InboxMessage)
+            .where(InboxMessage.id == uuid.UUID(setup.ids["hello"]))
+            .values(body_text="The invoice is late")
+        )
+        db.commit()
+    assert setup.subjects(q="invoice") == ["Hello again", "Invoice 42"]  # by date
+    best = {"q": "invoice", "sort": "relevance"}
+    assert setup.subjects(**best) == ["Invoice 42", "Hello again"]  # the subject counts most
+    assert setup.subjects(**best, page_size=1, cursor="1") == ["Hello again"]
+    assert setup.subjects(**best, conversations="true") == ["Invoice 42", "Hello again"]
+    # Without a search: by date
+    assert setup.subjects(sort="relevance") == setup.subjects()
+
+
 def test_the_list_sorts_widens_to_every_folder_and_continues_after_the_last_row(
     setup: Setup,
 ) -> None:

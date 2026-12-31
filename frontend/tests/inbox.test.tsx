@@ -330,6 +330,21 @@ describe("master inbox", () => {
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?sort=from&order=asc", { scroll: false });
   });
 
+  it("sorts by best match only while searching", async () => {
+    resetNavigation("/inbox", "q=invoice&sort=relevance");
+    const server = inboxApi();
+    const { unmount } = renderWithAuth(<InboxPage />);
+    expect(await screen.findByRole("button", { name: "Sort by best match, best on top" })).toBeInTheDocument();
+    expect(server.calls.find((c) => c.path === "/inbox/messages")?.query.get("sort")).toBe("relevance");
+    unmount();
+
+    resetNavigation("/inbox", "sort=relevance");
+    renderWithAuth(<InboxPage />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Sort by date, newest on top" }));
+    expect(await screen.findByRole("menuitemradio", { name: "Size" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitemradio", { name: "Best match" })).not.toBeInTheDocument();
+  });
+
   it("shows a reply's AI label and summary, and filters by label", async () => {
     resetNavigation("/inbox", "label=meeting_request&message=msg1");
     const server = inboxApi(

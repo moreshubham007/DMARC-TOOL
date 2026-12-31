@@ -2726,3 +2726,18 @@ organization lets only its admin approve apps had no way to ask for that approva
 - Browser, with a throwaway platform admin (deleted afterwards): the card's two links open
   the moved pages with Settings highlighted, the old address shows the 404 page, and the
   card looks right in light and dark. Next.js reported no errors or compile issues.
+
+## Additional: inbox search covers recipients and file names, typos and best match (2026-12-31)
+
+- **What is searched** (`inbox_messages.search`): also To and Cc names and addresses, and
+  attachment file names, both whole and split into words ("q3-report_final.pdf" is found by
+  "final"). Attachment contents are not searched.
+- **Typos**: a search that finds nothing is tried again with `pg_trgm`, on the subject and
+  sender only (`search_fuzzy`). Words under 4 letters, numbers and addresses must still match.
+  The threshold is 0.35, because swapped letters score low, so loosely similar words can show.
+- **Best match**: `sort=relevance` (`ts_rank`), offered in the sort menu while searching. The
+  subject counts most, then the sender, then To, Cc and file names, then the text. Date stays
+  the default.
+- **Migration `8e1f4c7a2b90`** enables `pg_trgm` and rebuilds the search columns, which locks
+  `inbox_messages` meanwhile: 11 s for 10,000 made-up messages on a busy dev machine. Deploy
+  at a quiet time.
