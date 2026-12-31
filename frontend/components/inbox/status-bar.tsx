@@ -37,7 +37,8 @@ export function StatusBar({
             : [CheckCircle2, "All mailboxes up to date"];
 
   return (
-    <div className="flex items-center gap-3 border-t px-3 py-1 text-xs text-muted-foreground">
+    // The right padding keeps the text clear of the support button.
+    <div className="flex items-center gap-3 border-t px-3 py-1 text-xs md:pr-10 text-muted-foreground">
       <span className="flex-1 truncate">
         {items !== null && `Items: ${items.toLocaleString("en-GB")}`}
         {items !== null && unread !== null && ` · Unread: ${unread.toLocaleString("en-GB")}`}

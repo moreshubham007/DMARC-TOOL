@@ -28,7 +28,7 @@ import { SignaturesDialog } from "@/components/inbox/signatures";
 import { Splitter } from "@/components/inbox/splitter";
 import { StatusBar } from "@/components/inbox/status-bar";
 import { Toolbar } from "@/components/inbox/toolbar";
-import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
+import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import {
@@ -422,9 +422,8 @@ function InboxPage() {
       <Link href="/inbox/accounts">Mailboxes</Link>
     </Button>
   );
-  const header = (
-    <PageHeader title="Master inbox" description="Mail from every mailbox you can read, in one place." actions={manageLink} />
-  );
+  // Not shown, to leave the room to the mail; the navigation names the page and links to Mailboxes.
+  const header = <h1 className="sr-only">Master inbox</h1>;
 
   if (mailboxes.error) return (<>{header}<ErrorState error={mailboxes.error} onRetry={mailboxes.reload} /></>);
   if (!mailboxes.data) return (<>{header}<LoadingState /></>);
@@ -538,7 +537,7 @@ function InboxPage() {
     <>
       {header}
       <div
-        className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-xs md:h-[calc(100dvh-13rem)] md:min-h-[32rem]"
+        className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-xs md:h-[calc(100dvh-7rem)] md:min-h-[32rem]"
         style={
           {
             "--folder-width": px(layout.folderWidth, FOLDER_WIDTH),
