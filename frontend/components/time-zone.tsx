@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Globe } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -168,7 +168,8 @@ export function ZoneButton({
       className="min-w-0 flex-1 justify-between font-normal"
       onClick={() => onOpen(!open)}
     >
-      <span className="truncate">
+      <Globe className="text-(--metric-teal)" aria-hidden />
+      <span className="flex-1 truncate text-left">
         {zoneName(zone)}
         {zone === home && ", yours"}
       </span>
@@ -213,7 +214,7 @@ export function ZoneList({ home, zone, onPick }: { home: string; zone: string; o
               aria-pressed={id === zone}
               onClick={() => onPick(id)}
               className={cn(
-                "flex w-full items-center justify-between gap-3 rounded-md px-3 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
                 id === zone && "bg-accent font-medium",
               )}
             >

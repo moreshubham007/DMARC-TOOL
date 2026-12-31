@@ -13,9 +13,9 @@ import { api, ApiError } from "@/lib/api";
 import type { ScheduledMail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { Avatar, tint } from "./colors";
+import { Avatar, TitleIcon } from "./colors";
 import { FairyMail } from "./fairy-mail";
-import { dateIn, sendTimes, TimeDialog } from "./time-dialog";
+import { dateIn, DayLeaf, sendTimes, TimeDialog } from "./time-dialog";
 
 const PROBLEMS: Partial<Record<ScheduledMail["status"], string>> = {
   failed: "Not sent",
@@ -23,24 +23,6 @@ const PROBLEMS: Partial<Record<ScheduledMail["status"], string>> = {
   partly: "Not sent to everyone",
 };
 export const hasProblem = (mail: ScheduledMail) => mail.status in PROBLEMS;
-
-/** The day it goes out, as a page of a calendar. */
-function DayLeaf({ at, zone, color }: { at: Date; zone: string; color: string }) {
-  const part = (options: Intl.DateTimeFormatOptions) => at.toLocaleDateString("en-GB", { ...options, timeZone: zone });
-  return (
-    <span
-      aria-hidden
-      className="flex w-14 shrink-0 flex-col overflow-hidden rounded-xl border bg-card text-center shadow-xs"
-      style={{ borderColor: tint(color, 40) }}
-    >
-      <span className="py-0.5 text-[0.6875rem] font-semibold uppercase" style={{ background: tint(color, 24) }}>
-        {part({ month: "short" })}
-      </span>
-      <span className="pt-0.5 text-xl leading-tight font-semibold tabular-nums">{part({ day: "numeric" })}</span>
-      <span className="pb-1 text-[0.6875rem] leading-tight text-muted-foreground">{part({ weekday: "short" })}</span>
-    </span>
-  );
-}
 
 /** The user's own mail waiting to go out, and what couldn't. */
 export function ScheduledView({ scheduled, header }: { scheduled: ApiState<ScheduledMail[]>; header: React.ReactNode }) {
@@ -67,13 +49,7 @@ export function ScheduledView({ scheduled, header }: { scheduled: ApiState<Sched
     <section aria-label="Scheduled" className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
       {header}
       <div className="flex items-center gap-2.5">
-        <span
-          aria-hidden
-          className="flex size-9 items-center justify-center rounded-xl text-(--metric-teal)"
-          style={{ background: tint("var(--metric-teal)") }}
-        >
-          <CalendarClock className="size-4.5" />
-        </span>
+        <TitleIcon icon={CalendarClock} color="var(--metric-teal)" />
         <h2 className="text-lg font-semibold tracking-tight">Scheduled</h2>
       </div>
       {error ? (

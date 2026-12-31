@@ -46,7 +46,7 @@ import type { MailAddress, Mailbox, MailMessage, MailSignature } from "@/lib/typ
 import { cn } from "@/lib/utils";
 
 import { AddressInput, isAddress, type Recipient } from "./address-input";
-import { Avatar, FileTile, senderColor, tint } from "./colors";
+import { Avatar, FileTile, senderColor, tint, TitleIcon } from "./colors";
 import { asWritten, MailEditor, useMailEditor } from "./editor";
 import type { Outgoing } from "./outbox";
 import { fullDate, mailboxName } from "./reading-pane";
@@ -309,7 +309,7 @@ export function Composer({
       {input}
     </>
   );
-  const [title, TitleIcon] = TITLES[mode];
+  const [title, icon] = TITLES[mode];
   return (
     <form
       aria-label={title}
@@ -344,9 +344,7 @@ export function Composer({
       }}
     >
       <p className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
-        <span aria-hidden className="flex size-9 items-center justify-center rounded-xl bg-primary/15 text-primary">
-          <TitleIcon className="size-4.5" />
-        </span>
+        <TitleIcon icon={icon} color="var(--primary)" />
         {title}
       </p>
       <div className="flex flex-wrap items-center gap-1">

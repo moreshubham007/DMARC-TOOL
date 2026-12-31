@@ -1,5 +1,6 @@
 "use client";
 
+import { Signature } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -22,8 +23,22 @@ import {
 import { api, ApiError } from "@/lib/api";
 import type { Mailbox, MailSignature } from "@/lib/types";
 
+import { Avatar, senderColor, tint, TitleIcon } from "./colors";
 import { MailEditor, useMailEditor } from "./editor";
 import { mailboxName } from "./reading-pane";
+
+function MailboxName({ box }: { box: Mailbox }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <Avatar
+        name={box.display_name ?? box.email_address}
+        address={box.email_address}
+        className="size-6 text-[0.6875rem]"
+      />
+      <span className="truncate">{mailboxName(box)}</span>
+    </span>
+  );
+}
 
 const SIGNATURE_LIMIT = 20 * 1024; // the server's
 
@@ -80,30 +95,37 @@ export function SignaturesDialog({
     }
   }
 
+  const color = senderColor(mailboxes.find((b) => b.id === shown)?.email_address ?? "");
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent
+        className="sm:max-w-xl"
+        style={{ backgroundImage: `linear-gradient(${tint(color, 14)}, transparent 9rem)` }}
+      >
         <DialogHeader>
-          <DialogTitle>Signatures</DialogTitle>
+          <DialogTitle className="flex items-center gap-2.5 text-lg tracking-tight">
+            <TitleIcon icon={Signature} color={color} />
+            Signatures
+          </DialogTitle>
           <DialogDescription>
             Added to the end of mail you write. They are yours: other members have their own.
           </DialogDescription>
         </DialogHeader>
         {mailboxes.length > 1 ? (
           <Select value={shown} onValueChange={show}>
-            <SelectTrigger aria-label="Mailbox" className="w-full">
+            <SelectTrigger aria-label="Mailbox" className="w-full bg-card">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {mailboxes.map((b) => (
                 <SelectItem key={b.id} value={b.id}>
-                  {mailboxName(b)}
+                  <MailboxName box={b} />
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         ) : (
-          <p className="text-sm text-muted-foreground">For {mailboxes[0] && mailboxName(mailboxes[0])}</p>
+          <div className="text-sm">{mailboxes[0] && <MailboxName box={mailboxes[0]} />}</div>
         )}
         <MailEditor editor={editor} />
         <DialogFooter>

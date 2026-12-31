@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, Clock } from "lucide-react";
+import { CalendarClock, CalendarDays, ChevronLeft, ChevronRight, Sunrise } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { cityOf, deviceZone, useTimeZone, ZoneButton, ZoneList } from "@/components/time-zone";
@@ -15,6 +15,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+
+import { tint, TitleIcon } from "./colors";
 
 const MAX_DAYS = 365; // the server takes mail up to a year ahead
 const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
@@ -62,6 +64,31 @@ export const dateIn = (zone: string, at: Date) =>
 const longDay = (day: Date) =>
   day.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
+/** The day it goes out, as a page of a calendar. */
+export function DayLeaf({ at, zone, color }: { at: Date; zone: string; color: string }) {
+  const part = (options: Intl.DateTimeFormatOptions) => at.toLocaleDateString("en-GB", { ...options, timeZone: zone });
+  return (
+    <span
+      aria-hidden
+      className="flex w-14 shrink-0 flex-col overflow-hidden rounded-xl border bg-card text-center shadow-xs"
+      style={{ borderColor: tint(color, 40) }}
+    >
+      <span className="py-0.5 text-[0.6875rem] font-semibold uppercase" style={{ background: tint(color, 24) }}>
+        {part({ month: "short" })}
+      </span>
+      <span className="pt-0.5 text-xl leading-tight font-semibold tabular-nums">{part({ day: "numeric" })}</span>
+      <span className="pb-1 text-[0.6875rem] leading-tight text-muted-foreground">{part({ weekday: "short" })}</span>
+    </span>
+  );
+}
+
+/** A colour for the part of the day a half hour is in: night, morning, afternoon or evening. */
+function partOfDay(slot: string): string {
+  if (slot < "06:00" || slot >= "21:00") return "var(--series-pass)";
+  if (slot < "12:00") return "var(--status-warning)";
+  return slot < "17:00" ? "var(--metric-blue)" : "var(--metric-pink)";
+}
+
 /** A month's calendar and the day's half hours, or any time typed in, in the time zone chosen: the one kept, else the device's, at first. */
 export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (at: Date) => void; onClose: () => void }) {
   const { kept, home, keep } = useTimeZone();
@@ -97,9 +124,11 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
     if (list && slot) list.scrollTop = slot.offsetTop - list.clientHeight / 2 + slot.offsetHeight / 2;
   }
 
+  const color = at && !ok ? "var(--status-critical)" : "var(--metric-teal)";
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
+        style={{ backgroundImage: `linear-gradient(${tint("var(--metric-teal)", 14)}, transparent 10rem)` }}
         className="max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-lg"
         onEscapeKeyDown={(e) => {
           if (!choosing) return;
@@ -121,9 +150,31 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
           }}
         >
           <DialogHeader>
-            <DialogTitle>Schedule send</DialogTitle>
-            <DialogDescription>Choose when it goes out.</DialogDescription>
+            <DialogTitle className="flex items-center gap-2.5 text-lg tracking-tight">
+              <TitleIcon icon={CalendarClock} color="var(--metric-teal)" />
+              Schedule send
+            </DialogTitle>
+            <DialogDescription className="sr-only">Choose when it goes out.</DialogDescription>
           </DialogHeader>
+          <div className="flex items-center gap-4 rounded-2xl border bg-card p-3" style={{ borderColor: tint(color, 40) }}>
+            <DayLeaf at={at ?? momentIn(zone, day, "12:00")} zone={zone} color={color} />
+            <div aria-live="polite" className="min-w-0 text-base font-semibold">
+              {at === null ? (
+                "Choose a time."
+              ) : !ok ? (
+                <span className="text-destructive">That time has passed. Choose a later one.</span>
+              ) : here ? (
+                <>
+                  {longDay(day)}, {time} in {cityOf(zone)}
+                  <span className="block text-sm font-normal text-muted-foreground">
+                    {longDay(here.day)}, {here.time} your time
+                  </span>
+                </>
+              ) : (
+                `${longDay(day)}, ${time}`
+              )}
+            </div>
+          </div>
           <div className="flex items-center gap-3">
             <span className="text-muted-foreground">Time zone</span>
             <ZoneButton zone={zone} home={home} open={choosing} onOpen={setChoosing} />
@@ -148,7 +199,8 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
             />
           )}
           <div className={cn("flex flex-wrap gap-2", choosing && "hidden")}>
-            {sendTimes(now, zone).map(([label, preset]) => {
+            {sendTimes(now, zone).map(([label, preset], i) => {
+              const Icon = i === 0 ? Sunrise : CalendarDays;
               const chosen = at !== null && +at === +preset;
               return (
                 <Button
@@ -164,13 +216,14 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                     showSlot("08:00");
                   }}
                 >
+                  <Icon aria-hidden />
                   {label}
                 </Button>
               );
             })}
           </div>
           <div className={cn("flex flex-col gap-4 sm:flex-row", choosing && "hidden")}>
-            <div className="flex-1">
+            <div className="flex-1 rounded-2xl border bg-card p-3">
               <div className="mb-2 flex items-center justify-between">
                 <Button
                   type="button"
@@ -182,7 +235,7 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                 >
                   <ChevronLeft />
                 </Button>
-                <p className="text-sm font-medium" aria-live="polite">
+                <p className="text-sm font-semibold" aria-live="polite">
                   {month.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}
                 </p>
                 <Button
@@ -235,8 +288,8 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                       style={i === 0 ? { gridColumnStart: ((d.getDay() + 6) % 7) + 1 } : undefined}
                       className={cn(
                         "size-8 rounded-full tabular-nums outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-35",
-                        +d === +today && "font-semibold text-primary",
-                        chosen && "bg-primary font-semibold text-primary-foreground hover:bg-primary",
+                        +d === +today && "font-semibold text-primary ring-1 ring-primary/40 ring-inset",
+                        chosen && "bg-primary font-semibold text-primary-foreground shadow-md shadow-primary/30 hover:bg-primary",
                       )}
                     >
                       {d.getDate()}
@@ -245,7 +298,7 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                 })}
               </div>
             </div>
-            <div className="flex flex-col gap-2 sm:w-32 sm:border-l sm:pl-4">
+            <div className="flex flex-col gap-2 rounded-2xl border bg-card p-3 sm:w-36">
               <Input
                 type="time"
                 aria-label="Time"
@@ -268,41 +321,27 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                     disabled={day < today || (+day === +today && slot <= clock.time)}
                     onClick={() => setTime(slot)}
                     className={cn(
-                      "rounded-md py-1.5 text-center text-sm tabular-nums outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-35",
+                      "flex items-center justify-center gap-2 rounded-lg py-1.5 text-sm tabular-nums outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-35",
                       slot === time && "bg-primary font-semibold text-primary-foreground hover:bg-primary",
                     )}
                   >
+                    <span
+                      aria-hidden
+                      className="size-1.5 rounded-full"
+                      style={{ background: slot === time ? "currentColor" : partOfDay(slot) }}
+                    />
                     {slot}
                   </button>
                 ))}
               </div>
             </div>
           </div>
-          <p
-            aria-live="polite"
-            className={cn("flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm", at && !ok && "text-destructive")}
-          >
-            <Clock className="size-4 shrink-0" aria-hidden />
-            {at === null ? (
-              "Choose a time."
-            ) : !ok ? (
-              "That time has passed. Choose a later one."
-            ) : here ? (
-              <span>
-                {longDay(day)}, {time} in {cityOf(zone)}
-                <span className="block text-muted-foreground">
-                  {longDay(here.day)}, {here.time} your time
-                </span>
-              </span>
-            ) : (
-              `${longDay(day)}, ${time}`
-            )}
-          </p>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" disabled={!ok}>
+              <CalendarClock aria-hidden />
               Schedule
             </Button>
           </DialogFooter>

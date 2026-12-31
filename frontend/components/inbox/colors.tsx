@@ -72,6 +72,19 @@ function fileLook(type: string): [LucideIcon, string] {
   return [File, "var(--series-pass)"];
 }
 
+/** The icon beside a view's or dialog's title. */
+export function TitleIcon({ icon: Icon, color }: { icon: LucideIcon; color: string }) {
+  return (
+    <span
+      aria-hidden
+      className="flex size-9 shrink-0 items-center justify-center rounded-xl"
+      style={{ background: tint(color), color }}
+    >
+      <Icon className="size-4.5" />
+    </span>
+  );
+}
+
 export function FileTile({ type }: { type: string }) {
   const [Icon, color] = fileLook(type);
   return (
