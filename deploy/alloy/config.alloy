@@ -1,0 +1,43 @@
+// Sends every service's log to Loki. It reads Docker's log files instead of asking Docker for
+// them: access to Docker's socket is root on the server.
+logging {
+  level = "warn"
+}
+
+loki.source.file "containers" {
+  targets    = [{__path__ = "/var/lib/docker/containers/*/*-json.log"}]
+  forward_to = [loki.process.containers.receiver]
+
+  file_match {
+    enabled = true
+  }
+}
+
+loki.process "containers" {
+  forward_to = [loki.write.local.receiver]
+
+  // Docker adds the service's name to each line (`labels` in x-logging, docker-compose.prod.yml).
+  stage.json {
+    expressions = {service = "attrs.\"com.docker.compose.service\""}
+  }
+  stage.labels {
+    values = {service = ""}
+  }
+  // Another project's container, or one from before that setting.
+  stage.match {
+    selector = "{service=\"\"}"
+    action   = "drop"
+  }
+  // The line as the service wrote it, at the time it wrote it.
+  stage.docker {}
+  // The file is named after the container, so each deploy would start new streams.
+  stage.label_drop {
+    values = ["filename"]
+  }
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

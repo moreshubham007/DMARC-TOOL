@@ -7,7 +7,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 // Public: outside the (app) and (auth) groups, so it needs no sign-in.
 // Keep in step with the backend: cookie names and lifetimes (core/config.py, api/v1/auth.py),
 // raw report retention (raw_report_retention_days), backups (deploy/backup, BACKUP_KEEP_DAYS),
-// the log size cap (x-logging in docker-compose.prod.yml), the copied mail's history
+// the log size cap (x-logging in docker-compose.prod.yml) and the 14 days of searchable logs
+// (deploy/loki/loki.yml), the copied mail's history
 // (inbox_history_days), the AI providers (backend/app/ai/providers.py) and what each AI feature
 // sends (backend/app/inbox/ai.py, backend/app/services/insights_service.py).
 const PRODUCT = "Inbox Fairy";
@@ -283,8 +284,9 @@ export default function PrivacyPage() {
               <li>Payment records: as long as tax and accounting law requires.</li>
               <li>Backups: 14 days, after which each backup is deleted.</li>
               <li>
-                Server logs, which include IP addresses: they have a fixed amount of space, and the oldest entries
-                are deleted automatically as new ones are written.
+                Server logs, which include IP addresses: we keep a searchable copy for 14 days. The original log
+                files have a fixed amount of space, and their oldest entries are deleted automatically as new ones
+                are written.
               </li>
             </ul>
             <p>

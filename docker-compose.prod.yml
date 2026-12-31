@@ -11,6 +11,7 @@ x-logging: &logging
   options:
     max-size: "10m"
     max-file: "5"
+    labels: com.docker.compose.service # names the service on each line, for Alloy
 
 x-backend: &backend
   image: dmarc-backend:${APP_VERSION:-latest}
@@ -139,9 +140,10 @@ services:
       retries: 3
       start_period: 60s
 
-  # --- Monitoring: Prometheus scrapes the API; Grafana shows dashboards and emails alerts.
+  # --- Monitoring: Prometheus scrapes the API, Alloy sends every service's log to Loki, and
+  # Grafana shows both and emails alerts.
   # Grafana listens on the server's loopback only: open it through an SSH tunnel
-  # (DEPLOYMENT.md, Monitoring). Neither is reachable from the internet.
+  # (DEPLOYMENT.md, Monitoring). None of them is reachable from the internet.
   prometheus:
     image: prom/prometheus:v2.55.1
     restart: unless-stopped
@@ -153,6 +155,31 @@ services:
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
+
+  # Logs, kept 14 days (deploy/loki/loki.yml). The memory limits keep a heavy search from
+  # starving the app.
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 512m
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./deploy/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+
+  alloy:
+    image: grafana/alloy:v1.22.1
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    command: ["run", "--storage.path=/var/lib/alloy/data", "--disable-reporting", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
 
   grafana:
     image: grafana/grafana-oss:11.3.0
@@ -180,6 +207,7 @@ services:
       - grafana_data:/var/lib/grafana
     depends_on:
       - prometheus
+      - loki
 
   postgres:
     image: postgres:16-alpine
@@ -245,4 +273,6 @@ volumes:
   letsencrypt:
   certbot_www:
   prometheus_data:
+  loki_data:
+  alloy_data:
   grafana_data:

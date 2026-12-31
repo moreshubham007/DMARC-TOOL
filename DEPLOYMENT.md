@@ -15,7 +15,7 @@ Production runs on **one Linux server** with Docker Compose
 | `beat` | Celery beat (scheduled jobs) | no |
 | `collector` | Reads the report mailbox over IMAP | no |
 | `backup` | Daily database dump + raw report files into `./backups`, each test-restored | no |
-| `prometheus`, `grafana` | Monitoring (section 7) | Grafana on the server's loopback only |
+| `prometheus`, `loki`, `alloy`, `grafana` | Monitoring: metrics and logs (section 7) | Grafana on the server's loopback only |
 | `postgres`, `redis` | Data | no |
 
 Every service has `restart: unless-stopped`, so they come back after a crash or a reboot.
@@ -255,7 +255,24 @@ Alerts (Grafana → Alerting; defined in `deploy/grafana/provisioning/alerting/r
 | Processing jobs failed | any job failed in the last hour |
 | API returning server errors | 5xx answers for 10 minutes |
 
-Logs: every service writes JSON lines to its container log (`$COMPOSE logs -f api`). The
+Logs: in Grafana, open **Explore** and pick **Loki**. Alloy sends it every service's log, kept
+14 days. Useful searches (type them in **Code** mode):
+
+| Search | Shows |
+| ------ | ----- |
+| `{service="api"}` | one service: `nginx`, `worker`, `worker-mailsync`, `collector`, ... |
+| `{service=~".+"} \| detected_level="error"` | errors from every service |
+| `{service="api"} \|= "Turnstile"` | lines with a word in them |
+| `{service=~"api\|nginx"} \|= "<request id>"` | one request, from Nginx to the API |
+| `{service="nginx"} \| json \| status >= 500` | requests that failed |
+
+The first deploy with Loki recreates every container, PostgreSQL and Redis included, because
+their log settings changed: a minute or so of downtime. Logs from before it aren't in Loki.
+Loki keeps 14 days however much is logged; see what that takes with
+`docker system df -v | grep loki_data`. If Grafana has no new logs, look at
+`$COMPOSE logs --tail 20 alloy loki`.
+
+Without Grafana: every service writes JSON lines to its container log (`$COMPOSE logs -f api`). The
 API and Nginx lines carry the same `request_id`, which is also returned to the browser as
 `X-Request-ID`, so one failing request can be followed end to end. Secret-looking fields
 are written as `[redacted]`, and query strings are never logged.
@@ -263,7 +280,7 @@ are written as `[redacted]`, and query strings are never logged.
 Each service keeps at most 50 MB of logs (5 files of 10 MB, `x-logging` in
 `docker-compose.prod.yml`); Docker deletes the oldest file as a new one starts. The API and
 Nginx logs hold visitors' IP addresses, and the app's privacy page promises they are not
-kept forever, so keep this cap. A change to it applies when containers are recreated:
+kept forever, so keep this cap and Loki's 14 days (`deploy/loki/loki.yml`). A change to it applies when containers are recreated:
 `$COMPOSE up -d` does that for every service whose settings changed, and deletes the old
 containers' logs with them.
 
