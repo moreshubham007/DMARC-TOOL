@@ -25,12 +25,12 @@ import { cn } from "@/lib/utils";
 
 export type Favorite = "inboxes" | "unread" | "flagged";
 
-export const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon]> = {
-  inbox: [0, Inbox],
-  drafts: [1, FileText],
-  sent: [2, Send],
-  archive: [3, Archive],
-  junk: [4, OctagonAlert],
+export const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon, color?: string]> = {
+  inbox: [0, Inbox, "var(--series-pass)"],
+  drafts: [1, FileText, "var(--metric-pink)"],
+  sent: [2, Send, "var(--metric-teal)"],
+  archive: [3, Archive, "var(--metric-blue)"],
+  junk: [4, OctagonAlert, "var(--status-warning)"],
   trash: [5, Trash2],
   other: [6, Folder],
 };
@@ -69,6 +69,7 @@ export function folderTree(folders: MailFolder[]): { folder: MailFolder; label: 
 
 function FolderButton({
   icon: Icon,
+  color,
   label,
   count,
   items = false,
@@ -79,6 +80,7 @@ function FolderButton({
   onClick,
 }: {
   icon: LucideIcon;
+  color?: string; // the icon's; grey without
   label: string;
   count: number;
   items?: boolean; // count is every message, not the unread ones
@@ -124,12 +126,12 @@ function FolderButton({
         target && over && "bg-accent ring-2 ring-primary ring-inset",
       )}
     >
-      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <Icon className="size-4 shrink-0 text-muted-foreground" style={{ color }} aria-hidden />
       {!railed && (
         <>
           <span className="flex-1 truncate">{label}</span>
           {count > 0 && (
-            <span className={cn("text-xs", items ? "text-muted-foreground" : "font-semibold text-primary")}>
+            <span className={cn("text-xs", items ? "text-muted-foreground" : "rounded-full bg-primary/10 px-1.5 font-semibold text-primary")}>
               {count}
               <span className="sr-only">{items ? " items" : " unread"}</span>
             </span>
@@ -172,10 +174,10 @@ export function FolderPane({
   style?: CSSProperties;
 }) {
   const inboxUnread = folders.filter((f) => f.role === "inbox").reduce((n, f) => n + f.unread, 0);
-  const favorites: [Favorite, LucideIcon, string, number][] = [
-    ["inboxes", Inbox, "All inboxes", inboxUnread],
-    ["unread", Mail, "Unread", inboxUnread],
-    ["flagged", Flag, "Flagged", 0],
+  const favorites: [Favorite, LucideIcon, string, number, string][] = [
+    ["inboxes", Inbox, "All inboxes", inboxUnread, "var(--series-pass)"],
+    ["unread", Mail, "Unread", inboxUnread, "var(--metric-blue)"],
+    ["flagged", Flag, "Flagged", 0, "var(--status-critical)"],
   ];
 
   return (
@@ -193,10 +195,11 @@ export function FolderPane({
         </Button>
       </div>
       <div className="space-y-0.5">
-        {favorites.map(([value, icon, label, count]) => (
+        {favorites.map(([value, icon, label, count, color]) => (
           <FolderButton
             key={value}
             icon={icon}
+            color={color}
             label={label}
             count={count}
             railed={railed}
@@ -229,6 +232,7 @@ export function FolderPane({
                     <FolderButton
                       key={folder.id}
                       icon={ROLES[folder.role][1]}
+                      color={ROLES[folder.role][2]}
                       label={label}
                       // As in Outlook, Drafts counts what is waiting there.
                       count={folder.role === "drafts" ? folder.total : folder.unread}

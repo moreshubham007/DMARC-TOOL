@@ -16,10 +16,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type ApiState, useApi } from "@/hooks/use-api";
 import { API_BASE } from "@/lib/api";
-import { AI_LABELS, formatBytes } from "@/lib/format";
+import { formatBytes } from "@/lib/format";
 import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients, MailSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AiLabelBadge, Avatar, tint } from "./colors";
 import type { ComposeMode } from "./composer";
 import type { ActionChoice, ActionEntry } from "./mail-actions";
 
@@ -54,11 +55,6 @@ export function replyOptions(m: MailMessage, box: Mailbox | undefined) {
     all: !cantSend && count(m.reply_all_recipients) > count(m.reply_recipients),
     forward: !cantSend,
   };
-}
-
-function initials(name: string): string {
-  const words = name.split(/[\s@._-]+/).filter(Boolean);
-  return ((words[0]?.[0] ?? "?") + (words.length > 1 && !name.includes("@") ? words.at(-1)![0] : "")).toUpperCase();
 }
 
 function Recipients({ label, list }: { label: string; list: MailAddress[] }) {
@@ -156,12 +152,7 @@ function MessageView({
       <div className="space-y-3 border-b p-4">
         {/* The buttons go below the name when the pane is too narrow for both. */}
         <div className="flex flex-wrap items-start gap-3">
-          <span
-            aria-hidden
-            className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
-          >
-            {initials(from)}
-          </span>
+          <Avatar name={from} address={m.from_address} className="size-9 text-sm" />
           <div className="min-w-40 flex-1 space-y-0.5 text-sm break-words">
             <p>
               <span className="font-medium">{from}</span>
@@ -222,11 +213,18 @@ function MessageView({
           {m.mailbox} · {m.folder}
         </p>
         {m.ai_summary && m.ai_label && (
-          <section aria-label="AI summary" className="space-y-1 rounded-md border bg-muted/50 p-3 text-sm">
+          <section
+            aria-label="AI summary"
+            className="space-y-1 rounded-md border p-3 text-sm"
+            style={{
+              background: `linear-gradient(120deg, ${tint("var(--series-pass)", 12)}, ${tint("var(--metric-pink)", 12)})`,
+              borderColor: tint("var(--series-pass)", 30),
+            }}
+          >
             <p className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Sparkles className="size-3.5" aria-hidden />
+              <Sparkles className="size-3.5" style={{ color: "var(--metric-pink)" }} aria-hidden />
               AI summary, may be inaccurate
-              <Badge variant="secondary">{AI_LABELS[m.ai_label]}</Badge>
+              <AiLabelBadge label={m.ai_label} />
             </p>
             <p>{m.ai_summary}</p>
           </section>
@@ -311,12 +309,7 @@ function ThreadMessage({
       onClick={() => (open ? full.reload() : setOpen(true))}
       className="flex w-full items-center gap-3 border-b px-4 py-2 text-left text-sm hover:bg-accent/60"
     >
-      <span
-        aria-hidden
-        className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold"
-      >
-        {initials(from)}
-      </span>
+      <Avatar name={from} address={summary.from_address} className="size-7 text-xs" />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className={cn("truncate", summary.seen ? "font-medium" : "font-semibold")}>{from}</span>

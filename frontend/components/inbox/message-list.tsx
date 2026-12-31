@@ -15,7 +15,6 @@ import {
 import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/states";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
@@ -40,6 +39,7 @@ import { AI_LABELS } from "@/lib/format";
 import type { AiLabel, MailSummary, MessagePage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AiLabelBadge } from "./colors";
 import type { Density } from "./layout";
 import type { ActionChoice } from "./mail-actions";
 
@@ -339,6 +339,7 @@ function Row({
           "relative block w-full space-y-0.5 px-3 text-left outline-none select-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           density === "compact" ? "py-1.5" : "py-2.5",
           canChange && "md:pl-9",
+          !m.seen && "bg-primary/5",
           selected && "bg-accent hover:bg-accent",
           !m.seen && "before:absolute before:inset-y-0 before:left-0 before:w-1 before:bg-primary",
         )}
@@ -360,11 +361,7 @@ function Row({
         </span>
         <span className="flex items-center gap-1.5 text-sm">
           <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold text-primary")}>{subject}</span>
-          {m.ai_label && (
-            <Badge variant="secondary" className="shrink-0">
-              {AI_LABELS[m.ai_label]}
-            </Badge>
-          )}
+          {m.ai_label && <AiLabelBadge label={m.ai_label} />}
           {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0 text-muted-foreground" />}
           {m.forwarded && (
             <Forward role="img" aria-label="Forwarded" className="size-3.5 shrink-0 text-muted-foreground" />
