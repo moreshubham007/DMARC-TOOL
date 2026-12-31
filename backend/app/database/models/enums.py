@@ -259,3 +259,13 @@ class AiStatus(StrEnum):
     SKIPPED = "skipped"  # AI was turned off, or nothing to summarize, by the time it ran
     OVER_QUOTA = "over_quota"  # the month's platform summaries were used up
     FAILED = "failed"
+
+
+class ScheduledStatus(StrEnum):
+    """Mail to send later. Once it has gone out to everyone, its row is deleted."""
+
+    WAITING = "waiting"
+    SENDING = "sending"
+    FAILED = "failed"  # it did not go out
+    UNSURE = "unsure"  # it may have gone out: never sent again unless its writer asks
+    PARTLY = "partly"  # it went out, but the mail server refused some recipients

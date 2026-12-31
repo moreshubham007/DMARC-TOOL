@@ -120,17 +120,22 @@ def resolve_context(db: Session, session: UserSession, user: User) -> OrgContext
     """Re-validate the session's current organization against live membership."""
     if session.current_organization_id is None:
         raise PermissionDeniedError("Select an organization first.")
+    ctx = member_context(db, session.current_organization_id, user)
+    if ctx is None:
+        session.current_organization_id = None
+        raise PermissionDeniedError("You no longer have access to this organization.")
+    return ctx
+
+
+def member_context(db: Session, organization_id: uuid.UUID, user: User) -> OrgContext | None:
+    """The user acting in that organization; None if they aren't a member of it."""
     row = db.execute(
         select(Organization, OrganizationMember)
         .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
-        .where(
-            Organization.id == session.current_organization_id,
-            OrganizationMember.user_id == user.id,
-        )
+        .where(Organization.id == organization_id, OrganizationMember.user_id == user.id)
     ).first()
     if row is None:
-        session.current_organization_id = None
-        raise PermissionDeniedError("You no longer have access to this organization.")
+        return None
     organization, membership = row
     if organization.status != OrganizationStatus.ACTIVE:
         raise PermissionDeniedError("This organization is suspended.")

@@ -26,6 +26,10 @@ class SmtpRefusedError(SmtpError):
     """The server refused this message (its sender, recipients or content): retrying won't help."""
 
 
+class SmtpUnsureError(SmtpError):
+    """The connection broke while the message was going out: the server may have taken it."""
+
+
 class _PinnedSMTP(smtplib.SMTP):
     def __init__(self, host: str, addresses: list[str], port: int) -> None:
         self._addresses = addresses
@@ -119,7 +123,7 @@ def deliver(
     except (smtplib.SMTPNotSupportedError, UnicodeEncodeError) as exc:  # needs SMTPUTF8
         raise SmtpRefusedError(f"{host} can't send mail with these addresses.") from exc
     except (smtplib.SMTPException, OSError) as exc:
-        raise SmtpError(f"Lost the connection to {host}: {reason(exc)}") from exc
+        raise SmtpUnsureError(f"Lost the connection to {host}: {reason(exc)}") from exc
 
 
 def send(account: InboxAccount, recipients: list[str], raw: bytes) -> list[str]:

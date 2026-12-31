@@ -22,23 +22,32 @@ from app.api.v1.inbox import (
     get_mail_opener,
     get_mail_sender,
     get_mail_server_check,
+    get_scheduled_queue,
     get_sent_filer,
     get_source_opener,
     get_sync_queue,
 )
 from app.core import crypto, rate_limit
-from app.database.models import AuditLog, InboxAccount, InboxFolder, InboxMessage
+from app.database.models import (
+    AuditLog,
+    InboxAccount,
+    InboxFolder,
+    InboxMessage,
+    InboxScheduledMail,
+    User,
+)
 from app.database.models.enums import (
     AiLabel,
     AiStatus,
     InboxAccountStatus,
     InboxFolderRole,
     InboxProvider,
+    ScheduledStatus,
 )
 from app.inbox import sync
 from app.inbox.imap_client import FetchedMessage, FolderStatus, ImapAuthError, ImapError, Moved
 from app.inbox.reply import Mail
-from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError, SmtpUnsureError
 from app.services import inbox_mail_service
 from app.services.errors import ValidationError
 from app.services.inbox_mail_service import DOWNLOAD_LIMIT, Filing, search_query
@@ -135,6 +144,8 @@ class Setup:
         self.filed: list[Filing] = []
         api.app.dependency_overrides[get_mail_sender] = lambda: self._send
         api.app.dependency_overrides[get_sent_filer] = lambda: self.filed.append
+        self.queued: list[uuid.UUID] = []
+        api.app.dependency_overrides[get_scheduled_queue] = lambda: self.queued.append
         self.ids = self._seed()
 
     def _send(self, account: InboxAccount, mail: Mail) -> list[str]:
@@ -691,6 +702,35 @@ def test_marks_are_copied_to_the_mail_server(api: ApiHarness, setup: Setup) -> N
 def _send(client: TestClient, files: list[Any] | None = None, **payload: Any) -> Any:
     """POST /send as the composer does: the draft as JSON in a form field, and files."""
     return client.post(f"{API}/send", data={"payload": json.dumps(payload)}, files=files)
+
+
+def _schedule(client: TestClient, files: list[Any] | None = None, **payload: Any) -> Any:
+    """POST /scheduled for tomorrow, or `send_at`."""
+    send_at = payload.pop("send_at", datetime.now(UTC) + timedelta(days=1)).isoformat()
+    data = {"payload": json.dumps(payload), "send_at": send_at}
+    return client.post(f"{API}/scheduled", data=data, files=files)
+
+
+def _run_due(api: ApiHarness, setup: Setup, later: timedelta = timedelta()) -> int:
+    """What beat and the worker do each minute, `later` from now."""
+    with api.sessions() as db:  # time passes
+        db.execute(
+            update(InboxScheduledMail).values(
+                send_at=InboxScheduledMail.send_at - later,
+                claimed_at=InboxScheduledMail.claimed_at - later,
+            )
+        )
+        due = inbox_mail_service.due_scheduled(db)
+        db.commit()
+    for scheduled_id in due * 2:  # a task may be delivered twice
+        inbox_mail_service.send_scheduled(
+            api.sessions,
+            scheduled_id,
+            send=setup._send,
+            file=setup.filed.append,
+            limiter=api.limiter,
+        )
+    return len(due)
 
 
 def _parse(raw: bytes) -> EmailMessage:
@@ -1321,3 +1361,206 @@ def test_moves_stay_in_the_mailbox_and_what_was_done_stays_done(
         refused = _act(setup, "delete_forever", ["reply"])
         assert refused.status_code == 400 and words in refused.json()["detail"]
     assert setup.server.calls == [] and _place(api, setup.ids["reply"]) == ("Sent", 5)
+
+
+DAY = timedelta(days=1)
+
+
+def test_scheduled_mail_goes_out_once_when_due_even_if_the_original_is_gone(
+    api: ApiHarness, setup: Setup
+) -> None:
+    owner, invoice = setup.owner, setup.ids["invoice"]
+    draft = {
+        "mode": "forward",
+        "message_id": invoice,
+        "to": [{"name": "Ben", "address": "ben@other.example"}],
+        "bcc": [{"address": "boss@acme.example"}],
+        "subject": "Fw: Invoice 42",
+        "html": "<p>For Monday</p>",
+        "forward_parts": ["2"],
+    }
+    resp = _schedule(owner, [("files", ("notes.txt", b"hello", "text/plain"))], **draft)
+    assert resp.status_code == 201, resp.text
+    (row,) = owner.get(f"{API}/scheduled").json()
+    assert row == resp.json()
+    assert (row["recipients"], row["attachments"], row["status"], row["body_text"]) == (
+        ["ben@other.example", "boss@acme.example"],
+        2,
+        "waiting",
+        "For Monday",
+    )
+    assert _run_due(api, setup) == 0
+    assert setup.sent == []
+
+    with api.sessions() as db:
+        db.delete(db.get_one(InboxMessage, uuid.UUID(invoice)))
+        db.commit()
+    assert _run_due(api, setup, DAY) == 1
+    ((_, recipients, raw),) = setup.sent  # once, though its task ran twice
+    assert recipients == ["ben@other.example", "boss@acme.example"]
+    sent = _parse(raw)
+    assert [p.get_filename() for p in sent.iter_attachments()] == ["notes.txt", "Fä.pdf"]
+    assert datetime.now(UTC) - sent["Date"].datetime < timedelta(minutes=1)  # not when written
+    assert (setup.filed[0].message_id, setup.filed[0].original_id) == (sent["Message-ID"], None)
+    assert [(a["mode"], a["attachments"]) for a in _audits(api)] == [("forward", 2)]
+    assert owner.get(f"{API}/scheduled").json() == []
+
+
+def test_scheduled_mail_can_be_moved_sent_now_or_cancelled_by_its_writer(
+    api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = setup.owner
+    draft: dict[str, Any] = {
+        "mode": "reply",
+        "message_id": setup.ids["hello"],
+        "to": [{"address": "ann@other.example"}],
+        "html": "<p>Hi</p>",
+    }
+    now = datetime.now(UTC)
+    for send_at in (now - timedelta(minutes=1), now + timedelta(days=400)):
+        assert _schedule(owner, **draft, send_at=send_at).status_code == 400
+    assert _schedule(owner, **draft | {"to": []}).json()["detail"] == "Add someone to send it to."
+    first, second = (_schedule(owner, **draft).json()["id"] for _ in range(2))
+    monkeypatch.setattr(inbox_mail_service, "MAX_SCHEDULED", 2)
+    assert "at most" in _schedule(owner, **draft).json()["detail"]
+
+    # A colleague who reads the same mailbox neither sees nor changes it.
+    colleague = _join(api, owner, "analyst@acme.example", "analyst")
+    access = f"{API}/accounts/{setup.mailbox['id']}/access"
+    everyone = [m["user_id"] for m in owner.get(access).json()]
+    owner.put(access, json={"user_ids": everyone})
+    assert colleague.get(f"{API}/scheduled").json() == []
+    assert colleague.delete(f"{API}/scheduled/{first}").status_code == 404
+    assert colleague.patch(f"{API}/scheduled/{first}", json={"send_at": None}).status_code == 404
+
+    later = (now + 3 * DAY).isoformat()
+    assert owner.patch(f"{API}/scheduled/{first}", json={"send_at": later}).status_code == 204
+    past = (now - DAY).isoformat()
+    assert owner.patch(f"{API}/scheduled/{first}", json={"send_at": past}).status_code == 400
+    assert owner.delete(f"{API}/scheduled/{second}").status_code == 204
+    assert _run_due(api, setup, DAY) == 0
+    assert setup.queued == []
+    assert owner.patch(f"{API}/scheduled/{first}", json={"send_at": None}).status_code == 204
+    assert setup.queued == [uuid.UUID(first)]
+    assert owner.get(f"{API}/scheduled").json()[0]["status"] == "sending"  # due
+    assert _run_due(api, setup) == 1
+    assert len(setup.sent) == 1
+    assert owner.get(f"{API}/messages/{setup.ids['hello']}").json()["answered"] is True
+    assert owner.delete(f"{API}/scheduled/{first}").status_code == 404
+
+
+def test_scheduled_mail_that_does_not_go_out_says_why_and_is_never_sent_twice(
+    api: ApiHarness, setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = setup.owner
+    url = f"{API}/scheduled"
+    draft = {
+        "mode": "new",
+        "account_id": setup.mailbox["id"],
+        "to": [{"address": "ann@other.example"}],
+        "html": "<p>Hi</p>",
+    }
+
+    def outcome(result: list[str] | Exception) -> tuple[str, str]:
+        """Schedule it, let it come due, and remove it again."""
+        setup.send_result = result
+        scheduled_id = _schedule(owner, **draft).json()["id"]
+        assert _run_due(api, setup, DAY) == 1
+        assert _run_due(api, setup, DAY) == 0  # never by itself again
+        (row,) = owner.get(url).json()
+        if row["status"] == "partly":
+            resend = owner.patch(f"{url}/{scheduled_id}", json={"send_at": None})
+            assert resend.status_code == 409
+        assert owner.delete(f"{url}/{scheduled_id}").status_code == 204
+        return row["status"], row["error"]
+
+    status, error = outcome(SmtpAuthError("smtp.example.com refused the sign-in."))
+    assert status == "failed" and "Reconnect the mailbox" in error
+    status, error = outcome(SmtpError("Couldn't connect to smtp.example.com."))
+    assert status == "failed" and "wasn't sent" in error
+    status, error = outcome(SmtpUnsureError("Lost the connection to smtp.example.com."))
+    assert status == "unsure" and "Look in Sent" in error
+    assert setup.sent == [] and setup.filed == []
+    status, error = outcome(["ann@other.example"])
+    assert status == "partly" and "refused ann@other.example" in error
+    setup.send_result = []
+
+    # Over the mailbox's hourly limit it waits instead.
+    monkeypatch.setattr(inbox_mail_service, "SENDS_PER_HOUR", 100)
+    scheduled_id = _schedule(owner, **draft).json()["id"]
+    monkeypatch.setattr(inbox_mail_service, "SENDS_PER_HOUR", 0)
+    assert _run_due(api, setup, DAY) == 1
+    assert _run_due(api, setup) == 1
+    monkeypatch.setattr(inbox_mail_service, "SENDS_PER_HOUR", 100)
+
+    # A worker that dies while sending: the mail may be out, so it isn't sent again.
+    def crash(account: InboxAccount, mail: Mail) -> list[str]:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        inbox_mail_service.send_scheduled(
+            api.sessions,
+            uuid.UUID(scheduled_id),
+            send=crash,
+            file=setup.filed.append,
+            limiter=api.limiter,
+        )
+    assert owner.get(url).json()[0]["status"] == "sending"
+    assert owner.delete(f"{url}/{scheduled_id}").status_code == 409
+    sent = len(setup.sent)
+    assert _run_due(api, setup, timedelta(hours=1)) == 0
+    assert owner.get(url).json()[0]["status"] == "unsure"
+    assert len(setup.sent) == sent
+    assert owner.patch(f"{url}/{scheduled_id}", json={"send_at": None}).status_code == 204
+    assert _run_due(api, setup) == 1  # its writer asked for it
+    assert len(setup.sent) == sent + 1
+
+
+def test_scheduled_mail_of_someone_who_lost_access_stays_unsent(
+    api: ApiHarness, setup: Setup
+) -> None:
+    owner = setup.owner
+    writer = _join(api, owner, "analyst@acme.example", "analyst")
+    access = f"{API}/accounts/{setup.mailbox['id']}/access"
+    members = {m["email"]: m["user_id"] for m in owner.get(access).json()}
+    everyone, only_owner = list(members.values()), [members["owner@acme.example"]]
+    owner.put(access, json={"user_ids": everyone})
+    draft = {
+        "mode": "new",
+        "account_id": setup.mailbox["id"],
+        "to": [{"address": "ann@other.example"}],
+        "html": "<p>Hi</p>",
+    }
+
+    assert _schedule(writer, **draft).status_code == 201
+    owner.put(access, json={"user_ids": only_owner})
+    assert _run_due(api, setup, DAY) == 1
+    (row,) = writer.get(f"{API}/scheduled").json()
+    assert (row["status"], row["error"]) == (
+        "failed",
+        "You no longer have access to this mailbox.",
+    )
+
+    owner.put(access, json={"user_ids": everyone})
+    (member,) = (
+        m
+        for m in owner.get("/api/v1/organizations/current/members").json()
+        if m["email"] == "analyst@acme.example"
+    )
+    url = f"/api/v1/organizations/current/members/{member['id']}"
+    assert owner.patch(url, json={"role": "viewer"}).status_code == 200
+    resend = {"send_at": None}
+    assert writer.patch(f"{API}/scheduled/{row['id']}", json=resend).status_code == 403
+    assert owner.patch(url, json={"role": "analyst"}).status_code == 200
+    assert _schedule(writer, **draft).status_code == 201
+    with api.sessions() as db:  # a platform admin turns the account off
+        db.execute(update(User).where(User.email == "analyst@acme.example").values(is_active=False))
+        db.commit()
+    assert _run_due(api, setup, DAY) == 1
+    with api.sessions() as db:
+        assert set(db.scalars(select(InboxScheduledMail.status))) == {ScheduledStatus.FAILED}
+
+    assert owner.delete(url).status_code in (200, 204)  # leaves: the mail goes too
+    with api.sessions() as db:
+        assert db.scalar(select(InboxScheduledMail.id)) is None
+    assert setup.sent == []

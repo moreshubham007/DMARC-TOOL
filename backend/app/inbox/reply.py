@@ -50,6 +50,16 @@ class Mail:
         return list(dict.fromkeys(str(c["address"]) for c in self.to + self.cc + self.bcc))
 
 
+def finished_mail(message_id: str, recipients: list[str], raw: bytes, now: datetime) -> Mail:
+    """A `Mail.raw` kept to send later, as the Mail to send now: dated `now`."""
+    head, end, body = raw.partition(b"\r\n\r\n")
+    date = f"Date: {format_datetime(now)}".encode()
+    head = re.sub(rb"(?m)^Date: [^\r\n]*", date, head, count=1)
+    public = re.sub(rb"\r\nBcc:[^\r\n]*(\r\n[ \t][^\r\n]*)*", b"", head)
+    to: list[Contact] = [{"name": None, "address": address} for address in recipients]
+    return Mail(message_id, to, [], [], head + end + body, public + end + body)
+
+
 def _one_line(text: str | None) -> str:
     return " ".join((text or "").split())
 

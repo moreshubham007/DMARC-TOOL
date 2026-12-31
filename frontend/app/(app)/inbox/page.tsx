@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { useFilters } from "@/components/filter-bar";
-import { type ComposeMode, Composer } from "@/components/inbox/composer";
+import { type ComposeMode, Composer, type Written } from "@/components/inbox/composer";
 import { type Favorite, FolderPane } from "@/components/inbox/folder-pane";
 import { useInboxLayout } from "@/components/inbox/layout";
 import {
@@ -22,7 +22,9 @@ import {
   moving,
 } from "@/components/inbox/mail-actions";
 import { type Filter, MessageList, type SelectHow, type Sort, SORTS, useMessageList } from "@/components/inbox/message-list";
+import { OutboxBar, type Outgoing, useOutbox } from "@/components/inbox/outbox";
 import { cantSendFrom, ReadingPane, replyOptions } from "@/components/inbox/reading-pane";
+import { hasProblem, ScheduledView } from "@/components/inbox/scheduled";
 import { shortcutFor, ShortcutsDialog } from "@/components/inbox/shortcuts";
 import { SignaturesDialog } from "@/components/inbox/signatures";
 import { Splitter } from "@/components/inbox/splitter";
@@ -42,13 +44,16 @@ import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { AI_LABELS } from "@/lib/format";
 import { can } from "@/lib/permissions";
-import type { AiLabel, MailAction, MailFolder, Mailbox, MailMessage, MailSignature, MailSummary } from "@/lib/types";
+import type { AiLabel, MailAction, MailFolder, Mailbox, MailMessage, MailSignature, MailSummary, ScheduledMail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000; // the server copies new mail every minute
 const CHECK_POLL_MS = 3_000; // while "Check for new mail" runs
 const CHECK_LIMIT_MS = 60_000;
-const ALL = "all"; // phone folder picker value for every Inbox together
+const ALL = "all"; // phone folder picker values: every Inbox together, and mail to send later
+const SCHEDULED = "scheduled";
+const SCHEDULED_POLL_MS = 5_000; // while one is being sent
+const NO_ROWS: MailSummary[] = [];
 const CLEAR_VIEW = { folder: null, scope: null, q: null, unread: null, flagged: null, attachments: null, label: null };
 // Pane sizes in pixels: [min, max]
 const FOLDER_WIDTH = [160, 400] as const;
@@ -81,6 +86,7 @@ function InboxPage() {
   const sort: Sort = Object.hasOwn(SORTS, sortParam) && (q || sortParam !== "relevance") ? (sortParam as Sort) : "date";
   const ascending = params.get("order") === "asc";
   const openId = params.get("message");
+  const scheduledView = params.get("scheduled") === "1"; // in place of the list and the message
 
   const query = useMemo(
     () => ({
@@ -104,6 +110,8 @@ function InboxPage() {
   const message = useApi<MailMessage>(openId ? `/inbox/messages/${openId}` : null);
   // Listed as conversations, the open message comes with the rest of its conversation.
   const thread = useApi<MailSummary[]>(layout.conversations && openId ? `/inbox/messages/${openId}/thread` : null);
+  const scheduled = useApi<ScheduledMail[]>("/inbox/scheduled");
+  const { reload: reloadScheduled } = scheduled;
   const { reload: reloadMailboxes } = mailboxes;
   const { reload: reloadFolders } = folders;
   const { reload: reloadList, patch: patchRow, take: takeRows } = list;
@@ -114,9 +122,11 @@ function InboxPage() {
     reloadFolders();
     reloadList();
     reloadThread();
-  }, [reloadMailboxes, reloadFolders, reloadList, reloadThread]);
+    reloadScheduled();
+  }, [reloadMailboxes, reloadFolders, reloadList, reloadThread, reloadScheduled]);
   const whole = layout.conversations || undefined; // actions take each row's conversation in its folder
   usePolling(true, reloadAll, POLL_MS);
+  usePolling(Boolean(scheduled.data?.some((m) => m.status === "sending")), reloadScheduled, SCHEDULED_POLL_MS);
 
   // The navigation's unread badge follows the counts shown here, without asking the server again.
   const inboxUnread = (folders.data ?? []).filter((f) => f.role === "inbox").reduce((n, f) => n + f.unread, 0);
@@ -130,7 +140,7 @@ function InboxPage() {
   const signatures = useApi<MailSignature[]>(canWrite ? "/inbox/signatures" : null);
   const [signing, setSigning] = useState<string | null>(null); // the mailbox the signatures dialog shows first
   const allFolders = folders.data ?? [];
-  const rows = list.rows;
+  const rows = scheduledView ? NO_ROWS : list.rows; // so no key or button acts on hidden mail
   const opened = message.data?.id === openId ? message.data : undefined;
   const openedBox = readable.find((b) => b.id === opened?.account_id);
   const replies = opened && canChange ? replyOptions(opened, openedBox) : null;
@@ -162,7 +172,7 @@ function InboxPage() {
 
   // Mail being written: a reply or forward of the open message, above it, or new mail in its
   // place. It belongs to the message open when it began, and closes (kept as a draft) on leaving it.
-  const [composing, setComposing] = useState<{ mode: ComposeMode; at: string | null } | null>(null);
+  const [composing, setComposing] = useState<{ mode: ComposeMode; at: string | null; restored?: Written } | null>(null);
   const writing = composing?.mode === "new" && composing.at === openId;
   const answering = composing && composing.mode !== "new" && composing.at === openId ? composing.mode : null;
 
@@ -210,7 +220,7 @@ function InboxPage() {
       .catch(() => undefined);
   }, [opened, rows, whole, canChange, patchRow, reloadFolders, reloadList, reloadMessage]);
 
-  const view = (changes: Record<string, string | null>) => update({ page: null, message: null, ...changes });
+  const view = (changes: Record<string, string | null>) => update({ page: null, message: null, scheduled: null, ...changes });
   // Phones show the list or the message, never both, as with the reading pane off.
   const onPhone = () => window.matchMedia("(max-width: 47.99rem)").matches;
   const fromList = useRef(false); // the browser's previous page is the list the message covers
@@ -219,7 +229,7 @@ function InboxPage() {
     // A message that covers the list is a page of its own, so the browser's Back returns to the list.
     const push = !openId && (paneOff || onPhone());
     if (!openId) fromList.current = push;
-    update({ message: id }, { push });
+    update({ message: id, scheduled: null }, { push });
   };
   const close = () => {
     setPicked(openId); // its row stays chosen in the list
@@ -227,19 +237,34 @@ function InboxPage() {
     else update({ message: null });
   };
   /** New mail, or a reply or forward of message `id` (the open one when not given). */
-  function compose(mode: ComposeMode, id?: string) {
+  function compose(mode: ComposeMode, id?: string, restored?: Written) {
     if (id && id !== openId) open(id);
-    setComposing({ mode, at: mode === "new" ? openId : (id ?? openId) });
+    else if (scheduledView) update({ scheduled: null });
+    setComposing({ mode, at: mode === "new" ? openId : (id ?? openId), restored });
   }
-  function sent(mode: ComposeMode, id: string | null) {
-    setComposing(null);
-    if (id && mode !== "new") {
-      patchRow(id, mode === "forward" ? { forwarded: true } : { answered: true });
+  const outbox = useOutbox(({ mode, messageId }) => {
+    if (messageId) {
+      patchRow(messageId, mode === "forward" ? { forwarded: true } : { answered: true });
       reloadMessage();
     }
     reloadFolders();
     reloadList();
-  }
+  });
+  const composer = {
+    mailboxes: sendable,
+    signatures: signatures.data,
+    onSignatures: showSignatures,
+    restored: composing?.restored,
+    onClose: () => setComposing(null),
+    onSend: (mail: Outgoing) => {
+      setComposing(null);
+      outbox.send(mail);
+    },
+    onScheduled: () => {
+      setComposing(null);
+      reloadScheduled();
+    },
+  };
   function showSignatures(accountId: string) {
     if (signatures.data) setSigning(accountId);
     else {
@@ -453,19 +478,21 @@ function InboxPage() {
   }
 
   const folder = allFolders.find((f) => f.id === folderId);
-  const favorite: Favorite | null = q
-    ? null
-    : everywhere
-      ? filter === "flagged"
-        ? "flagged"
-        : null
-      : folderId
-        ? null
-        : filter === "all"
-          ? "inboxes"
-          : filter === "unread"
-            ? "unread"
-            : null;
+  const favorite: Favorite | null = scheduledView
+    ? "scheduled"
+    : q
+      ? null
+      : everywhere
+        ? filter === "flagged"
+          ? "flagged"
+          : null
+        : folderId
+          ? null
+          : filter === "all"
+            ? "inboxes"
+            : filter === "unread"
+              ? "unread"
+              : null;
   const title = q
     ? "Search results"
     : favorite === "unread"
@@ -533,9 +560,42 @@ function InboxPage() {
     </>
   );
 
+  const troubled = (scheduled.data ?? []).filter(hasProblem).length;
+  const folderSelect = (
+    <div className="md:hidden">
+      <Select
+        value={scheduledView ? SCHEDULED : everywhere ? ALL : (folderId ?? ALL)}
+        onValueChange={(v) =>
+          view({ ...CLEAR_VIEW, folder: v === ALL || v === SCHEDULED ? null : v, scheduled: v === SCHEDULED ? "1" : null })
+        }
+      >
+        <SelectTrigger aria-label="Folder" className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>All inboxes</SelectItem>
+          <SelectItem value={SCHEDULED}>Scheduled</SelectItem>
+          {readable.flatMap((box) =>
+            allFolders
+              .filter((f) => f.account_id === box.id)
+              .map((f) => (
+                <SelectItem key={f.id} value={f.id}>
+                  {box.display_name ?? box.email_address} · {f.name}
+                </SelectItem>
+              )),
+          )}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
   return (
     <>
       {header}
+      <OutboxBar
+        held={outbox.held}
+        onOpen={(mail) => outbox.takeBack(mail) && compose(mail.mode, mail.messageId ?? undefined, mail.written)}
+      />
       <div
         className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-xs md:-my-4 md:h-[calc(100dvh-5rem)] md:min-h-[32rem]"
         style={
@@ -575,6 +635,15 @@ function InboxPage() {
             Reconnect {signedOut.length === 1 ? "it" : "them"} on the Mailboxes page.
           </p>
         )}
+        {troubled > 0 && !scheduledView && (
+          <p role="alert" className="flex items-center gap-2 border-b bg-status-warning/10 px-3 py-1.5 text-xs">
+            <AlertTriangle className="size-3.5 shrink-0 text-status-warning" aria-hidden />
+            {troubled === 1 ? "A scheduled email needs" : `${troubled} scheduled emails need`} your attention.
+            <Button variant="link" size="xs" className="h-auto p-0" onClick={() => view({ ...CLEAR_VIEW, scheduled: "1" })}>
+              Show
+            </Button>
+          </p>
+        )}
         <div className="flex min-h-0 flex-1">
           <FolderPane
             className={cn("hidden shrink-0 md:flex", layout.railed ? "w-14" : "w-(--folder-width)")}
@@ -582,6 +651,7 @@ function InboxPage() {
             folders={allFolders}
             folderId={everywhere ? null : folderId}
             favorite={favorite}
+            scheduled={scheduled.data?.length ?? 0}
             closed={layout.closed}
             railed={layout.railed}
             onFolder={(id) => view({ ...CLEAR_VIEW, folder: id })}
@@ -591,6 +661,7 @@ function InboxPage() {
                 unread: f === "unread" ? "1" : null,
                 flagged: f === "flagged" ? "1" : null,
                 scope: f === "flagged" ? "all" : null,
+                scheduled: f === "scheduled" ? "1" : null,
               })
             }
             onToggleMailbox={(id) =>
@@ -616,7 +687,8 @@ function InboxPage() {
               onResize={(folderWidth) => setLayout({ folderWidth })}
             />
           )}
-          <div className={cn("flex min-w-0 flex-1", layout.pane === "bottom" && "md:flex-col")}>
+          {scheduledView && <ScheduledView scheduled={scheduled} header={folderSelect} />}
+          <div className={cn("flex min-w-0 flex-1", layout.pane === "bottom" && "md:flex-col", scheduledView && "hidden")}>
             <MessageList
               className={cn(
                 "flex-1",
@@ -660,30 +732,7 @@ function InboxPage() {
               showMailbox={readable.length > 1 && (everywhere || !folderId)}
               searching={Boolean(q)}
               listRef={listRef}
-              header={
-                <div className="md:hidden">
-                  <Select
-                    value={everywhere ? ALL : (folderId ?? ALL)}
-                    onValueChange={(v) => view({ ...CLEAR_VIEW, folder: v === ALL ? null : v })}
-                  >
-                    <SelectTrigger aria-label="Folder" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={ALL}>All inboxes</SelectItem>
-                      {readable.flatMap((box) =>
-                        allFolders
-                          .filter((f) => f.account_id === box.id)
-                          .map((f) => (
-                            <SelectItem key={f.id} value={f.id}>
-                              {box.display_name ?? box.email_address} · {f.name}
-                            </SelectItem>
-                          )),
-                      )}
-                    </SelectContent>
-                  </Select>
-                </div>
-              }
+              header={folderSelect}
             />
             {!paneOff && (
               <Splitter
@@ -705,14 +754,7 @@ function InboxPage() {
               )}
             >
               {writing ? (
-                <Composer
-                  mode="new"
-                  mailboxes={sendable}
-                  signatures={signatures.data}
-                  onSignatures={showSignatures}
-                  onClose={() => setComposing(null)}
-                  onSent={() => sent("new", null)}
-                />
+                <Composer key={composing?.restored ? "restored" : "new"} mode="new" {...composer} />
               ) : many ? (
                 <div className="m-auto space-y-3 p-6 text-center">
                   <p className="font-medium">{chosen.length} items selected</p>
@@ -737,14 +779,10 @@ function InboxPage() {
                     answering &&
                     opened && (
                       <Composer
-                        key={answering}
+                        key={composing?.restored ? "restored" : answering}
                         mode={answering}
                         message={opened}
-                        mailboxes={sendable}
-                        signatures={signatures.data}
-                        onSignatures={showSignatures}
-                        onClose={() => setComposing(null)}
-                        onSent={() => sent(answering, opened.id)}
+                        {...composer}
                       />
                     )
                   }
@@ -760,8 +798,8 @@ function InboxPage() {
           </div>
         </div>
         <StatusBar
-          items={list.total}
-          unread={unread}
+          items={scheduledView ? (scheduled.data?.length ?? null) : list.total}
+          unread={scheduledView ? null : unread}
           mailboxes={readable}
           checking={stillChecking}
           offline={mailboxes.stale || folders.stale || list.stale} // each refresh reloads these three

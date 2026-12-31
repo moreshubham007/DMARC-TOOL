@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   Archive,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -23,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import type { MailFolder, MailFolderRole, Mailbox } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export type Favorite = "inboxes" | "unread" | "flagged";
+export type Favorite = "inboxes" | "unread" | "flagged" | "scheduled";
 
 export const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon, color?: string]> = {
   inbox: [0, Inbox, "var(--series-pass)"],
@@ -114,7 +115,7 @@ function FolderButton({
         })
       }
       aria-current={active ? "true" : undefined}
-      aria-label={railed ? (count > 0 ? `${label}, ${count} unread` : label) : undefined}
+      aria-label={railed ? (count > 0 ? `${label}, ${count} ${items ? "items" : "unread"}` : label) : undefined}
       title={railed ? label : undefined}
       style={railed ? undefined : { paddingLeft: `${0.5 + depth * 0.875}rem` }}
       className={cn(
@@ -147,6 +148,7 @@ export function FolderPane({
   folders,
   folderId,
   favorite,
+  scheduled,
   closed,
   railed,
   onFolder,
@@ -162,6 +164,7 @@ export function FolderPane({
   folders: MailFolder[];
   folderId: string | null;
   favorite: Favorite | null;
+  scheduled: number; // the user's mail waiting to go out
   closed: string[];
   railed: boolean;
   onFolder: (id: string) => void;
@@ -178,6 +181,7 @@ export function FolderPane({
     ["inboxes", Inbox, "All inboxes", inboxUnread, "var(--series-pass)"],
     ["unread", Mail, "Unread", inboxUnread, "var(--metric-blue)"],
     ["flagged", Flag, "Flagged", 0, "var(--status-critical)"],
+    ["scheduled", CalendarClock, "Scheduled", scheduled, "var(--metric-teal)"],
   ];
 
   return (
@@ -202,6 +206,7 @@ export function FolderPane({
             color={color}
             label={label}
             count={count}
+            items={value === "scheduled"}
             railed={railed}
             active={favorite === value}
             onClick={() => onFavorite(value)}

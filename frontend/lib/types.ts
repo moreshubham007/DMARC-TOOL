@@ -694,6 +694,19 @@ export interface MailRecipients {
   cc: MailAddress[];
 }
 
+/** Mail the user wrote to go out later, or that couldn't (GET /inbox/scheduled). */
+export interface ScheduledMail {
+  id: string;
+  mailbox: string;
+  recipients: string[];
+  subject: string;
+  body_text: string;
+  attachments: number;
+  send_at: string;
+  status: "waiting" | "sending" | "failed" | "unsure" | "partly";
+  error: string | null;
+}
+
 /** The member's own signature for one mailbox they can send from (GET /inbox/signatures). */
 export interface MailSignature {
   account_id: string;

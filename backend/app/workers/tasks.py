@@ -12,15 +12,18 @@ from sqlalchemy.exc import OperationalError
 from app.ai.providers import AiUnavailableError
 from app.core.config import get_settings
 from app.core.crypto import DecryptionError
+from app.core.rate_limit import get_rate_limiter
 from app.database.session import get_sessionmaker, session_scope
 from app.inbox import sync
 from app.inbox.imap_client import ImapAuthError, ImapError, ImapFolderError, open_mailbox
+from app.inbox.send import send as send_mail
 from app.ingestion.imap_source import ImapMailSource
 from app.ingestion.storage import LocalFileStorage
 from app.parser.parsedmarc_adapter import ParsedmarcParser
 from app.services import (
     ai_service,
     billing_service,
+    inbox_mail_service,
     insights_service,
     sender_names,
     support_service,
@@ -36,6 +39,7 @@ from app.workers.celery_app import (
     MONTHLY_SUMMARIES_TASK_NAME,
     PARSE_TASK_NAME,
     PUSH_FLAGS_TASK_NAME,
+    SEND_SCHEDULED_TASK_NAME,
     SUMMARIZE_TASK_NAME,
     SYNC_MAILBOX_TASK_NAME,
     celery_app,
@@ -255,6 +259,27 @@ def file_sent(
         logger.info("Could not file sent mail in the mailbox: %s", exc)
     except (ImapError, imaplib.IMAP4.error, OSError) as exc:
         raise self.retry(countdown=60, exc=exc) from exc
+
+
+@celery_app.task(name="app.workers.tasks.send_due_scheduled_mail")  # type: ignore[untyped-decorator]
+def send_due_scheduled_mail() -> int:
+    """Queue the mail members scheduled for now (master inbox)."""
+    with session_scope() as db:
+        due = inbox_mail_service.due_scheduled(db)
+    for scheduled_id in due:
+        send_scheduled_mail.delay(str(scheduled_id))
+    return len(due)
+
+
+@celery_app.task(name=SEND_SCHEDULED_TASK_NAME)  # type: ignore[untyped-decorator]
+def send_scheduled_mail(scheduled_id: str) -> None:
+    inbox_mail_service.send_scheduled(
+        get_sessionmaker(),
+        uuid.UUID(scheduled_id),
+        send=send_mail,
+        file=inbox_mail_service.queue_filing,
+        limiter=get_rate_limiter(),
+    )
 
 
 @celery_app.task(name=SUMMARIZE_TASK_NAME, bind=True, max_retries=5)  # type: ignore[untyped-decorator]

@@ -12,6 +12,7 @@ from app.database.models.inbox import (
     InboxAccountAccess,
     InboxFolder,
     InboxMessage,
+    InboxScheduledMail,
     InboxSignature,
     PlatformOAuthClient,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "InboxAccountAccess",
     "InboxFolder",
     "InboxMessage",
+    "InboxScheduledMail",
     "InboxSignature",
     "MailboxAccount",
     "Organization",

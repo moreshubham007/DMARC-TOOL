@@ -16,7 +16,7 @@ import httpx
 
 from app.database.models import InboxAccount
 from app.inbox import oauth
-from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError, SmtpUnsureError
 
 logger = logging.getLogger(__name__)
 _MESSAGE_ID = re.compile(r"<([^<>\s]+)>")
@@ -76,8 +76,10 @@ def _post(token: str, metadata: dict[str, str], raw: bytes) -> httpx.Response:
                     "Content-Type": f"multipart/related; boundary={boundary}",
                 },
             )
-    except httpx.HTTPError as exc:
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise SmtpError(f"Couldn't reach Gmail: {exc}") from exc
+    except httpx.HTTPError as exc:
+        raise SmtpUnsureError(f"Lost the connection to Gmail: {exc}") from exc
 
 
 def _thread_id(token: str, raw: bytes) -> str | None:

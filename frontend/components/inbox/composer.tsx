@@ -1,6 +1,6 @@
 "use client";
 
-import { Paperclip, Send, Signature, Trash2, X } from "lucide-react";
+import { ChevronDown, Paperclip, Send, Signature, Trash2, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -13,6 +13,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -28,7 +34,9 @@ import { cn } from "@/lib/utils";
 
 import { AddressInput, isAddress, type Recipient } from "./address-input";
 import { asWritten, MailEditor, useMailEditor } from "./editor";
+import type { Outgoing } from "./outbox";
 import { fullDate, mailboxName } from "./reading-pane";
+import { sendTimes, TimeDialog } from "./scheduled";
 
 export type ComposeMode = "new" | "reply" | "all" | "forward";
 
@@ -63,7 +71,14 @@ interface Draft {
   signature: string; // the signature at the end of `html`, as the editor wrote it
 }
 
-const draftKey = (mode: ComposeMode, messageId: string | undefined) => `inbox-draft:${mode}:${messageId ?? "new"}`;
+/** All the composer holds, to open it again as it was. */
+export interface Written {
+  draft: Draft;
+  files: File[];
+  left: string[]; // the original's attachments not forwarded
+}
+
+export const draftKey = (mode: ComposeMode, messageId: string | null | undefined) => `inbox-draft:${mode}:${messageId ?? "new"}`;
 
 function readDraft(key: string): Draft | null {
   try {
@@ -85,19 +100,23 @@ export function Composer({
   mailboxes,
   signatures,
   onSignatures,
+  restored,
   onClose,
-  onSent,
+  onSend,
+  onScheduled,
 }: {
   mode: ComposeMode;
   message?: MailMessage; // a reply's or forward's
   mailboxes: Mailbox[]; // those mail can go from
   signatures: MailSignature[] | undefined; // undefined until loaded
   onSignatures: (accountId: string) => void;
+  restored?: Written; // mail taken back after Send
   onClose: () => void;
-  onSent: () => void;
+  onSend: (mail: Outgoing) => void;
+  onScheduled: () => void;
 }) {
   const key = draftKey(mode, message?.id);
-  const [draft] = useState(() => readDraft(key));
+  const [draft] = useState(() => restored?.draft ?? readDraft(key));
   const [initial] = useState(() => {
     const answer = mode === "reply" ? message?.reply_recipients : mode === "all" ? message?.reply_all_recipients : null;
     return { to: people(answer?.to ?? []), cc: people(answer?.cc ?? []), subject: subjectFor(mode, message?.subject ?? null) };
@@ -111,10 +130,12 @@ export function Composer({
   const [showCc, setShowCc] = useState(cc.length > 0);
   const [showBcc, setShowBcc] = useState(bcc.length > 0);
   const [subject, setSubject] = useState(draft?.subject ?? initial.subject);
-  const [files, setFiles] = useState<File[]>([]);
-  const [left, setLeft] = useState<string[]>([]); // the original's attachments not forwarded
+  const [files, setFiles] = useState<File[]>(restored?.files ?? []);
+  const [left, setLeft] = useState<string[]>(restored?.left ?? []); // the original's attachments not forwarded
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false); // whether to discard what was written
+  const [times, setTimes] = useState<ReturnType<typeof sendTimes>>([]); // offered when the menu opens
+  const [picking, setPicking] = useState(false); // another time
   const signed = useRef(draft?.signature ?? ""); // the signature the text ends with
   const fileInput = useRef<HTMLInputElement>(null);
   const editor = useMailEditor({
@@ -160,11 +181,11 @@ export function Composer({
     );
   }
 
+  const current = (html: string): Draft => ({ from, to, cc, bcc, subject, html, signature: signed.current });
   const save = useEffectEvent(() => {
     if (!editor) return;
     if (!written()) return localStorage.removeItem(key);
-    const kept: Draft = { from, to, cc, bcc, subject, html: editor.getHTML(), signature: signed.current };
-    localStorage.setItem(key, JSON.stringify(kept));
+    localStorage.setItem(key, JSON.stringify(current(editor.getHTML())));
   });
   useEffect(() => save(), [from, to, cc, bcc, subject, files]);
   useEffect(() => {
@@ -190,7 +211,8 @@ export function Composer({
     onClose();
   }
 
-  async function send() {
+  /** The mail as the server takes it, or undefined once the user is told what is missing. */
+  function finished(): FormData | undefined {
     if (busy || !editor) return;
     const bad = [...to, ...cc, ...bcc].find((r) => !isAddress(r.address));
     const problem =
@@ -200,7 +222,9 @@ export function Composer({
           ? `"${bad.address}" isn't an email address.`
           : size > limit
             ? tooLarge
-            : null;
+            : mode !== "forward" && files.length === 0 && !editor.getText().trim()
+              ? "Write your message first." // the server says so too, but only after the time for Undo
+              : null;
     if (problem) {
       toast.error(problem);
       return;
@@ -221,15 +245,28 @@ export function Composer({
       }),
     );
     for (const file of files) form.append("files", file);
+    return form;
+  }
+
+  function send() {
+    const form = finished();
+    if (!form || !editor) return;
+    localStorage.removeItem(key);
+    onSend({ mode, messageId: message?.id ?? null, form, written: { draft: current(editor.getHTML()), files, left } });
+  }
+
+  async function schedule(at: Date) {
+    const form = finished();
+    if (!form) return;
+    form.set("send_at", at.toISOString());
     setBusy(true);
     try {
-      const { refused } = await api<{ refused: string[] }>("/inbox/send", { method: "POST", body: form });
+      await api("/inbox/scheduled", { method: "POST", body: form });
       localStorage.removeItem(key);
-      if (refused.length > 0) toast.warning(`Sent, but the mail server refused ${refused.join(", ")}.`);
-      else toast.success("Sent.");
-      onSent();
+      toast.success(`Scheduled for ${fullDate(at.toISOString())}.`);
+      onScheduled();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not send the message.");
+      toast.error(err instanceof ApiError ? err.message : "Could not schedule the message.");
       setBusy(false);
     }
   }
@@ -249,7 +286,7 @@ export function Composer({
       onKeyDownCapture={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault(); // not a line break
-          void send();
+          send();
         }
       }}
       onKeyDown={(e) => {
@@ -271,10 +308,34 @@ export function Composer({
       }}
     >
       <div className="flex flex-wrap items-center gap-1">
-        <Button type="button" size="sm" onClick={() => void send()} disabled={busy} title="Send (Ctrl+Enter)">
-          <Send aria-hidden />
-          {busy ? "Sending…" : "Send"}
-        </Button>
+        <div className="flex">
+          <Button type="button" size="sm" className="rounded-r-none" onClick={send} disabled={busy} title="Send (Ctrl+Enter)">
+            <Send aria-hidden />
+            {busy ? "Scheduling…" : "Send"}
+          </Button>
+          <DropdownMenu onOpenChange={(open) => open && setTimes(sendTimes(new Date()))}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                className="rounded-l-none border-l border-l-primary-foreground/30 px-1.5"
+                disabled={busy}
+                aria-label="Send later"
+                title="Send later"
+              >
+                <ChevronDown aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-auto">
+              {times.map(([label, at]) => (
+                <DropdownMenuItem key={label} onSelect={() => void schedule(at)}>
+                  {label}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuItem onSelect={() => setPicking(true)}>Pick date and time</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <Button type="button" variant="ghost" size="sm" onClick={() => fileInput.current?.click()}>
           <Paperclip aria-hidden />
           Attach files
@@ -402,6 +463,16 @@ export function Composer({
             ].join("\n")}
           </div>
         </details>
+      )}
+      {picking && (
+        <TimeDialog
+          first={sendTimes(new Date())[0][1]}
+          onPick={(at) => {
+            setPicking(false);
+            void schedule(at);
+          }}
+          onClose={() => setPicking(false)}
+        />
       )}
       <Dialog open={asking} onOpenChange={setAsking}>
         <DialogContent>

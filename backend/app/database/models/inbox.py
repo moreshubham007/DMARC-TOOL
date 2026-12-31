@@ -38,6 +38,7 @@ from app.database.models.enums import (
     InboxAccountStatus,
     InboxFolderRole,
     InboxProvider,
+    ScheduledStatus,
 )
 
 
@@ -239,6 +240,39 @@ class InboxSignature(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
     account_id: Mapped[uuid.UUID]
     user_id: Mapped[uuid.UUID]
     html: Mapped[str] = mapped_column(Text)
+
+
+class InboxScheduledMail(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
+    """Mail a member wrote to go out later, as the finished message, attachments included.
+    Goes with the mailbox or the member, so neither's mail is sent once they are gone."""
+
+    __tablename__ = "inbox_scheduled_mail"
+    __table_args__ = (
+        _tenant_account_fk(),
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_members.organization_id", "organization_members.user_id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    account_id: Mapped[uuid.UUID]
+    user_id: Mapped[uuid.UUID]
+    send_at: Mapped[datetime]
+    status: Mapped[ScheduledStatus] = mapped_column(
+        str_enum(ScheduledStatus, "status"),
+        default=ScheduledStatus.WAITING,
+        server_default=ScheduledStatus.WAITING.value,
+    )
+    claimed_at: Mapped[datetime | None]  # when a worker began to send it
+    error: Mapped[str | None] = mapped_column(Text)  # to show its writer
+    subject: Mapped[str] = mapped_column(Text)
+    body_text: Mapped[str] = mapped_column(Text)  # what the member wrote, without the quote
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB)  # for the audit log once it is sent
+    message_id: Mapped[str] = mapped_column(Text)
+    # The message it answers or forwards. No foreign key: our copy may be deleted meanwhile.
+    original_id: Mapped[uuid.UUID | None]
+    raw: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class PlatformOAuthClient(UUIDPrimaryKeyMixin, TimestampMixin, Base):

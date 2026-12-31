@@ -250,3 +250,26 @@ def test_names_subjects_and_file_names_cannot_add_headers() -> None:
     assert not any(line.lower().startswith(b"bcc:") for line in sent.raw.split(b"\r\n"))
     assert msg["Subject"] == "Re: Hi Bcc: everyone@victims.example"
     assert sent.recipients == ["eve@evil.example"]
+
+
+def test_mail_kept_to_send_later_is_the_same_mail_with_a_new_date() -> None:
+    bcc: list[Contact] = [
+        {"name": f"Hidden Person {n}", "address": f"p{n}@acme.example"} for n in range(9)
+    ]
+    mail = reply.build_mail(
+        own_address=OWN,
+        own_name="Sales",
+        to=[{"name": "Ann", "address": "ann@client.example"}],
+        cc=[],
+        bcc=bcc,  # long enough to be folded over several lines
+        subject="Plan",
+        html="<p>Date: today</p><p>Bcc: nobody</p>",
+        now=NOW,
+    )
+    same = reply.finished_mail(mail.message_id, mail.recipients, mail.raw, NOW)
+    assert (same.raw, same.delivered) == (mail.raw, mail.delivered)
+    assert same.recipients == mail.recipients and len(same.recipients) == 10
+    later = reply.finished_mail(mail.message_id, mail.recipients, mail.raw, NOW.replace(day=28))
+    sent = email.message_from_bytes(later.delivered, policy=policy.default)
+    assert (sent["Date"].datetime.day, sent["Bcc"]) == (28, None)
+    assert later.raw.replace(b"28 Dec", b"23 Dec").replace(b"Mon,", b"Wed,") == mail.raw

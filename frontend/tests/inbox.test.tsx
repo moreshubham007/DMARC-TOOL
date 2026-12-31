@@ -1,7 +1,7 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Editor } from "@tiptap/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import InboxPage from "@/app/(app)/inbox/page";
 import { AppShell } from "@/components/app-shell";
@@ -9,7 +9,8 @@ import { parseRecipients } from "@/components/inbox/address-input";
 import { subjectFor } from "@/components/inbox/composer";
 import { mailActions, moving } from "@/components/inbox/mail-actions";
 import { dateGroup } from "@/components/inbox/message-list";
-import type { MailFolder, Mailbox, MailMessage, MailSummary, Role } from "@/lib/types";
+import { sendTimes } from "@/components/inbox/scheduled";
+import type { MailFolder, Mailbox, MailMessage, MailSummary, Role, ScheduledMail } from "@/lib/types";
 
 import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
 
@@ -17,6 +18,14 @@ beforeEach(() => {
   resetNavigation("/inbox");
   localStorage.clear(); // the inbox keeps its layout there
 });
+afterEach(() => vi.useRealTimers());
+
+/** For tests that send: mail waits 10 seconds for Undo, which `undoTimePasses` skips. */
+function userWhoSends() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+}
+const undoTimePasses = () => act(() => vi.advanceTimersByTimeAsync(10_000));
 
 const MAILBOX: Mailbox = {
   id: "m1",
@@ -151,6 +160,7 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailb
     return { json: { refused: [] } };
   });
   server.on("GET", "/inbox/signatures", { json: [] });
+  server.on("GET", "/inbox/scheduled", { json: [] });
   server.on("GET", "/inbox/contacts", { json: [] });
   return server;
 }
@@ -486,8 +496,8 @@ describe("master inbox", () => {
   it("replies to everyone from the reading pane, then shows the message as replied", async () => {
     resetNavigation("/inbox", "message=msg1");
     const server = inboxApi("analyst", message({ seen: true }));
+    const user = userWhoSends();
     renderWithAuth(<InboxPage />);
-    const user = userEvent.setup();
 
     const pane = await screen.findByRole("article", { name: "Message" });
     await user.click(await within(pane).findByRole("button", { name: "Reply all" }));
@@ -499,6 +509,9 @@ describe("master inbox", () => {
     expect(within(messageActions()).getByRole("button", { name: "Reply all" })).toBeDisabled();
     await user.type(await within(form).findByRole("textbox", { name: "Message text" }), "Paid, thanks.");
     await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(screen.getByText("Sending Re: Invoice 42…")).toBeInTheDocument();
+    expect(sends(server)).toEqual([]);
+    await undoTimePasses();
 
     expect(await screen.findByText("Sent.")).toBeInTheDocument();
     expect(sends(server)).toEqual([
@@ -521,15 +534,15 @@ describe("master inbox", () => {
     await waitFor(() => expect(within(row).getByRole("img", { name: "Replied" })).toBeInTheDocument());
   });
 
-  it("keeps the reply when sending fails", async () => {
+  it("keeps the reply when sending fails, to open and send again", async () => {
     resetNavigation("/inbox", "message=msg1");
     const server = inboxApi("analyst", message({ seen: true, reply_all_recipients: { to: [PRIYA], cc: [] } }));
     server.on("POST", "/inbox/send", {
       status: 503,
       json: { detail: "Couldn't connect to smtp.acme.example. Your message wasn't sent; try again." },
     });
+    const user = userWhoSends();
     renderWithAuth(<InboxPage />);
-    const user = userEvent.setup();
 
     // Reply all would add no one, so only Reply is offered.
     const pane = await screen.findByRole("article", { name: "Message" });
@@ -539,13 +552,115 @@ describe("master inbox", () => {
     const box = await screen.findByRole("textbox", { name: "Message text" });
     await user.type(box, "Paid.");
     await user.click(screen.getByRole("button", { name: "Send" }));
+    await undoTimePasses();
 
     expect(await screen.findByText(/Your message wasn't sent; try again/)).toBeInTheDocument();
     expect(sends(server)).toEqual([
       { payload: expect.objectContaining({ mode: "reply", to: [PRIYA], cc: [], html: "<p>Paid.</p>" }), files: [] },
     ]);
-    expect(box).toHaveTextContent("Paid.");
-    expect(screen.getByRole("form", { name: "Reply" })).toBeInTheDocument();
+    expect(screen.getByText("Not sent: Re: Invoice 42")).toBeInTheDocument();
+    expect(localStorage.getItem("inbox-draft:reply:msg1")).toContain("Paid."); // also after a reload
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const form = await screen.findByRole("form", { name: "Reply" });
+    expect(await within(form).findByRole("textbox", { name: "Message text" })).toHaveTextContent("Paid.");
+    expect(screen.queryByText("Not sent: Re: Invoice 42")).not.toBeInTheDocument();
+  });
+
+  it("schedules mail for later, and lists it to move, send now or delete", async () => {
+    const server = inboxApi();
+    const waiting: ScheduledMail = {
+      id: "s1",
+      mailbox: "Sales",
+      recipients: ["ben@client.example"],
+      subject: "Offer",
+      body_text: "Our offer",
+      attachments: 1,
+      send_at: new Date(2099, 0, 5, 8).toISOString(),
+      status: "waiting",
+      error: null,
+    };
+    const failed: ScheduledMail = { ...waiting, id: "s2", subject: "Late", status: "failed", error: "Reconnect the mailbox." };
+    const partly: ScheduledMail = { ...waiting, id: "s3", subject: "Some", status: "partly", error: "Refused x@y.example." };
+    let rows: ScheduledMail[] = [];
+    server.on("GET", "/inbox/scheduled", () => ({ json: rows }));
+    server.on("POST", "/inbox/scheduled", () => {
+      rows = [waiting, failed, partly];
+      return { status: 201, json: waiting };
+    });
+    server.on("PATCH", "/inbox/scheduled/s1", { status: 204 });
+    server.on("PATCH", "/inbox/scheduled/s2", { status: 204 });
+    server.on("DELETE", "/inbox/scheduled/s1", { status: 204 });
+    const { unmount } = renderWithAuth(<InboxPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "New email" }));
+    const form = await screen.findByRole("form", { name: "New email" });
+    await user.keyboard("ben@client.example;");
+    await user.type(within(form).getByRole("textbox", { name: "Subject" }), "Offer");
+    await user.type(await within(form).findByRole("textbox", { name: "Message text" }), "Our offer");
+    await user.click(within(form).getByRole("button", { name: "Send later" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Tomorrow 8:00" }));
+    expect(await screen.findByText(/^Scheduled for .*08:00\.$/)).toBeInTheDocument();
+    expect(form).not.toBeInTheDocument();
+    expect(localStorage.getItem("inbox-draft:new:new")).toBeNull();
+    expect(sends(server)).toEqual([]);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("2 scheduled emails need your attention.");
+    await user.click(screen.getByRole("button", { name: /^Scheduled/ }));
+    expect(navigation.replace.mock.lastCall?.[0]).toBe("/inbox?scheduled=1");
+    unmount();
+    resetNavigation("/inbox", "scheduled=1");
+    renderWithAuth(<InboxPage />);
+    const view = await screen.findByRole("region", { name: "Scheduled" });
+    const [first, second, third] = within(view).getAllByRole("listitem");
+    expect(first).toHaveTextContent("5 Jan 2099, 08:00");
+    expect(first).toHaveTextContent("From Sales to ben@client.example");
+    expect(second).toHaveTextContent("Not sentReconnect the mailbox.");
+    expect(within(third).queryByRole("button", { name: "Send now" })).not.toBeInTheDocument(); // it went out
+
+    await user.click(within(second).getByRole("button", { name: "Send now" }));
+    await user.click(within(first).getByRole("button", { name: "Change time" }));
+    const time = await screen.findByLabelText("Date and time");
+    expect(time).toHaveValue("2099-01-05T08:00");
+    fireEvent.change(time, { target: { value: "2099-01-06T09:30" } });
+    await user.click(screen.getByRole("button", { name: "Schedule" }));
+    await user.click(within(first).getByRole("button", { name: "Cancel sending" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(server.calls.filter((c) => /scheduled\/s/.test(c.path)).map((c) => [c.method, c.path, c.body])).toEqual([
+        ["PATCH", "/inbox/scheduled/s2", { send_at: null }],
+        ["PATCH", "/inbox/scheduled/s1", { send_at: new Date(2099, 0, 6, 9, 30).toISOString() }],
+        ["DELETE", "/inbox/scheduled/s1", undefined],
+      ]),
+    );
+  });
+
+  it("offers tomorrow and the next Monday at 8:00", () => {
+    const offered = (day: number) => sendTimes(new Date(2027, 0, day, 23)).map(([label, at]) => [label, at.getDate(), at.getHours()]);
+    expect(offered(1)).toEqual([["Tomorrow 8:00", 2, 8], ["Monday 8:00", 4, 8]]); // a Friday
+    expect(offered(3)).toEqual([["Tomorrow 8:00", 4, 8]]); // a Sunday
+    expect(offered(4)).toEqual([["Tomorrow 8:00", 5, 8], ["Monday 8:00", 11, 8]]); // a Monday
+  });
+
+  it("doesn't replace another email being written when one is taken back", async () => {
+    const server = inboxApi();
+    const user = userWhoSends();
+    renderWithAuth(<InboxPage />);
+    await user.click(await screen.findByRole("button", { name: "New email" }));
+    await user.keyboard("ben@client.example;");
+    await user.type(await screen.findByRole("textbox", { name: "Subject" }), "First");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Write your message first.")).toBeInTheDocument();
+    await user.type(await screen.findByRole("textbox", { name: "Message text" }), "Hi");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.click(screen.getByRole("button", { name: "New email" }));
+    await user.type(await screen.findByRole("textbox", { name: "Subject" }), "Second");
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByText("Not sent: First")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Subject" })).toHaveValue("Second");
+    await undoTimePasses();
+    expect(sends(server)).toEqual([]);
   });
 
   it("keeps text typed after a link out of it, as Outlook does", async () => {
@@ -599,8 +714,8 @@ describe("master inbox", () => {
         { account_id: "m2", html: "<p>Support desk</p>" },
       ],
     });
+    const user = userWhoSends();
     renderWithAuth(<InboxPage />);
-    const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "New email" }));
     const form = await screen.findByRole("form", { name: "New email" });
@@ -631,7 +746,18 @@ describe("master inbox", () => {
     expect(within(form).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt5 B");
     expect(sends(server)).toEqual([]);
 
+    // Undo brings all of it back, the file and the mailbox too.
     await user.click(within(form).getByRole("button", { name: "Send" }));
+    expect(form).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await undoTimePasses();
+    expect(sends(server)).toEqual([]);
+    const again = await screen.findByRole("form", { name: "New email" });
+    expect(within(again).getByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt5 B");
+    expect(again).toHaveTextContent("Support <support@acme.example>");
+
+    await user.click(within(again).getByRole("button", { name: "Send" }));
+    await undoTimePasses();
     expect(await screen.findByText("Sent.")).toBeInTheDocument();
     expect(sends(server)).toEqual([
       {
@@ -658,8 +784,8 @@ describe("master inbox", () => {
     resetNavigation("/inbox", "message=msg1");
     const terms = { part: "3", filename: "terms.pdf", content_type: "application/pdf", size: 1024 };
     const server = inboxApi("analyst", message({ seen: true, attachments: [...message().attachments, terms] }));
+    const user = userWhoSends();
     renderWithAuth(<InboxPage />);
-    const user = userEvent.setup();
 
     expect(await screen.findByRole("heading", { name: "Invoice 42" })).toBeInTheDocument();
     await user.keyboard("{Control>}{Shift>}f{/Shift}{/Control}");
@@ -670,6 +796,9 @@ describe("master inbox", () => {
     expect(within(form).getByRole("checkbox", { name: /invoice\.pdf/ })).toBeChecked();
     await user.click(within(form).getByRole("checkbox", { name: /terms\.pdf/ }));
     await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(sends(server)).toEqual([]);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange")); // leaving the tab sends it at once
 
     await waitFor(() =>
       expect(sends(server)).toEqual([

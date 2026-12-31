@@ -917,8 +917,8 @@ function MailboxActions({ mailbox, onChanged }: { mailbox: Mailbox; onChanged: (
         title={`Remove ${mailbox.email_address}?`}
         description={
           <p>
-            The mail we copied from it is deleted from Inbox Fairy. Nothing changes in the mailbox
-            itself.
+            The mail we copied from it is deleted from Inbox Fairy, and email scheduled to go out from it
+            isn&apos;t sent. Nothing changes in the mailbox itself.
           </p>
         }
         confirmLabel="Remove mailbox"

@@ -11,6 +11,7 @@ from app.database.models.enums import (
     InboxFolderRole,
     InboxProvider,
     MemberRole,
+    ScheduledStatus,
 )
 
 
@@ -235,6 +236,24 @@ class SendRequest(BaseModel):
 
 class SendOut(BaseModel):
     refused: list[str]  # recipients the mail server refused; everyone else got it
+
+
+class ScheduledOut(BaseModel):
+    """Mail the member wrote to go out later, or that couldn't."""
+
+    id: uuid.UUID
+    mailbox: str
+    recipients: list[str]
+    subject: str
+    body_text: str
+    attachments: int
+    send_at: datetime
+    status: ScheduledStatus  # "sending" from the moment it is due
+    error: str | None
+
+
+class RescheduleRequest(BaseModel):
+    send_at: AwareDatetime | None  # None: now
 
 
 class SignatureOut(BaseModel):

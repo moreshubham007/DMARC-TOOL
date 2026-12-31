@@ -11,7 +11,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -23,6 +23,7 @@ from app.database.models import (
     InboxAccountAccess,
     InboxFolder,
     InboxMessage,
+    InboxScheduledMail,
     User,
 )
 from app.database.models.enums import InboxFolderRole, InboxProvider
@@ -72,6 +73,7 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("PUT", "/api/v1/inbox/accounts/{account_id}/access"): {"user_ids": []},
     ("PATCH", "/api/v1/inbox/messages/{message_id}"): {"seen": True},
     ("PUT", "/api/v1/inbox/signatures/{account_id}"): {"html": "<p>attacker</p>"},
+    ("PATCH", "/api/v1/inbox/scheduled/{scheduled_id}"): {"send_at": None},
 }
 
 
@@ -151,7 +153,18 @@ def victim(api: ApiHarness) -> Victim:
                 {"part": "2", "filename": "x.pdf", "content_type": "application/pdf", "size": 5}
             ],
         )
-        db.add(message)
+        scheduled = InboxScheduledMail(
+            organization_id=mailbox.organization_id,
+            account_id=mailbox.id,
+            user_id=owner_id,
+            send_at=datetime.now(UTC) + timedelta(days=1),
+            subject="acme private mail",
+            body_text="acme private mail",
+            details={"recipients": ["ceo@acme.example"], "attachments": 0},
+            message_id="<1@acme.example>",
+            raw=b"",
+        )
+        db.add_all([message, scheduled])
         db.commit()
     ids = {
         "domain_id": domain_id,
@@ -161,6 +174,7 @@ def victim(api: ApiHarness) -> Victim:
         "invitation_id": invitation["id"],
         "account_id": str(mailbox.id),
         "message_id": str(message.id),
+        "scheduled_id": str(scheduled.id),
         "ip": "192.0.2.1",
     }
     return Victim(
@@ -254,9 +268,13 @@ def test_other_tenant_cannot_act_on_the_victims_mail(victim: Victim, attacker: T
         {"mode": "new", "account_id": victim.ids["account_id"]},
     ):
         payload = json.dumps(draft | {"to": to, "html": "<p>hi</p>"})
-        resp = attacker.post(f"{API}/inbox/send", data={"payload": payload})
-        assert resp.status_code == 404, draft["mode"]
-        assert not any(s in resp.text for s in victim.secrets), draft["mode"]
+        later = {"payload": payload, "send_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()}
+        for path in ("send", "scheduled"):
+            resp = attacker.post(f"{API}/inbox/{path}", data=later)
+            assert resp.status_code == 404, draft["mode"]
+            assert not any(s in resp.text for s in victim.secrets), draft["mode"]
+    (kept,) = victim.client.get(f"{API}/inbox/scheduled").json()
+    assert (kept["id"], kept["status"]) == (victim.ids["scheduled_id"], "waiting")
 
     # Address suggestions come only from the attacker's own mail.
     suggest = {"q": "ceo"}

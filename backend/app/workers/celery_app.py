@@ -26,6 +26,7 @@ MAILSYNC_QUEUE = "mailsync"
 SYNC_MAILBOX_TASK_NAME = "app.workers.tasks.sync_mailbox"
 PUSH_FLAGS_TASK_NAME = "app.workers.tasks.push_message_flags"
 FILE_SENT_TASK_NAME = "app.workers.tasks.file_sent"
+SEND_SCHEDULED_TASK_NAME = "app.workers.tasks.send_scheduled_mail"
 SUMMARIZE_TASK_NAME = "app.workers.tasks.summarize_reply"
 MONTHLY_SUMMARIES_TASK_NAME = "app.workers.tasks.send_monthly_summaries"
 
@@ -52,6 +53,7 @@ def create_celery() -> Celery:
             SYNC_MAILBOX_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             PUSH_FLAGS_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             FILE_SENT_TASK_NAME: {"queue": MAILSYNC_QUEUE},
+            SEND_SCHEDULED_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             SUMMARIZE_TASK_NAME: {"queue": MAILSYNC_QUEUE},
             MONTHLY_SUMMARIES_TASK_NAME: {"queue": MAILSYNC_QUEUE},  # waits on AI providers
         },
@@ -88,6 +90,10 @@ def create_celery() -> Celery:
             },
             "schedule-mailbox-syncs": {
                 "task": "app.workers.tasks.schedule_mailbox_syncs",
+                "schedule": timedelta(minutes=1),
+            },
+            "send-due-scheduled-mail": {
+                "task": "app.workers.tasks.send_due_scheduled_mail",
                 "schedule": timedelta(minutes=1),
             },
             "send-monthly-summaries": {

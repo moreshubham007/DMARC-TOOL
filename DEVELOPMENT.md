@@ -2786,3 +2786,24 @@ organization lets only its admin approve apps had no way to ask for that approva
   second row.
 - **AI labels are tabs** above the list instead of a dropdown, still only once replies have
   labels. They scroll sideways where the list is narrow.
+
+## Additional: send later and undo send in the master inbox (2026-12-31)
+
+- **Send later**: the arrow next to Send offers tomorrow and Monday at 8:00 or any time up to a
+  year ahead, in the browser's time zone. The mail is checked and built when it is scheduled, and
+  kept whole with its attachments in `inbox_scheduled_mail` (migration `1717968b4b03`), 50 per
+  member at most. So a reply or forward still goes out if the original is deleted meanwhile.
+- **Sending**: beat runs `send_due_scheduled_mail` every minute, which queues one
+  `send_scheduled_mail` per mail on `mailsync`. It checks again that the writer is active, may
+  send and may read the mailbox. Removing the member or the mailbox deletes the mail.
+- **Never twice**: a worker marks the mail `sending` and commits before it sends. If the
+  connection breaks while sending, or the worker dies (`sending` for 15 minutes), it becomes
+  `unsure`, "Check before resending". Other failures become `failed` with the reason. Nothing is
+  retried by itself, except mail over the mailbox's hourly limit, which waits.
+- **Scheduled** in the folder pane (`?scheduled=1`) lists the user's own mail: send now, change
+  the time, cancel. A bar above the inbox says when one needs attention. Cancelling deletes the
+  text; it does not go back to a draft.
+- **Undo send** is in the browser (`outbox.tsx`): Send holds the mail for 10 seconds, then calls
+  `POST /inbox/send`. Leaving the inbox or hiding the tab sends it at once, without Undo.
+- **Deploy**: run the migration, restart the API, workers and beat, and reload nginx: its 30 MB
+  upload limit now covers `/api/v1/inbox/scheduled` too.

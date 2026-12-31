@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 from sqlalchemy import (
@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     cast,
     column,
+    delete,
     func,
     literal,
     or_,
@@ -32,9 +33,10 @@ from sqlalchemy import (
     true,
     tuple_,
     union_all,
+    update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, distinct_on, insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.crypto import DecryptionError
 from app.core.rate_limit import RateLimiter
@@ -43,13 +45,16 @@ from app.database.models import (
     InboxAccountAccess,
     InboxFolder,
     InboxMessage,
+    InboxScheduledMail,
     InboxSignature,
+    User,
 )
 from app.database.models.enums import (
     AiLabel,
     InboxAccountStatus,
     InboxFolderRole,
     InboxProvider,
+    ScheduledStatus,
 )
 from app.inbox import reply as reply_mail
 from app.inbox.imap_client import (
@@ -62,7 +67,7 @@ from app.inbox.imap_client import (
     Moved,
 )
 from app.inbox.mime import find_attachment, html_to_text, sanitize_html
-from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError, SmtpUnsureError
 from app.inbox.sync import ANSWERED, FORWARDED, ROLE_ORDER, claim_due_accounts
 from app.schemas.inbox import (
     MAX_RECIPIENTS,
@@ -75,14 +80,23 @@ from app.schemas.inbox import (
     MessagePage,
     MessageSummaryOut,
     RecipientsOut,
+    ScheduledOut,
     SendOut,
     SendRequest,
     SignatureOut,
 )
 from app.services.audit import record_audit
-from app.services.errors import ConflictError, NotFoundError, UnavailableError, ValidationError
+from app.services.errors import (
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitedError,
+    ServiceError,
+    UnavailableError,
+    ValidationError,
+)
 from app.services.inbox_service import granted_accounts
-from app.services.org_service import OrgContext
+from app.services.org_service import OrgContext, member_context
 from app.services.permissions import Permission
 
 logger = logging.getLogger(__name__)
@@ -95,6 +109,11 @@ MAX_SEARCH_TERMS = 8
 TYPO_SIMILARITY = 0.35
 TYPO_MIN_LENGTH = 4  # shorter words resemble too many others
 SENDS_PER_HOUR = 60  # per mailbox
+MAX_SCHEDULED = 50  # per member: each is kept whole, with its attachments
+SCHEDULE_DAYS = 366  # how far ahead
+# A send that takes longer than this was cut off (a worker crashed or was restarted).
+SENDING_LIMIT = timedelta(minutes=15)
+UNSURE = "It may have gone out. Look in Sent before you send it again."
 ATTACHMENTS_LIMIT = 25 * 2**20  # in all, per message
 # shortcut: Graph takes a request of 4 MB at most, and counts MIME base64-encoded, so
 # Microsoft mailboxes attach 2 MB; more needs Mail.ReadWrite and upload sessions.
@@ -187,6 +206,7 @@ class Filing:
 
 
 SentFiler = Callable[[Filing], None]
+ScheduledQueue = Callable[[uuid.UUID], None]  # sends mail that is due
 
 
 def queue_flag_push(message_ids: list[uuid.UUID], fields: list[str]) -> None:
@@ -222,6 +242,17 @@ def queue_filing(filing: Filing) -> None:
         )
     except Exception:  # the mail went out; only its copy in Sent is missing
         logger.warning("Could not queue filing sent mail in Sent", exc_info=True)
+
+
+def queue_scheduled(scheduled_id: uuid.UUID) -> None:
+    from app.workers.celery_app import MAILSYNC_QUEUE, SEND_SCHEDULED_TASK_NAME, celery_app
+
+    try:
+        celery_app.send_task(
+            SEND_SCHEDULED_TASK_NAME, args=[str(scheduled_id)], queue=MAILSYNC_QUEUE
+        )
+    except Exception:  # beat finds it within the minute
+        logger.warning("Could not queue scheduled mail", exc_info=True)
 
 
 def queue_syncs(account_ids: list[uuid.UUID]) -> None:
@@ -939,23 +970,30 @@ def _attachment(raw: bytes, listed: dict[str, Any]) -> reply_mail.Attachment:
     return reply_mail.Attachment(name or f"attachment{extension}", content_type, data)
 
 
-def send_mail(
+@dataclass(frozen=True)
+class Prepared:
+    """Checked mail, ready to go out."""
+
+    account: InboxAccount
+    mail: reply_mail.Mail
+    original: InboxMessage | None
+    details: dict[str, Any]  # for the audit log
+
+
+def _prepare(
     db: Session,
     ctx: OrgContext,
     draft: SendRequest,
     uploads: list[reply_mail.Attachment],
     *,
-    send: MailSender,
     open_source: SourceOpener,
     limiter: RateLimiter,
-    now: datetime | None = None,
-) -> tuple[SendOut, Filing]:
-    """Send mail written in the inbox: new mail from a mailbox the member may read, or a
-    reply or forward from its message's mailbox, which marks that message answered or
-    forwarded. A forward can take the original's attachments, read from its mail server.
-
-    Returns what to file in Sent (SentFiler) once this is committed.
-    """
+    scope: str,
+    now: datetime,
+) -> Prepared:
+    """Mail written in the inbox: new mail from a mailbox the member may read, or a reply or
+    forward from its message's mailbox. A forward can take the original's attachments, read
+    from its mail server."""
     original: InboxMessage | None = None
     folder: InboxFolder | None = None
     if draft.message_id is not None:
@@ -979,7 +1017,7 @@ def send_mail(
     limit = attachments_limit(account)
     if sum(len(a.data) for a in uploads) > limit:
         raise too_large(limit)
-    limiter.hit("inbox-send", str(account.id), limit=SENDS_PER_HOUR, window_seconds=3600)
+    limiter.hit(scope, str(account.id), limit=SENDS_PER_HOUR, window_seconds=3600)
     attachments = list(uploads)
     if parts and original is not None and folder is not None:
         raw = _fetch(account, folder, original, open_source, "forwarded")
@@ -995,11 +1033,27 @@ def send_mail(
         bcc=bcc,
         subject=draft.subject,
         html=draft.html,
-        now=now or datetime.now(UTC),
+        now=now,
         original=original,
         forward=forward,
         attachments=attachments,
     )
+    details = {
+        "email_address": account.email_address,
+        "mode": draft.mode,
+        "recipients": mail.recipients,
+        "attachments": len(attachments),
+        "attachment_bytes": size,
+    }
+    return Prepared(account, mail, original, details)
+
+
+def _deliver(
+    db: Session, ctx: OrgContext, prepared: Prepared, send: MailSender
+) -> tuple[SendOut, Filing]:
+    """Send it, and mark the message it answers or forwards. Returns what to file in Sent
+    (SentFiler) once this is committed."""
+    account, mail, original = prepared.account, prepared.mail, prepared.original
     try:
         refused = send(account, mail)
     except SmtpAuthError as exc:
@@ -1010,12 +1064,15 @@ def send_mail(
         ) from exc
     except SmtpRefusedError as exc:
         raise ValidationError(str(exc)) from exc
+    except SmtpUnsureError as exc:
+        raise UnavailableError(f"{exc} {UNSURE}") from exc
     except SmtpError as exc:
         raise UnavailableError(f"{exc} Your message wasn't sent; try again.") from exc
     except ValidationError as exc:  # the SSRF guard: the SMTP server's name no longer checks out
         raise ValidationError(f"{exc} Your message wasn't sent.") from exc
     mark = None
     if original is not None:
+        forward = prepared.details["mode"] == "forward"
         mark = FORWARDED if forward else ANSWERED
         if forward:
             original.forwarded = True
@@ -1028,13 +1085,7 @@ def send_mail(
         actor_user_id=ctx.user.id,
         target_type="inbox_account",
         target_id=account.id,
-        details={
-            "email_address": account.email_address,
-            "mode": draft.mode,
-            "recipients": mail.recipients,
-            "attachments": len(attachments),
-            "attachment_bytes": size,
-        },
+        details=prepared.details,
     )
     db.flush()
     return SendOut(refused=refused), Filing(
@@ -1044,6 +1095,250 @@ def send_mail(
         original.id if original is not None else None,
         mark,
     )
+
+
+def send_mail(
+    db: Session,
+    ctx: OrgContext,
+    draft: SendRequest,
+    uploads: list[reply_mail.Attachment],
+    *,
+    send: MailSender,
+    open_source: SourceOpener,
+    limiter: RateLimiter,
+) -> tuple[SendOut, Filing]:
+    """Send mail written in the inbox. Returns what to file in Sent once this is committed."""
+    prepared = _prepare(
+        db,
+        ctx,
+        draft,
+        uploads,
+        open_source=open_source,
+        limiter=limiter,
+        scope="inbox-send",
+        now=datetime.now(UTC),
+    )
+    return _deliver(db, ctx, prepared, send)
+
+
+def _check_time(send_at: datetime, now: datetime) -> None:
+    if send_at <= now:
+        raise ValidationError("Choose a time that hasn't passed.")
+    if send_at > now + timedelta(days=SCHEDULE_DAYS):
+        raise ValidationError("Mail can be scheduled up to a year ahead.")
+
+
+def schedule_mail(
+    db: Session,
+    ctx: OrgContext,
+    draft: SendRequest,
+    uploads: list[reply_mail.Attachment],
+    send_at: datetime,
+    *,
+    open_source: SourceOpener,
+    limiter: RateLimiter,
+) -> ScheduledOut:
+    """Keep mail written in the inbox to send at `send_at`. It is checked and finished now, so
+    what it quotes and forwards is there even if the original is deleted meanwhile."""
+    now = datetime.now(UTC)
+    _check_time(send_at, now)
+    kept = db.scalar(
+        select(func.count()).where(
+            InboxScheduledMail.organization_id == ctx.organization.id,
+            InboxScheduledMail.user_id == ctx.user.id,
+        )
+    )
+    if (kept or 0) >= MAX_SCHEDULED:
+        raise ValidationError(f"You can have {MAX_SCHEDULED} scheduled emails at most.")
+    prepared = _prepare(
+        db,
+        ctx,
+        draft,
+        uploads,
+        open_source=open_source,
+        limiter=limiter,
+        scope="inbox-schedule",
+        now=now,
+    )
+    row = InboxScheduledMail(
+        organization_id=ctx.organization.id,
+        account_id=prepared.account.id,
+        user_id=ctx.user.id,
+        send_at=send_at,
+        subject=draft.subject,
+        body_text=html_to_text(draft.html),
+        details=prepared.details,
+        message_id=prepared.mail.message_id,
+        original_id=prepared.original.id if prepared.original else None,
+        raw=prepared.mail.raw,
+    )
+    db.add(row)
+    db.flush()
+    return _scheduled_out(row, prepared.account, now)
+
+
+def _scheduled_out(row: InboxScheduledMail, account: InboxAccount, now: datetime) -> ScheduledOut:
+    due = row.status == ScheduledStatus.WAITING and row.send_at <= now
+    return ScheduledOut(
+        id=row.id,
+        mailbox=account.display_name or account.email_address,
+        recipients=row.details["recipients"],
+        subject=row.subject,
+        body_text=row.body_text,
+        attachments=row.details["attachments"],
+        send_at=row.send_at,
+        status=ScheduledStatus.SENDING if due else row.status,
+        error=row.error,
+    )
+
+
+def list_scheduled(db: Session, ctx: OrgContext) -> list[ScheduledOut]:
+    """The member's own mail to send later, and what couldn't be sent: the next one first."""
+    rows = db.execute(
+        select(InboxScheduledMail, InboxAccount)
+        .join(InboxAccount, InboxAccount.id == InboxScheduledMail.account_id)
+        .where(
+            InboxScheduledMail.organization_id == ctx.organization.id,
+            InboxScheduledMail.user_id == ctx.user.id,
+        )
+        .order_by(InboxScheduledMail.send_at, InboxScheduledMail.id)
+    )
+    now = datetime.now(UTC)
+    return [_scheduled_out(row, account, now) for row, account in rows]
+
+
+def _own_scheduled(db: Session, ctx: OrgContext, scheduled_id: uuid.UUID) -> InboxScheduledMail:
+    """Locked, so no worker takes it meanwhile."""
+    row = db.scalar(
+        select(InboxScheduledMail)
+        .where(
+            InboxScheduledMail.id == scheduled_id,
+            InboxScheduledMail.organization_id == ctx.organization.id,
+            InboxScheduledMail.user_id == ctx.user.id,
+        )
+        .with_for_update()
+    )
+    if row is None:
+        raise NotFoundError("This email was already sent or cancelled.")
+    if row.status == ScheduledStatus.SENDING:
+        raise ConflictError("This email is being sent now.")
+    return row
+
+
+def reschedule(
+    db: Session, ctx: OrgContext, scheduled_id: uuid.UUID, send_at: datetime | None
+) -> None:
+    """Send it at another time, or now (None): also mail that couldn't be sent."""
+    row = _own_scheduled(db, ctx, scheduled_id)
+    ctx.require(Permission.INBOX_REPLY)
+    if row.status == ScheduledStatus.PARTLY:
+        raise ConflictError("This email was already sent.")
+    now = datetime.now(UTC)
+    if send_at is not None:
+        _check_time(send_at, now)
+    row.send_at = send_at or now
+    row.status, row.error = ScheduledStatus.WAITING, None
+    db.flush()
+
+
+def cancel_scheduled(db: Session, ctx: OrgContext, scheduled_id: uuid.UUID) -> None:
+    db.delete(_own_scheduled(db, ctx, scheduled_id))
+    db.flush()
+
+
+def due_scheduled(db: Session, now: datetime | None = None) -> list[uuid.UUID]:
+    """Mail to send now. Mail whose sending was cut off is left for its writer to check."""
+    now = now or datetime.now(UTC)
+    db.execute(
+        update(InboxScheduledMail)
+        .where(
+            InboxScheduledMail.status == ScheduledStatus.SENDING,
+            InboxScheduledMail.claimed_at < now - SENDING_LIMIT,
+        )
+        .values(status=ScheduledStatus.UNSURE, error=f"Sending was interrupted. {UNSURE}")
+    )
+    return list(
+        db.scalars(
+            select(InboxScheduledMail.id)
+            .where(
+                InboxScheduledMail.status == ScheduledStatus.WAITING,
+                InboxScheduledMail.send_at <= now,
+            )
+            .order_by(InboxScheduledMail.send_at)
+        )
+    )
+
+
+def send_scheduled(
+    sessions: sessionmaker[Session],
+    scheduled_id: uuid.UUID,
+    *,
+    send: MailSender,
+    file: SentFiler,
+    limiter: RateLimiter,
+) -> None:
+    """Send mail that is due, if its writer still may. Safe to run twice: whoever claims it
+    sends it, and a run that dies while sending never leads to a second one."""
+    now = datetime.now(UTC)
+    with sessions() as db:
+        claimed = db.scalar(
+            update(InboxScheduledMail)
+            .where(
+                InboxScheduledMail.id == scheduled_id,
+                InboxScheduledMail.status == ScheduledStatus.WAITING,
+                InboxScheduledMail.send_at <= now,
+            )
+            .values(status=ScheduledStatus.SENDING, claimed_at=now)
+            .returning(InboxScheduledMail.id)
+        )
+        db.commit()  # before it goes out
+    if claimed is None:
+        return
+    with sessions() as db:
+        row = db.get(InboxScheduledMail, scheduled_id)
+        if row is None:
+            return  # the member or the mailbox was removed just now
+        try:
+            result, filing = _send_row(db, row, send, limiter, now)
+        except RateLimitedError:
+            row.status = ScheduledStatus.WAITING  # beat tries again within the minute
+        except ServiceError as exc:
+            unsure = isinstance(exc.__cause__, SmtpUnsureError)
+            row.status = ScheduledStatus.UNSURE if unsure else ScheduledStatus.FAILED
+            row.error = str(exc)
+        else:
+            if result.refused:
+                row.status = ScheduledStatus.PARTLY
+                row.error = f"Sent, but the mail server refused {', '.join(result.refused)}."
+            else:
+                db.execute(delete(InboxScheduledMail).where(InboxScheduledMail.id == row.id))
+            db.commit()
+            file(filing)
+            return
+        db.commit()
+
+
+def _send_row(
+    db: Session, row: InboxScheduledMail, send: MailSender, limiter: RateLimiter, now: datetime
+) -> tuple[SendOut, Filing]:
+    user = db.get_one(User, row.user_id)
+    ctx = member_context(db, row.organization_id, user)
+    if ctx is None or not user.is_active:
+        raise PermissionDeniedError("You no longer have access to this organization.")
+    try:
+        account = _granted_account(db, ctx, row.account_id)
+    except NotFoundError as exc:
+        raise NotFoundError("You no longer have access to this mailbox.") from exc
+    ctx.require(Permission.INBOX_REPLY)
+    _can_send(account)
+    limiter.hit("inbox-send", str(account.id), limit=SENDS_PER_HOUR, window_seconds=3600)
+    original = db.scalar(
+        select(InboxMessage).where(
+            InboxMessage.id == row.original_id, InboxMessage.account_id == account.id
+        )
+    )
+    mail = reply_mail.finished_mail(row.message_id, row.details["recipients"], row.raw, now)
+    return _deliver(db, ctx, Prepared(account, mail, original, row.details), send)
 
 
 def download_attachment(

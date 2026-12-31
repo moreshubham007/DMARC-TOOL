@@ -91,7 +91,7 @@ server {
     }
     # Mail written in the master inbox carries its attachments: 25 MB, more once uploaded.
     # The API then sends it to the mailbox's server before it answers.
-    location = /api/v1/inbox/send {
+    location ~ ^/api/v1/inbox/(send|scheduled)$ {
         limit_req zone=api burst=100 nodelay;
         client_max_body_size 30m;
         proxy_read_timeout 120s;

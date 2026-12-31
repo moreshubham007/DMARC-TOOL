@@ -24,6 +24,7 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
+from pydantic import AwareDatetime
 from pydantic import ValidationError as PydanticValidationError
 
 from app.api.deps import (
@@ -54,6 +55,8 @@ from app.schemas.inbox import (
     MessagePage,
     MessageSummaryOut,
     ReconnectMailboxRequest,
+    RescheduleRequest,
+    ScheduledOut,
     SendOut,
     SendRequest,
     SignatureOut,
@@ -72,6 +75,7 @@ from app.services.inbox_mail_service import (
     FlagPush,
     MailOpener,
     MailSender,
+    ScheduledQueue,
     SentFiler,
     Sort,
     SourceOpener,
@@ -114,6 +118,10 @@ def get_mail_sender() -> MailSender:
 
 def get_sent_filer() -> SentFiler:
     return inbox_mail_service.queue_filing
+
+
+def get_scheduled_queue() -> ScheduledQueue:
+    return inbox_mail_service.queue_scheduled
 
 
 def get_sync_queue() -> SyncQueue:
@@ -466,6 +474,13 @@ def _uploads(files: list[UploadFile]) -> list[Attachment]:
     return found
 
 
+def _draft(payload: str) -> SendRequest:
+    try:
+        return SendRequest.model_validate_json(payload)
+    except PydanticValidationError as exc:
+        raise RequestValidationError(exc.errors(include_url=False)) from exc
+
+
 @router.post("/send", response_model=SendOut)
 def send(
     payload: Annotated[str, Form(max_length=1_000_000)],
@@ -479,14 +494,10 @@ def send(
 ) -> SendOut:
     """Send mail written in the inbox: `payload` is the SendRequest as JSON, `files` the files
     to attach (multipart, as browsers upload files)."""
-    try:
-        draft = SendRequest.model_validate_json(payload)
-    except PydanticValidationError as exc:
-        raise RequestValidationError(exc.errors(include_url=False)) from exc
     result, filing = inbox_mail_service.send_mail(
         db,
         ctx,
-        draft,
+        _draft(payload),
         _uploads(files or []),
         send=send,
         open_source=open_source,
@@ -495,6 +506,55 @@ def send(
     db.commit()
     file(filing)
     return result
+
+
+@router.get("/scheduled", response_model=list[ScheduledOut])
+def list_scheduled(ctx: CurrentOrg, db: DbSession) -> list[ScheduledOut]:
+    return inbox_mail_service.list_scheduled(db, ctx)
+
+
+@router.post("/scheduled", response_model=ScheduledOut, status_code=status.HTTP_201_CREATED)
+def schedule(
+    payload: Annotated[str, Form(max_length=1_000_000)],
+    send_at: Annotated[AwareDatetime, Form()],
+    ctx: CurrentOrg,
+    db: DbSession,
+    limiter: Limiter,
+    open_source: Annotated[SourceOpener, Depends(get_source_opener)],
+    files: Annotated[list[UploadFile] | None, File()] = None,
+) -> ScheduledOut:
+    """Send mail later: the form of POST /send, and when."""
+    result = inbox_mail_service.schedule_mail(
+        db,
+        ctx,
+        _draft(payload),
+        _uploads(files or []),
+        send_at,
+        open_source=open_source,
+        limiter=limiter,
+    )
+    db.commit()
+    return result
+
+
+@router.patch("/scheduled/{scheduled_id}", status_code=status.HTTP_204_NO_CONTENT)
+def reschedule(
+    scheduled_id: uuid.UUID,
+    body: RescheduleRequest,
+    ctx: CurrentOrg,
+    db: DbSession,
+    queue: Annotated[ScheduledQueue, Depends(get_scheduled_queue)],
+) -> None:
+    inbox_mail_service.reschedule(db, ctx, scheduled_id, body.send_at)
+    db.commit()
+    if body.send_at is None:
+        queue(scheduled_id)
+
+
+@router.delete("/scheduled/{scheduled_id}", status_code=status.HTTP_204_NO_CONTENT)
+def cancel_scheduled(scheduled_id: uuid.UUID, ctx: CurrentOrg, db: DbSession) -> None:
+    inbox_mail_service.cancel_scheduled(db, ctx, scheduled_id)
+    db.commit()
 
 
 @router.get("/signatures", response_model=list[SignatureOut])

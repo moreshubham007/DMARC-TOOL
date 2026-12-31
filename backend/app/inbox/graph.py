@@ -11,7 +11,7 @@ import httpx
 
 from app.database.models import InboxAccount
 from app.inbox import oauth
-from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError
+from app.inbox.smtp import SmtpAuthError, SmtpError, SmtpRefusedError, SmtpUnsureError
 
 SEND_URL = f"{oauth.GRAPH_API}/sendMail"
 
@@ -47,5 +47,7 @@ def _post(token: str, body: bytes) -> httpx.Response:
                 content=body,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "text/plain"},
             )
-    except httpx.HTTPError as exc:
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise SmtpError(f"Couldn't reach Microsoft: {exc}") from exc
+    except httpx.HTTPError as exc:
+        raise SmtpUnsureError(f"Lost the connection to Microsoft: {exc}") from exc
