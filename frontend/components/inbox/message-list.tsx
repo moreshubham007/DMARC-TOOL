@@ -1,6 +1,18 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Flag, Forward, Mail, MailOpen, Paperclip, Reply, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Flag,
+  Forward,
+  Inbox,
+  type LucideIcon,
+  Mail,
+  MailOpen,
+  Paperclip,
+  Reply,
+  Trash2,
+} from "lucide-react";
 import {
   type CSSProperties,
   Fragment,
@@ -32,7 +44,8 @@ import { AI_LABELS } from "@/lib/format";
 import type { AiLabel, MailSummary, MessagePage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { AiLabelBadge, LABEL_COLORS } from "./colors";
+import { AiLabelBadge, Avatar, LABEL_COLORS, tint } from "./colors";
+import { FairyMail } from "./fairy-mail";
 import type { Density } from "./layout";
 import type { ActionChoice } from "./mail-actions";
 
@@ -49,11 +62,11 @@ export const SORTS: Record<Sort, [string, string, string]> = {
   size: ["Size", "Largest on top", "Smallest on top"],
   relevance: ["Best match", "Best on top", "Worst on top"], // only for a search
 };
-const FILTERS: [Filter, string][] = [
-  ["all", "All"],
-  ["unread", "Unread"],
-  ["flagged", "Flagged"],
-  ["attachments", "Has attachments"],
+const FILTERS: [Filter, string, LucideIcon][] = [
+  ["all", "All", Inbox],
+  ["unread", "Unread", Mail],
+  ["flagged", "Flagged", Flag],
+  ["attachments", "Has attachments", Paperclip],
 ];
 
 async function pagesAfter(query: Query, page: MessagePage, count: number): Promise<MessagePage[]> {
@@ -297,22 +310,40 @@ function Row({
   onDrag: (id: string | null) => void;
 }) {
   const subject = m.subject || "(no subject)";
+  const to = toRecipients ? m.to_preview[0] : undefined;
   return (
-    <li className="group relative border-b">
-      {canChange && (
-        <input
-          type="checkbox"
-          aria-label={`Select ${subject}`}
-          tabIndex={-1}
-          checked={selected}
-          onChange={() => onSelect(m.id, { add: true, range: false })}
+    <li className="group relative mx-1.5 my-0.5">
+      {/* The avatar gives way to the checkbox; a click beside the checkbox still opens the row. */}
+      <span
+        className={cn(
+          "pointer-events-none absolute left-2.5 z-10 flex items-center justify-center",
+          density === "compact" ? "top-2.5 size-7" : "top-3 size-9",
+          wide && "md:top-1/2 md:size-7 md:-translate-y-1/2",
+        )}
+      >
+        {canChange && (
+          <input
+            type="checkbox"
+            aria-label={`Select ${subject}`}
+            tabIndex={-1}
+            checked={selected}
+            onChange={() => onSelect(m.id, { add: true, range: false })}
+            className={cn(
+              "peer pointer-events-auto absolute z-10 size-4 accent-primary max-md:hidden",
+              !selecting && "opacity-0 group-hover:opacity-100 focus:opacity-100",
+            )}
+          />
+        )}
+        <Avatar
+          name={to ? to.name || to.address || "?" : sender(m)}
+          address={to ? to.address : m.from_address}
           className={cn(
-            "absolute top-3 left-3 z-10 size-4 accent-primary max-md:hidden",
-            wide && "md:top-1/2 md:-translate-y-1/2",
-            !selecting && "opacity-0 group-hover:opacity-100 focus:opacity-100",
+            "size-full text-xs transition-opacity",
+            canChange && "md:group-hover:opacity-0 md:peer-focus:opacity-0",
+            selecting && "md:opacity-0",
           )}
         />
-      )}
+      </span>
       <button
         type="button"
         data-row
@@ -328,18 +359,17 @@ function Row({
         onDragEnd={() => onDrag(null)}
         aria-current={active ? "true" : undefined}
         className={cn(
-          "relative block w-full space-y-0.5 px-3 text-left outline-none select-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          density === "compact" ? "py-1.5" : "py-2.5",
-          canChange && "md:pl-9",
+          "block w-full space-y-0.5 rounded-xl pr-3 text-left transition-colors outline-none select-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          density === "compact" ? "py-1.5 pl-12" : "py-2.5 pl-14",
           // The lines below dissolve into this one, and `order` puts their parts in Gmail's order.
-          wide && "md:flex md:items-center md:gap-3 md:space-y-0",
+          wide && "md:flex md:items-center md:gap-3 md:space-y-0 md:pl-12",
           !m.seen && "bg-primary/5",
-          selected && "bg-accent hover:bg-accent",
-          !m.seen && "before:absolute before:inset-y-0 before:left-0 before:w-1 before:bg-primary",
+          selected && "bg-accent shadow-sm ring-1 ring-primary/30 ring-inset hover:bg-accent",
         )}
       >
         <span className={cn("flex items-center gap-2 text-sm", wide && "md:contents")}>
           <span className={cn("flex min-w-0 flex-1 items-center gap-2", wide && "md:w-44 md:flex-none")}>
+            {!m.seen && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
             <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold")}>
               {!m.seen && <span className="sr-only">Unread: </span>}
               {toRecipients ? recipients(m) : writers(m)}
@@ -356,7 +386,11 @@ function Row({
             </span>
           )}
           <time
-            className={cn("shrink-0 text-xs text-muted-foreground", wide && "md:order-3 md:w-20 md:text-right")}
+            className={cn(
+              "shrink-0 text-xs text-muted-foreground",
+              !m.seen && "font-medium text-primary",
+              wide && "md:order-3 md:w-20 md:text-right",
+            )}
             dateTime={m.received_at}
           >
             {listDate(m.received_at)}
@@ -402,7 +436,7 @@ function Row({
         // Mouse shortcuts; the keyboard has Delete, Ctrl+Q, Ctrl+U and Insert.
         <span
           className={cn(
-            "absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-md bg-background shadow-xs group-hover:flex",
+            "absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-full border bg-card px-1 shadow-sm group-hover:flex",
             wide && "md:top-1/2 md:-translate-y-1/2",
           )}
         >
@@ -529,19 +563,21 @@ export function MessageList({
       <div className="space-y-2 border-b p-3">
         {header}
         <div className="flex items-center gap-2">
-          <h2 className="min-w-0 flex-1 truncate font-semibold">{title}</h2>
+          <h2 className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight">{title}</h2>
           <SortMenu sort={sort} ascending={ascending} onSort={onSort} searching={searching} />
         </div>
         <div className="flex flex-wrap items-center gap-1">
           <div role="group" aria-label="Show" className="flex flex-wrap gap-1">
-            {FILTERS.map(([value, text]) => (
+            {FILTERS.map(([value, text, Icon]) => (
               <Button
                 key={value}
                 size="xs"
-                variant={filter === value ? "secondary" : "ghost"}
+                className="rounded-full"
+                variant={filter === value ? "default" : "ghost"}
                 aria-pressed={filter === value}
                 onClick={() => onFilter(value)}
               >
+                <Icon className="max-sm:hidden" aria-hidden />
                 {text}
               </Button>
             ))}
@@ -565,10 +601,10 @@ export function MessageList({
                 aria-pressed={label === key}
                 onClick={() => onLabel(key)}
                 className={cn(
-                  "flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-xs whitespace-nowrap text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  "flex shrink-0 items-center gap-1.5 rounded-t-lg border-b-2 border-transparent px-2.5 py-2 text-xs whitespace-nowrap text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   label === key && "font-medium text-foreground",
                 )}
-                style={label === key ? { borderColor: color } : undefined}
+                style={label === key ? { borderColor: color, background: tint(color, 12) } : undefined}
               >
                 {key && <span aria-hidden className="size-2 rounded-full" style={{ background: color }} />}
                 {key ? AI_LABELS[key] : "All labels"}
@@ -583,9 +619,10 @@ export function MessageList({
         ) : list.loading ? (
           <LoadingState />
         ) : rows.length === 0 ? (
-          <p className="p-6 text-center text-sm text-muted-foreground">
-            {searching || filter !== "all" || label ? "No messages match." : "No messages here."}
-          </p>
+          <div className="flex flex-col items-center gap-3 px-6 py-10 text-center text-sm text-muted-foreground">
+            <FairyMail className="w-32" />
+            <p>{searching || filter !== "all" || label ? "No messages match." : "No messages here."}</p>
+          </div>
         ) : (
           <>
             <ContextMenu>
@@ -608,8 +645,10 @@ export function MessageList({
                     return (
                       <Fragment key={m.id}>
                         {group && (i === 0 || dateGroup(rows[i - 1].received_at) !== group) && (
-                          <li className="sticky top-0 z-10 border-b bg-card px-3 py-1">
-                            <h3 className="text-xs font-semibold text-muted-foreground">{group}</h3>
+                          <li className="sticky top-0 z-20 bg-card/90 px-3 py-1.5 backdrop-blur-sm">
+                            <h3 className="w-fit rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-accent-foreground">
+                              {group}
+                            </h3>
                           </li>
                         )}
                         <Row

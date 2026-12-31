@@ -1,6 +1,21 @@
 "use client";
 
-import { ArrowLeft, ChevronUp, Download, Forward, MoreHorizontal, Reply, ReplyAll, Sparkles } from "lucide-react";
+import {
+  ArrowLeft,
+  ChevronUp,
+  Download,
+  File,
+  FileArchive,
+  FileSpreadsheet,
+  FileText,
+  Forward,
+  ImageIcon,
+  type LucideIcon,
+  MoreHorizontal,
+  Reply,
+  ReplyAll,
+  Sparkles,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 
@@ -20,7 +35,7 @@ import { formatBytes } from "@/lib/format";
 import type { MailAddress, MailAttachment, Mailbox, MailMessage, MailRecipients, MailSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { AiLabelBadge, Avatar, tint } from "./colors";
+import { AiLabelBadge, Avatar, senderColor, tint } from "./colors";
 import type { ComposeMode } from "./composer";
 import type { ActionChoice, ActionEntry } from "./mail-actions";
 
@@ -83,8 +98,19 @@ function Recipients({ label, list }: { label: string; list: MailAddress[] }) {
   );
 }
 
+/** An attachment's icon and colour, by its content type. */
+function fileLook(type: string): [LucideIcon, string] {
+  if (type.startsWith("image/")) return [ImageIcon, "var(--metric-pink)"];
+  if (/sheet|excel|csv/.test(type)) return [FileSpreadsheet, "var(--metric-teal)"];
+  if (type.includes("pdf")) return [FileText, "var(--status-critical)"];
+  if (/word|^text\//.test(type)) return [FileText, "var(--metric-blue)"];
+  if (/zip|compressed|x-tar/.test(type)) return [FileArchive, "var(--status-warning)"];
+  return [File, "var(--series-pass)"];
+}
+
 function AttachmentButton({ messageId, attachment }: { messageId: string; attachment: MailAttachment }) {
   const [busy, setBusy] = useState(false);
+  const [Icon, color] = fileLook(attachment.content_type);
 
   async function download() {
     setBusy(true);
@@ -110,10 +136,28 @@ function AttachmentButton({ messageId, attachment }: { messageId: string; attach
   }
 
   return (
-    <Button variant="outline" size="sm" disabled={busy} onClick={() => void download()}>
-      <Download aria-hidden />
-      {attachment.filename ?? "Attachment"}
-      {attachment.size !== null && <span className="text-muted-foreground">{formatBytes(attachment.size)}</span>}
+    <Button
+      variant="outline"
+      className="h-auto max-w-full gap-2.5 rounded-xl bg-card p-2 pr-3 text-left"
+      disabled={busy}
+      onClick={() => void download()}
+    >
+      <span
+        aria-hidden
+        className="flex size-9 shrink-0 items-center justify-center rounded-lg"
+        style={{ background: tint(color), color }}
+      >
+        <Icon className="size-4.5" />
+      </span>
+      <span className="min-w-0">
+        <span className="block max-w-52 truncate" title={attachment.filename ?? undefined}>
+          {attachment.filename ?? "Attachment"}
+        </span>{" "}
+        {attachment.size !== null && (
+          <span className="block text-xs font-normal text-muted-foreground">{formatBytes(attachment.size)}</span>
+        )}
+      </span>
+      <Download className="text-muted-foreground" aria-hidden />
     </Button>
   );
 }
@@ -152,7 +196,7 @@ function MessageView({
       <div className="space-y-3 border-b p-4">
         {/* The buttons go below the name when the pane is too narrow for both. */}
         <div className="flex flex-wrap items-start gap-3">
-          <Avatar name={from} address={m.from_address} className="size-9 text-sm" />
+          <Avatar name={from} address={m.from_address} className="size-11 text-base" />
           <div className="min-w-40 flex-1 space-y-0.5 text-sm break-words">
             <p>
               <span className="font-medium">{from}</span>
@@ -215,7 +259,7 @@ function MessageView({
         {m.ai_summary && m.ai_label && (
           <section
             aria-label="AI summary"
-            className="space-y-1 rounded-md border p-3 text-sm"
+            className="space-y-1.5 rounded-xl border p-3.5 text-sm"
             style={{
               background: `linear-gradient(120deg, ${tint("var(--series-pass)", 12)}, ${tint("var(--metric-pink)", 12)})`,
               borderColor: tint("var(--series-pass)", 30),
@@ -364,7 +408,15 @@ export function ReadingPane({
   return (
     <>
       {composer}
-      <div className="flex items-start gap-2 px-4 pt-4">
+      <div className="relative flex items-start gap-2 px-4 pt-5">
+        {/* A wash of the sender's colour, fading out below the header. */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-40"
+          style={{
+            background: `linear-gradient(${tint(senderColor(m.from_address ?? senderOf(m)), 16)}, transparent)`,
+          }}
+        />
         <Button
           variant="ghost"
           size="icon-sm"
@@ -374,7 +426,7 @@ export function ReadingPane({
         >
           <ArrowLeft />
         </Button>
-        <h2 className="min-w-0 flex-1 text-lg font-semibold break-words">{m.subject || "(no subject)"}</h2>
+        <h2 className="min-w-0 flex-1 text-xl font-semibold tracking-tight break-words">{m.subject || "(no subject)"}</h2>
       </div>
       {shown.map((t) =>
         t.id === m.id ? (

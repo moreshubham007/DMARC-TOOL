@@ -39,16 +39,21 @@ function initials(name: string): string {
   return ((words[0]?.[0] ?? "?") + (words.length > 1 && !name.includes("@") ? words.at(-1)![0] : "")).toUpperCase();
 }
 
-/** The sender's initials, always in the same colour for the same address. */
-export function Avatar({ name, address, className }: { name: string; address: string | null; className: string }) {
+/** Always the same colour for the same address. */
+export function senderColor(key: string): string {
   let hash = 0;
-  for (const char of (address ?? name).toLowerCase()) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  const color = AVATAR_COLORS[hash % AVATAR_COLORS.length];
+  for (const char of key.toLowerCase()) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+}
+
+/** The sender's initials, in the sender's colour. */
+export function Avatar({ name, address, className }: { name: string; address: string | null; className: string }) {
+  const color = senderColor(address ?? name);
   return (
     <span
       aria-hidden
       className={cn("flex shrink-0 items-center justify-center rounded-full font-semibold", className)}
-      style={{ background: tint(color, 20), color: `color-mix(in oklab, ${color} 65%, var(--foreground))` }}
+      style={{ background: `linear-gradient(135deg, ${tint(color, 36)}, ${tint(color, 14)})`, color: `color-mix(in oklab, ${color} 65%, var(--foreground))` }}
     >
       {initials(name)}
     </span>

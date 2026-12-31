@@ -184,6 +184,11 @@
     transform: scaleX(0);
   }
 }
+@keyframes fairy-float {
+  50% {
+    transform: translateY(-6px);
+  }
+}
 @layer components {
   /* Each direct child of a page fades up, one after another. */
   .page-enter > * {
@@ -213,6 +218,10 @@
     height: 0;
     pointer-events: none;
     color: var(--muted-foreground);
+  }
+  /* The inbox's winged envelope hovers. */
+  .fairy-float {
+    animation: fairy-float 5s ease-in-out infinite;
   }
   /* Progress bars grow from the left. */
   .bar-grow {

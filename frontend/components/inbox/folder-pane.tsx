@@ -24,6 +24,8 @@ import { Button } from "@/components/ui/button";
 import type { MailFolder, MailFolderRole, Mailbox } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { Avatar, tint } from "./colors";
+
 export type Favorite = "inboxes" | "unread" | "flagged" | "scheduled";
 
 export const ROLES: Record<MailFolderRole, [rank: number, icon: LucideIcon, color?: string]> = {
@@ -81,7 +83,7 @@ function FolderButton({
   onClick,
 }: {
   icon: LucideIcon;
-  color?: string; // the icon's; grey without
+  color?: string; // the icon's, and the open folder's; grey without
   label: string;
   count: number;
   items?: boolean; // count is every message, not the unread ones
@@ -117,17 +119,26 @@ function FolderButton({
       aria-current={active ? "true" : undefined}
       aria-label={railed ? (count > 0 ? `${label}, ${count} ${items ? "items" : "unread"}` : label) : undefined}
       title={railed ? label : undefined}
-      style={railed ? undefined : { paddingLeft: `${0.5 + depth * 0.875}rem` }}
+      style={{
+        paddingLeft: railed ? undefined : `${0.375 + depth * 0.875}rem`,
+        background: active && color ? tint(color, 14) : undefined,
+      }}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent",
+        "flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-accent",
         railed && "justify-center",
-        active && "bg-accent font-medium",
+        active && "bg-accent font-semibold",
         drop && "*:pointer-events-none", // entering the icon or label isn't leaving the folder
         drop && !drop.allowed && "opacity-40",
         target && over && "bg-accent ring-2 ring-primary ring-inset",
       )}
     >
-      <Icon className="size-4 shrink-0 text-muted-foreground" style={{ color }} aria-hidden />
+      <span
+        aria-hidden
+        className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+        style={color ? { color, background: tint(color, active ? 24 : 12) } : undefined}
+      >
+        <Icon className="size-3.5" />
+      </span>
       {!railed && (
         <>
           <span className="flex-1 truncate">{label}</span>
@@ -226,6 +237,11 @@ export function FolderPane({
                 className="flex w-full items-center gap-1 rounded-md p-1 text-left text-xs font-semibold text-muted-foreground hover:bg-accent"
               >
                 {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
+                <Avatar
+                  name={box.display_name ?? box.email_address}
+                  address={box.email_address}
+                  className="mr-0.5 size-5 text-[0.625rem]"
+                />
                 <span className="flex-1 truncate">{box.display_name ?? box.email_address}</span>
                 {box.status === "auth_failed" && (
                   <AlertTriangle role="img" aria-label="Can't sign in" className="size-3.5 text-status-warning" />

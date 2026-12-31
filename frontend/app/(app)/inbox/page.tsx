@@ -8,7 +8,9 @@ import { toast } from "sonner";
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { useFilters } from "@/components/filter-bar";
+import { Avatar } from "@/components/inbox/colors";
 import { type ComposeMode, Composer, type Written } from "@/components/inbox/composer";
+import { FairyMail } from "@/components/inbox/fairy-mail";
 import { type Favorite, FolderPane } from "@/components/inbox/folder-pane";
 import { useInboxLayout } from "@/components/inbox/layout";
 import {
@@ -21,7 +23,7 @@ import {
   MoveDialog,
   moving,
 } from "@/components/inbox/mail-actions";
-import { type Filter, MessageList, type SelectHow, type Sort, SORTS, useMessageList } from "@/components/inbox/message-list";
+import { type Filter, MessageList, type SelectHow, sender, type Sort, SORTS, useMessageList } from "@/components/inbox/message-list";
 import { OutboxBar, type Outgoing, useOutbox } from "@/components/inbox/outbox";
 import { cantSendFrom, ReadingPane, replyOptions } from "@/components/inbox/reading-pane";
 import { hasProblem, ScheduledView } from "@/components/inbox/scheduled";
@@ -748,7 +750,7 @@ function InboxPage() {
             <article
               aria-label="Message"
               className={cn(
-                "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
+                "relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
                 !openId && !writing && "max-md:hidden",
                 paneOff && !openId && !writing && "md:hidden",
               )}
@@ -757,7 +759,14 @@ function InboxPage() {
                 <Composer key={composing?.restored ? "restored" : "new"} mode="new" {...composer} />
               ) : many ? (
                 <div className="m-auto space-y-3 p-6 text-center">
-                  <p className="font-medium">{chosen.length} items selected</p>
+                  <div className="flex justify-center -space-x-2" aria-hidden>
+                    {targets.slice(0, 5).map((m) => (
+                      <span key={m.id} className="rounded-full bg-card ring-2 ring-card">
+                        <Avatar name={sender(m)} address={m.from_address} className="size-12" />
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-lg font-semibold">{chosen.length} items selected</p>
                   <div className="flex flex-wrap justify-center gap-1">
                     <ActionButtons labels entries={entries} onAction={(choice) => run(choice, targets)} />
                   </div>
@@ -792,7 +801,10 @@ function InboxPage() {
                   backOnDesktop={paneOff}
                 />
               ) : (
-                <p className="m-auto p-6 text-sm text-muted-foreground">Choose a message to read it.</p>
+                <div className="m-auto flex flex-col items-center gap-5 p-6 text-center text-sm text-muted-foreground">
+                  <FairyMail className="w-52" />
+                  <p>Choose a message to read it.</p>
+                </div>
               )}
             </article>
           </div>

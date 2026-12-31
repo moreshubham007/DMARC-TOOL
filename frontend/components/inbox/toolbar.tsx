@@ -73,10 +73,15 @@ export function Toolbar({
   onHelp: () => void;
 }) {
   return (
-    <div className="border-b">
+    <div className="border-b bg-linear-to-r from-primary/8 via-transparent to-(--metric-pink)/8">
       <div className="flex items-center gap-1 p-2">
         {canWrite && (
-          <Button size="sm" onClick={() => onCompose("new")} title="New email (N)">
+          <Button
+            size="sm"
+            className="rounded-full shadow-md shadow-primary/25 md:h-9 md:px-4"
+            onClick={() => onCompose("new")}
+            title="New email (N)"
+          >
             <MailPlus aria-hidden />
             <span className="max-md:sr-only">New email</span> {/* phones keep the room for search */}
           </Button>
@@ -96,7 +101,7 @@ export function Toolbar({
               ref={searchRef}
               name="q"
               type="search"
-              className="rounded-full bg-muted/60 md:h-10 md:pl-9"
+              className="rounded-full bg-card md:h-10 md:pl-9"
               defaultValue={q}
               placeholder="Search mail"
               aria-label="Search mail"
@@ -104,7 +109,7 @@ export function Toolbar({
             />
           </div>
           <Select value={scope} onValueChange={(v) => onScope(v as SearchScope)}>
-            <SelectTrigger size="sm" aria-label="Search in" className="w-36 shrink-0">
+            <SelectTrigger size="sm" aria-label="Search in" className="w-36 shrink-0 bg-card data-[size=sm]:rounded-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -242,7 +242,7 @@ describe("master inbox", () => {
     const sales = await screen.findByRole("group", { name: "Sales" });
     await waitFor(() =>
       expect(within(sales).getAllByRole("button").map((b) => b.textContent)).toEqual([
-        "Sales",
+        "SSales", // the avatar's initial (hidden from screen readers), then the name
         "Inbox2 unread",
         "Drafts2 items",
         "Sent",
