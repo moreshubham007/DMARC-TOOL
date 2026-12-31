@@ -844,12 +844,14 @@ describe("master inbox", () => {
     expect(invoice).toHaveAttribute("aria-current", "true");
     await user.pointer({ keys: "[MouseRight]", target: invoice });
     await user.keyboard("{Escape}");
-    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(navigation.push).not.toHaveBeenCalled();
     invoice.focus();
     await user.keyboard("{Enter}");
-    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg1", { scroll: false });
+    // Its own page in the history, so the browser's Back returns to the list.
+    expect(navigation.push).toHaveBeenLastCalledWith("/inbox?message=msg1", { scroll: false });
     await user.click(await findRow(/Lunch\?/));
-    expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
+    expect(navigation.push).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
+    expect(navigation.replace).not.toHaveBeenCalled();
 
     // The folder pane resizes from the keyboard too.
     const splitter = screen.getByRole("separator", { name: "Resize the folder pane" });

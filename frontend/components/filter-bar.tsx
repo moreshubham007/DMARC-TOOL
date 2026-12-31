@@ -25,14 +25,14 @@ export function useFilters() {
   const page = Math.max(1, Number(params.get("page")) || 1);
 
   const update = useCallback(
-    (changes: Record<string, string | null>) => {
+    (changes: Record<string, string | null>, { push = false } = {}) => {
       const next = new URLSearchParams(params.toString());
       for (const [key, value] of Object.entries(changes)) {
         if (value === null || value === "") next.delete(key);
         else next.set(key, value);
       }
       const qs = next.toString();
-      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+      router[push ? "push" : "replace"](qs ? `${pathname}?${qs}` : pathname, { scroll: false });
     },
     [params, pathname, router],
   );

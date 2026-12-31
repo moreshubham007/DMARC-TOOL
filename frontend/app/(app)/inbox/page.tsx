@@ -211,17 +211,21 @@ function InboxPage() {
   }, [opened, rows, whole, canChange, patchRow, reloadFolders, reloadList, reloadMessage]);
 
   const view = (changes: Record<string, string | null>) => update({ page: null, message: null, ...changes });
+  // Phones show the list or the message, never both, as with the reading pane off.
+  const onPhone = () => window.matchMedia("(max-width: 47.99rem)").matches;
+  const fromList = useRef(false); // the browser's previous page is the list the message covers
   const open = (id: string) => {
     setPicked(id);
-    update({ message: id });
+    // A message that covers the list is a page of its own, so the browser's Back returns to the list.
+    const push = !openId && (paneOff || onPhone());
+    if (!openId) fromList.current = push;
+    update({ message: id }, { push });
   };
   const close = () => {
     setPicked(openId); // its row stays chosen in the list
-    update({ message: null });
+    if (fromList.current) window.history.back();
+    else update({ message: null });
   };
-  // Phones always open the message: they show the list or the message, never both.
-  const select = (id: string) =>
-    paneOff && !window.matchMedia("(max-width: 47.99rem)").matches ? setPicked(id) : update({ message: id });
   /** New mail, or a reply or forward of message `id` (the open one when not given). */
   function compose(mode: ComposeMode, id?: string) {
     if (id && id !== openId) open(id);
@@ -244,8 +248,11 @@ function InboxPage() {
     }
   }
 
-  /** A click picks one message, Ctrl+click adds or removes one, Shift+click picks a range. */
-  function selectRow(id: string, { add, range }: SelectHow) {
+  /**
+   * A click opens one message, Ctrl+click adds or removes one, Shift+click picks a range. With the
+   * reading pane off, only a plain click opens it (`opens`); the rest choose its row.
+   */
+  function selectRow(id: string, { add, range }: SelectHow, opens = !add && !range) {
     const at = (x: string | null) => rows.findIndex((m) => m.id === x);
     let ids = [id];
     if (range) {
@@ -256,7 +263,10 @@ function InboxPage() {
       ids = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
     }
     setSelection({ key: viewKey, ids: ids.length > 1 ? ids : [], anchor: range ? anchor : id });
-    if (ids.length === 1) select(ids[0]);
+    if (ids.length === 1) {
+      if (opens || !paneOff || onPhone()) open(ids[0]);
+      else setPicked(ids[0]);
+    }
     if (ids.length === 0) {
       setPicked(null); // its last message was taken out of the selection
       update({ message: null });
@@ -621,18 +631,14 @@ function InboxPage() {
               viewKey={viewKey}
               activeId={activeId}
               chosen={many ? chosen : []}
-              onSelect={(id, how) => {
-                selectRow(id, how);
-                // As in Gmail. Checkboxes, Ctrl+click and a right-click only select.
-                if (paneOff && !how.add && !how.range) open(id);
-              }}
+              onSelect={selectRow}
               canChange={canChange}
               onAction={(choice, m) => run(choice, [m])}
               onDrag={(id) =>
                 setDragged(id === null ? null : many && chosen.includes(id) ? targets : rows.filter((m) => m.id === id))
               }
               onContext={(id) => {
-                if (!(many && chosen.includes(id))) selectRow(id, { add: false, range: false });
+                if (!(many && chosen.includes(id))) selectRow(id, { add: false, range: false }, false);
                 setMenuFor(id);
               }}
               menu={menu}

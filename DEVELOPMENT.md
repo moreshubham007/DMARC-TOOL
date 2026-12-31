@@ -2780,6 +2780,8 @@ organization lets only its admin approve apps had no way to ask for that approva
   icons and date. The same markup stacks as before beside a reading pane and on phones
   (`wide` in `message-list.tsx`). There a click opens the message; checkboxes, Ctrl+click,
   Shift+click and a right-click only select it.
+- **Browser Back** returns from a message to the list, with its scroll position, when the message
+  covers the list (reading pane off, or a phone): opening it adds a history entry.
 - **Search** is larger and centered in the toolbar's first row; the message actions moved to a
   second row.
 - **AI labels are tabs** above the list instead of a dropdown, still only once replies have
