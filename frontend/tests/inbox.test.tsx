@@ -9,7 +9,7 @@ import { parseRecipients } from "@/components/inbox/address-input";
 import { subjectFor } from "@/components/inbox/composer";
 import { mailActions, moving } from "@/components/inbox/mail-actions";
 import { dateGroup } from "@/components/inbox/message-list";
-import { sendTimes } from "@/components/inbox/scheduled";
+import { sendTimes } from "@/components/inbox/time-dialog";
 import type { MailFolder, Mailbox, MailMessage, MailSummary, Role, ScheduledMail } from "@/lib/types";
 
 import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
@@ -568,6 +568,12 @@ describe("master inbox", () => {
 
   it("schedules mail for later, and lists it to move, send now or delete", async () => {
     const server = inboxApi();
+    const inDays = (n: number, h: number, m = 0) => {
+      const d = new Date();
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, h, m);
+    };
+    const [soon, dayAfter] = [inDays(20, 8), inDays(21, 9, 41)];
+    const longDay = (d: Date) => d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     const waiting: ScheduledMail = {
       id: "s1",
       mailbox: "Sales",
@@ -575,7 +581,7 @@ describe("master inbox", () => {
       subject: "Offer",
       body_text: "Our offer",
       attachments: 1,
-      send_at: new Date(2099, 0, 5, 8).toISOString(),
+      send_at: soon.toISOString(),
       status: "waiting",
       error: null,
     };
@@ -613,23 +619,31 @@ describe("master inbox", () => {
     renderWithAuth(<InboxPage />);
     const view = await screen.findByRole("region", { name: "Scheduled" });
     const [first, second, third] = within(view).getAllByRole("listitem");
-    expect(first).toHaveTextContent("5 Jan 2099, 08:00");
+    expect(first).toHaveTextContent(", 08:00");
     expect(first).toHaveTextContent("From Sales to ben@client.example");
     expect(second).toHaveTextContent("Not sentReconnect the mailbox.");
     expect(within(third).queryByRole("button", { name: "Send now" })).not.toBeInTheDocument(); // it went out
 
     await user.click(within(second).getByRole("button", { name: "Send now" }));
     await user.click(within(first).getByRole("button", { name: "Change time" }));
-    const time = await screen.findByLabelText("Date and time");
-    expect(time).toHaveValue("2099-01-05T08:00");
-    fireEvent.change(time, { target: { value: "2099-01-06T09:30" } });
+    const picker = await screen.findByRole("dialog", { name: "Schedule send" });
+    const chosen = (name: string) => within(picker).getByRole("button", { name });
+    expect(picker).toHaveTextContent(`${longDay(soon)}, 08:00`);
+    await waitFor(() => expect(chosen(longDay(soon))).toHaveFocus());
+    await user.keyboard("{ArrowRight}"); // the next day, in the next month if need be
+    await waitFor(() => expect(chosen(longDay(dayAfter))).toHaveFocus());
+    await user.click(chosen("09:30"));
+    expect(picker).toHaveTextContent(`${longDay(dayAfter)}, 09:30`);
+    fireEvent.change(within(picker).getByLabelText("Time"), { target: { value: "" } });
+    expect(chosen("Schedule")).toBeDisabled();
+    fireEvent.change(within(picker).getByLabelText("Time"), { target: { value: "09:41" } });
     await user.click(screen.getByRole("button", { name: "Schedule" }));
     await user.click(within(first).getByRole("button", { name: "Cancel sending" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(server.calls.filter((c) => /scheduled\/s/.test(c.path)).map((c) => [c.method, c.path, c.body])).toEqual([
         ["PATCH", "/inbox/scheduled/s2", { send_at: null }],
-        ["PATCH", "/inbox/scheduled/s1", { send_at: new Date(2099, 0, 6, 9, 30).toISOString() }],
+        ["PATCH", "/inbox/scheduled/s1", { send_at: dayAfter.toISOString() }],
         ["DELETE", "/inbox/scheduled/s1", undefined],
       ]),
     );

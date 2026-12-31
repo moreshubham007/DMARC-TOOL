@@ -100,11 +100,12 @@ export function useOutbox(onSent: (mail: Outgoing) => void) {
 
 export function OutboxBar({ held, onOpen }: { held: Held[]; onOpen: (mail: Outgoing) => void }) {
   return (
-    <div aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-4 z-40 flex flex-col items-center gap-2">
+    // Above the support button and the other notices, which come up at the bottom right.
+    <div aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-20 z-40 flex flex-col items-end gap-2">
       {held.map(({ mail, state }, i) => (
         <div
           key={i}
-          className="pointer-events-auto flex max-w-[calc(100%-4rem)] items-center gap-3 rounded-lg bg-foreground py-2 pr-2 pl-4 text-sm text-background shadow-lg"
+          className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg bg-foreground py-2 pr-2 pl-4 text-sm text-background shadow-lg"
         >
           <span className="truncate">
             {state === "unsent" ? "Not sent: " : "Sending "}

@@ -36,7 +36,7 @@ import { AddressInput, isAddress, type Recipient } from "./address-input";
 import { asWritten, MailEditor, useMailEditor } from "./editor";
 import type { Outgoing } from "./outbox";
 import { fullDate, mailboxName } from "./reading-pane";
-import { sendTimes, TimeDialog } from "./scheduled";
+import { sendTimes, TimeDialog } from "./time-dialog";
 
 export type ComposeMode = "new" | "reply" | "all" | "forward";
 

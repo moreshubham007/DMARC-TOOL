@@ -7,72 +7,12 @@ import { toast } from "sonner";
 import { ConfirmButton } from "@/components/confirm-button";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import type { ApiState } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import type { ScheduledMail } from "@/lib/types";
 
 import { fullDate } from "./reading-pane";
-
-/** Tomorrow and Monday at 8:00 in the user's own time; only tomorrow on a Sunday. */
-export function sendTimes(now: Date): [label: string, at: Date][] {
-  const at8 = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 8);
-  const toMonday = (8 - now.getDay()) % 7 || 7;
-  const tomorrow: [string, Date] = ["Tomorrow 8:00", at8(1)];
-  return toMonday === 1 ? [tomorrow] : [tomorrow, ["Monday 8:00", at8(toMonday)]];
-}
-
-/** What a datetime-local input takes: local time, without a zone. */
-const localInput = (at: Date) => new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-
-export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (at: Date) => void; onClose: () => void }) {
-  const [value, setValue] = useState(() => localInput(first));
-  const [min] = useState(() => localInput(new Date()));
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
-        <form
-          className="contents"
-          onSubmit={(e) => {
-            e.preventDefault();
-            e.stopPropagation(); // not the message form's, when this opens from it
-            onPick(new Date(value));
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>When to send it</DialogTitle>
-            <DialogDescription>
-              In your time zone, {Intl.DateTimeFormat().resolvedOptions().timeZone}. It goes out within about a minute
-              of this time, even with your computer off.
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            type="datetime-local"
-            aria-label="Date and time"
-            required
-            min={min}
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-          />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit">Schedule</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
+import { sendTimes, TimeDialog } from "./time-dialog";
 
 const PROBLEMS: Partial<Record<ScheduledMail["status"], string>> = {
   failed: "Not sent",
