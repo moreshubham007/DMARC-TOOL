@@ -537,7 +537,7 @@ function InboxPage() {
     <>
       {header}
       <div
-        className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-xs md:h-[calc(100dvh-7rem)] md:min-h-[32rem]"
+        className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-xs md:-my-4 md:h-[calc(100dvh-5rem)] md:min-h-[32rem]"
         style={
           {
             "--folder-width": px(layout.folderWidth, FOLDER_WIDTH),
