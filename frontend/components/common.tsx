@@ -119,73 +119,20 @@ export function StatTile({
   value,
   detail,
   icon: Icon,
-  color,
 }: {
   label: string;
   value: string;
   detail?: React.ReactNode;
   icon?: LucideIcon;
-  color?: string; // a CSS colour: tints the tile and fills the icon's badge
 }) {
   return (
-    <div
-      className={cn(
-        "rounded-xl border bg-card p-4 shadow-xs transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md",
-        color &&
-          "border-[color-mix(in_oklab,var(--tone)_30%,var(--card))] bg-[linear-gradient(135deg,color-mix(in_oklab,var(--tone)_16%,var(--card)),var(--card))]",
-      )}
-      style={color ? ({ "--tone": color } as React.CSSProperties) : undefined}
-    >
+    <div className="rounded-xl border bg-card p-4 shadow-xs transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-md">
       <p className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
         {label}
-        {Icon && (
-          <span className={cn(color && "rounded-lg bg-(--tone) p-1.5 text-white")}>
-            <Icon className="size-4" aria-hidden />
-          </span>
-        )}
+        {Icon && <Icon className="size-4" aria-hidden />}
       </p>
       <p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p>
       {detail && <p className="mt-1 text-xs text-muted-foreground">{detail}</p>}
-    </div>
-  );
-}
-
-/** Single-value meter: fill = the share, track = a lighter step of the same hue. */
-export function Meter({
-  label,
-  value,
-  total,
-  hint,
-  color = "var(--series-pass)",
-}: {
-  label: string;
-  value: number;
-  total: number;
-  hint?: string;
-  color?: string;
-}) {
-  const share = total > 0 ? value / total : 0;
-  return (
-    <div>
-      <div className="flex items-baseline justify-between gap-2 text-sm">
-        <span>{label}</span>
-        <span className="tabular-nums">
-          <span className="font-medium">{(share * 100).toFixed(1)}%</span>
-          <span className="text-muted-foreground"> · {formatExact(value)} msgs</span>
-        </span>
-      </div>
-      <div
-        className="mt-1.5 h-2 w-full overflow-hidden rounded-full"
-        style={{ background: `color-mix(in oklab, ${color} 15%, transparent)` }}
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(share * 100)}
-      >
-        <div className="bar-grow h-full rounded-full" style={{ width: `${share * 100}%`, background: color }} />
-      </div>
-      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }

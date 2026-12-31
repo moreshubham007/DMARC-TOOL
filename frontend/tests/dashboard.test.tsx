@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import DashboardPage from "@/app/(app)/dashboard/dashboard";
+import DashboardPage, { squares } from "@/app/(app)/dashboard/dashboard";
 
 import { emptySummary, overview, trends } from "./fixtures";
 import { fakeApi, me, renderWithAuth, resetNavigation } from "./utils";
@@ -30,13 +30,31 @@ describe("dashboard", () => {
     const tiles = within(await screen.findByRole("region", { name: "Summary" }));
     expect(tiles.getByText("27")).toBeInTheDocument(); // messages, not record rows
     expect(tiles.getByText("66.7%")).toBeInTheDocument(); // pass rate
-    expect(tiles.getByText("33.3%")).toBeInTheDocument(); // fail rate
-    expect(tiles.getByText("18 messages passed")).toBeInTheDocument();
-    expect(tiles.getByText("9")).toBeInTheDocument(); // 7 quarantined + 2 rejected
+    expect(tiles.getByText("18")).toBeInTheDocument(); // passed
+    expect(tiles.getByText("33.3% of messages")).toBeInTheDocument(); // fail rate
+    expect(tiles.getAllByText("9")).toHaveLength(2); // failed, and 7 quarantined + 2 rejected
     // DNS state and report arrival are shown separately per domain.
     expect(screen.getByText("None received yet")).toBeInTheDocument();
     expect(screen.getByText(/Last 2 Dec 2026/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "192.0.2.1" })).toHaveAttribute("href", "/sources/192.0.2.1");
+  });
+
+  it("splits messages by how they passed, each counted once", async () => {
+    serve(overview()); // 27 messages: DKIM 15, SPF 13, both 10, failed 9
+    renderWithAuth(<DashboardPage />);
+    expect(await screen.findByText("How your mail proves it is yours")).toBeInTheDocument();
+    const row = (name: string) => screen.getByText(name, { selector: "li > span" }).closest("li");
+    expect(row("DKIM and SPF")).toHaveTextContent(/37\.0% · 10$/);
+    expect(row("DKIM only")).toHaveTextContent(/18\.5% · 5$/);
+    expect(row("SPF only")).toHaveTextContent(/11\.1% · 3$/);
+    expect(row("Neither")).toHaveTextContent(/33\.3% · 9$/);
+  });
+
+  it("draws 100 squares, with one for even a single failure", () => {
+    expect(squares([10, 5, 3, 9])).toEqual([37, 19, 11, 33]);
+    expect(squares([99_999, 0, 0, 1])).toEqual([99, 0, 0, 1]);
+    expect(squares([1, 1, 1, 0])).toEqual([34, 33, 33, 0]);
+    expect(squares([0, 0, 0, 0])).toEqual([0, 0, 0, 0]);
   });
 
   it("summarises health and lists what needs attention", async () => {

@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  FileText,
   Mail,
   RotateCw,
   ShieldAlert,
@@ -17,7 +16,6 @@ import {
 import Link from "next/link";
 
 import { TrendChart } from "@/components/charts/trend-chart";
-import { Meter, StatTile } from "@/components/common";
 import { FilterBar, useFilters } from "@/components/filter-bar";
 import { EmptyState, ErrorState, LoadingState, PageHeader } from "@/components/states";
 import { DomainStatusBadge, StatusBadge, YesNo } from "@/components/status";
@@ -147,73 +145,238 @@ function findings(overview: Overview, qs: string): Finding[] {
   return out;
 }
 
-function HealthCard({ overview, trends, qs }: { overview: Overview; trends: Trends | undefined; qs: string }) {
+/** The pass rate and the messages behind it, on one panel. */
+function Hero({
+  overview,
+  trends,
+  trendsError,
+}: {
+  overview: Overview;
+  trends: Trends | undefined;
+  trendsError: Error | undefined;
+}) {
   const s = overview.summary;
   const h = health(s.dmarc_pass_rate);
   const change = trends ? passRateChange(trends.points) : null;
-  const items = findings(overview, qs);
-
+  const figures = [
+    { label: "Messages checked", value: s.messages, detail: `in ${plural(overview.reports, "report")}` },
+    { label: "Passed DMARC", value: s.dmarc_pass, detail: "proven to be yours", color: "bg-dmarc-pass" },
+    {
+      label: "Failed DMARC",
+      value: s.dmarc_fail,
+      detail: `${formatPercent(ratio(s.dmarc_fail, s.messages))} of messages`,
+      color: "bg-dmarc-fail",
+    },
+    {
+      label: "Quarantined or rejected",
+      value: s.disposition_quarantine + s.disposition_reject,
+      detail: `${formatExact(s.disposition_reject)} rejected by receivers`,
+    },
+  ];
   return (
-    <Card>
-      <CardContent className="grid gap-6 md:grid-cols-[minmax(0,16rem)_1fr]">
-        <div className="space-y-2 md:border-r md:pr-6">
-          <p className="text-sm text-muted-foreground">Authentication health</p>
-          <p className={cn("flex items-center gap-2 text-xl font-semibold", h.tone)}>
-            <h.icon className="size-6" aria-hidden />
+    <section
+      aria-label="Summary"
+      className="relative isolate overflow-hidden rounded-2xl border border-primary/20 bg-card shadow-lg shadow-primary/5"
+    >
+      {/* An envelope's flap. */}
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="absolute inset-x-0 top-0 -z-10 h-3/4 w-full"
+        aria-hidden
+      >
+        <polygon points="0,0 100,0 50,100" className="fill-primary/6" />
+      </svg>
+      <div className="grid gap-x-10 gap-y-6 p-5 sm:p-7 lg:grid-cols-[15rem_minmax(0,1fr)]">
+        <div className="flex flex-col items-start justify-center gap-3">
+          <p className="flex items-center gap-1.5 rounded-full border bg-card py-1 pr-3 pl-2 text-sm font-medium">
+            <h.icon className={cn("size-4", h.tone)} aria-hidden />
             {h.label}
           </p>
-          <p className={cn("text-4xl font-semibold tabular-nums", h.tone)}>{formatPercent(s.dmarc_pass_rate)}</p>
-          <p className="text-xs text-muted-foreground">of messages passed DMARC in this period</p>
+          <p className="text-6xl font-semibold tracking-tight tabular-nums">{formatPercent(s.dmarc_pass_rate)}</p>
+          <p className="text-sm text-muted-foreground">of messages passed DMARC in this period</p>
           {change !== null && Math.abs(change) >= 0.1 && (
-            <p className={cn("flex items-center gap-1 text-xs", change > 0 ? "text-status-good" : "text-status-critical")}>
-              {change > 0 ? <TrendingUp className="size-3.5" aria-hidden /> : <TrendingDown className="size-3.5" aria-hidden />}
-              {change > 0 ? "Up" : "Down"} {Math.abs(change).toFixed(1)} points against the first half of the period
+            <p className="flex items-start gap-1.5 text-sm">
+              {change > 0 ? (
+                <TrendingUp className="mt-0.5 size-4 shrink-0" aria-hidden />
+              ) : (
+                <TrendingDown className="mt-0.5 size-4 shrink-0" aria-hidden />
+              )}
+              <span>
+                {change > 0 ? "Up" : "Down"} {Math.abs(change).toFixed(1)} points against the first half of the period
+              </span>
             </p>
           )}
         </div>
-        <div>
-          <h2 className="mb-2 text-sm font-medium">Things to look at</h2>
-          {items.length === 0 ? (
-            <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <CheckCircle2 className="size-4 text-status-good" aria-hidden />
-              Nothing needs your attention. Every domain is set up, reporting and enforcing.
-            </p>
+        <div className="min-w-0">
+          <h2 className="mb-3 font-medium">Messages per {trends?.interval ?? "day"} (UTC)</h2>
+          {trendsError ? (
+            <ErrorState error={trendsError} />
+          ) : !trends ? (
+            <LoadingState rows={4} label="Loading chart" />
+          ) : s.messages === 0 ? (
+            <EmptyState
+              title="No reports in this period"
+              description="Receivers usually send aggregate reports once a day, about 24 hours after your DMARC record points to us. Check each domain's setup status below."
+            />
           ) : (
-            <ul className="divide-y rounded-lg border">
-              {items.map((f) => (
-                <li key={f.text}>
-                  <Link
-                    href={f.href}
-                    className="group flex items-center gap-3 px-3 py-2.5 text-sm transition-colors hover:bg-muted"
-                  >
-                    <AlertTriangle
-                      className={cn("size-4 shrink-0", f.tone === "critical" ? "text-status-critical" : "text-status-warning")}
-                      aria-label={f.tone === "critical" ? "Problem" : "Warning"}
-                    />
-                    <span className="flex-1">{f.text}</span>
-                    <ArrowRight
-                      className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5"
-                      aria-hidden
-                    />
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            <TrendChart points={trends.points} interval={trends.interval} />
           )}
+        </div>
+      </div>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-5 border-t border-primary/15 p-5 sm:px-7 lg:grid-cols-4">
+        {figures.map((f) => (
+          <div key={f.label}>
+            <dt className="flex items-center gap-2 text-sm text-muted-foreground">
+              {f.color && <span className={cn("size-2.5 shrink-0 rounded-[2px]", f.color)} aria-hidden />}
+              {f.label}
+            </dt>
+            <dd className="mt-1 text-2xl font-semibold tabular-nums">{formatCount(f.value)}</dd>
+            <dd className="text-xs text-muted-foreground">{f.detail}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function FindingsCard({ overview, qs }: { overview: Overview; qs: string }) {
+  const items = findings(overview, qs);
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader>
+        <CardTitle>Things to look at</CardTitle>
+      </CardHeader>
+      <CardContent className="flex-1">
+        {items.length === 0 ? (
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <CheckCircle2 className="size-4 shrink-0 text-status-good" aria-hidden />
+            Nothing needs your attention. Every domain is set up, reporting and enforcing.
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {items.map((f) => (
+              <li key={f.text}>
+                <Link
+                  href={f.href}
+                  className="group flex items-center gap-3 rounded-lg bg-muted/60 p-3 text-sm transition-colors outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <AlertTriangle
+                    className={cn("size-5 shrink-0", f.tone === "critical" ? "text-status-critical" : "text-status-warning")}
+                    aria-label={f.tone === "critical" ? "Problem" : "Warning"}
+                  />
+                  <span className="flex-1">{f.text}</span>
+                  <ArrowRight
+                    className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                    aria-hidden
+                  />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** `counts` as squares out of 100. Even a tiny count gets one, so a few failures still show. */
+export function squares(counts: number[]): number[] {
+  const total = counts.reduce((a, b) => a + b, 0);
+  if (total === 0) return counts.map(() => 0);
+  const out = counts.map((n) => (n > 0 ? Math.max(1, Math.round((n / total) * 100)) : 0));
+  // Rounding leaves it a square or so off 100: the largest share hides that best.
+  out[out.indexOf(Math.max(...out))] += 100 - out.reduce((a, b) => a + b, 0);
+  return out;
+}
+
+/** How messages proved they came from the domain: every message is in exactly one group. */
+function ProofCard({ summary: s }: { summary: Overview["summary"] }) {
+  const groups = [
+    { label: "DKIM and SPF", hint: "safest: one is a backup for the other", value: s.both_aligned_pass, color: "bg-proof-both" },
+    { label: "DKIM only", hint: "usually survives forwarding", value: s.dkim_aligned_pass - s.both_aligned_pass, color: "bg-dmarc-pass" },
+    { label: "SPF only", hint: "breaks when forwarded", value: s.spf_aligned_pass - s.both_aligned_pass, color: "bg-proof-spf" },
+    { label: "Neither", hint: "fails DMARC", value: s.dmarc_fail, color: "bg-dmarc-fail" },
+  ];
+  const cells = squares(groups.map((g) => g.value)).flatMap((n, i) => Array<string>(n).fill(groups[i].color));
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader>
+        <CardTitle>How your mail proves it is yours</CardTitle>
+        <CardDescription>
+          Each square is about 1 in 100 messages. Only DKIM and SPF aligned with the visible From domain count.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6 sm:flex-row sm:items-center">
+        {cells.length > 0 && (
+          <div
+            className="grid w-full max-w-56 shrink-0 grid-cols-10 gap-1"
+            role="img"
+            aria-label="100 squares coloured by how messages passed. The list has the values."
+          >
+            {cells.map((color, i) => (
+              <span key={i} className={cn("aspect-square rounded-[3px]", color)} />
+            ))}
+          </div>
+        )}
+        <div className="flex-1 space-y-4">
+          <Breakdown items={groups} total={s.messages} />
+          <p className="text-xs text-muted-foreground">
+            In all, DKIM aligned on {formatPercent(ratio(s.dkim_aligned_pass, s.messages))} and SPF on{" "}
+            {formatPercent(ratio(s.spf_aligned_pass, s.messages))}. Aligned or not, {formatExact(s.dkim_raw_pass)} passed
+            DKIM and {formatExact(s.spf_raw_pass)} passed SPF; a pass for an unrelated domain does not satisfy DMARC.
+          </p>
         </div>
       </CardContent>
     </Card>
   );
 }
 
-const DISPOSITIONS = [
-  { key: "disposition_none", label: "Delivered", hint: "no action taken", color: "bg-series-pass" },
-  { key: "disposition_quarantine", label: "Quarantined", hint: "sent to spam", color: "bg-status-warning" },
-  { key: "disposition_reject", label: "Rejected", hint: "refused by the receiver", color: "bg-status-critical" },
-] as const;
+type Part = { label: string; hint: string; color: string; value: number };
 
+/** The parts of a whole: a key, what each means, and its share. `total` left out: just the counts. */
+function Breakdown({ items, total }: { items: Part[]; total?: number }) {
+  return (
+    <ul className="space-y-2.5 text-sm">
+      {items.map((p) => (
+        <li key={p.label} className="flex items-baseline gap-2.5">
+          <span className={cn("size-2.5 shrink-0 rounded-[2px]", p.color)} aria-hidden />
+          <span className="flex-1">
+            {p.label} <span className="text-xs text-muted-foreground">({p.hint})</span>
+          </span>
+          <span className="shrink-0 tabular-nums">
+            {total === undefined ? (
+              <span className="font-medium">{p.value}</span>
+            ) : (
+              <>
+                <span className="font-medium">{formatPercent(ratio(p.value, total))}</span>
+                <span className="text-muted-foreground"> · {formatExact(p.value)}</span>
+              </>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SplitBar({ items }: { items: Part[] }) {
+  return (
+    <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+      {items.map((p) =>
+        p.value > 0 ? <div key={p.label} className={cn("bar-grow min-w-1", p.color)} style={{ flexGrow: p.value }} /> : null,
+      )}
+    </div>
+  );
+}
+
+// Grey is "nothing was done", so the colours are the mail that was stopped.
 function DispositionCard({ summary }: { summary: Overview["summary"] }) {
-  const total = summary.messages;
+  const items = [
+    { label: "Delivered", hint: "no action taken", color: "bg-viz-axis", value: summary.disposition_none },
+    { label: "Quarantined", hint: "sent to spam", color: "bg-status-warning", value: summary.disposition_quarantine },
+    { label: "Rejected", hint: "refused by the receiver", color: "bg-status-critical", value: summary.disposition_reject },
+  ];
   return (
     <Card>
       <CardHeader>
@@ -221,27 +384,8 @@ function DispositionCard({ summary }: { summary: Overview["summary"] }) {
         <CardDescription>What receiving mail servers did with your messages.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-          {DISPOSITIONS.map((d) =>
-            summary[d.key] > 0 ? (
-              <div key={d.key} className={cn("bar-grow", d.color)} style={{ width: `${(summary[d.key] / total) * 100}%` }} />
-            ) : null,
-          )}
-        </div>
-        <ul className="space-y-2 text-sm">
-          {DISPOSITIONS.map((d) => (
-            <li key={d.key} className="flex items-center gap-2">
-              <span className={cn("size-2.5 rounded-[2px]", d.color)} aria-hidden />
-              <span className="flex-1">
-                {d.label} <span className="text-xs text-muted-foreground">({d.hint})</span>
-              </span>
-              <span className="tabular-nums">
-                <span className="font-medium">{formatPercent(ratio(summary[d.key], total))}</span>
-                <span className="text-muted-foreground"> · {formatExact(summary[d.key])}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
+        <SplitBar items={items} />
+        <Breakdown items={items} total={summary.messages} />
       </CardContent>
     </Card>
   );
@@ -257,6 +401,7 @@ const POLICIES: { key: DmarcPolicy | null; label: string; hint: string; color: s
 function PolicyCard({ domains }: { domains: Overview["domains"] }) {
   const live = domains.filter((d) => d.status !== "disabled");
   const enforced = live.filter((d) => d.dmarc_policy === "reject" || d.dmarc_policy === "quarantine").length;
+  const items = POLICIES.map((p) => ({ ...p, value: live.filter((d) => d.dmarc_policy === p.key).length }));
   return (
     <Card>
       <CardHeader>
@@ -268,18 +413,8 @@ function PolicyCard({ domains }: { domains: Overview["domains"] }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <ul className="space-y-2 text-sm">
-          {POLICIES.map((p) => (
-            <li key={p.label} className="flex items-center gap-2">
-              <span className={cn("size-2.5 rounded-[2px]", p.color)} aria-hidden />
-              <span className="flex-1">
-                <code className="font-mono">{p.label}</code>{" "}
-                <span className="text-xs text-muted-foreground">({p.hint})</span>
-              </span>
-              <span className="font-medium tabular-nums">{live.filter((d) => d.dmarc_policy === p.key).length}</span>
-            </li>
-          ))}
-        </ul>
+        <SplitBar items={items} />
+        <Breakdown items={items} />
       </CardContent>
     </Card>
   );
@@ -300,7 +435,7 @@ function PolicyBadge({ policy }: { policy: DmarcPolicy | null }) {
   );
 }
 
-/** Pass rate with a small bar, coloured by the same thresholds as the health card. */
+/** Pass rate with a small bar, coloured by the same thresholds as the health label. */
 function PassRate({ pass, total }: { pass: number; total: number }) {
   const rate = ratio(pass, total);
   return (
@@ -334,80 +469,12 @@ function DashboardBody({
 
   return (
     <>
-      <HealthCard overview={overview} trends={trends} qs={qs} />
-
-      <section aria-label="Summary" className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile
-          icon={Mail}
-          color="var(--metric-teal)"
-          label="Messages evaluated"
-          value={formatCount(s.messages)}
-          detail={`${formatExact(overview.reports)} reports`}
-        />
-        <StatTile
-          icon={ShieldCheck}
-          color="var(--series-pass)"
-          label="DMARC pass rate"
-          value={formatPercent(s.dmarc_pass_rate)}
-          detail={`${formatExact(s.dmarc_pass)} messages passed`}
-        />
-        <StatTile
-          icon={ShieldX}
-          color="var(--series-fail)"
-          label="DMARC fail rate"
-          value={formatPercent(ratio(s.dmarc_fail, s.messages))}
-          detail={`${formatExact(s.dmarc_fail)} messages failed`}
-        />
-        <StatTile
-          icon={FileText}
-          color="var(--status-warning)"
-          label="Quarantined or rejected"
-          value={formatCount(s.disposition_quarantine + s.disposition_reject)}
-          detail={`${formatExact(s.disposition_reject)} rejected by receivers`}
-        />
-      </section>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Message volume</CardTitle>
-          <CardDescription>Messages per {trends?.interval ?? "day"} by DMARC result (UTC).</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {trendsError ? (
-            <ErrorState error={trendsError} />
-          ) : !trends ? (
-            <LoadingState rows={4} label="Loading chart" />
-          ) : noData ? (
-            <EmptyState
-              title="No reports in this period"
-              description="Receivers usually send aggregate reports once a day, about 24 hours after your DMARC record points to us. Check each domain's setup status below."
-            />
-          ) : (
-            <TrendChart points={trends.points} interval={trends.interval} />
-          )}
-        </CardContent>
-      </Card>
+      <Hero overview={overview} trends={trends} trendsError={trendsError} />
 
       <div className="stagger grid gap-6 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle>Authentication</CardTitle>
-            <CardDescription>
-              Share of messages aligned with the visible From domain. Only aligned results count
-              towards DMARC.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <Meter color="var(--metric-teal)" label="DKIM aligned pass" value={s.dkim_aligned_pass} total={s.messages} />
-            <Meter label="SPF aligned pass" value={s.spf_aligned_pass} total={s.messages} />
-            <Meter color="var(--metric-pink)" label="Both aligned" value={s.both_aligned_pass} total={s.messages} />
-            <p className="text-xs text-muted-foreground">
-              Any DKIM pass (aligned or not): {formatExact(s.dkim_raw_pass)} · Any SPF pass:{" "}
-              {formatExact(s.spf_raw_pass)} messages. A pass for an unrelated domain does not satisfy DMARC.
-            </p>
-          </CardContent>
-        </Card>
+        <FindingsCard overview={overview} qs={qs} />
         <DispositionCard summary={s} />
+        <ProofCard summary={s} />
         <PolicyCard domains={overview.domains} />
       </div>
 

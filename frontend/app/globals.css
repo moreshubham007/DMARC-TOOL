@@ -40,7 +40,10 @@
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
   --color-series-pass: var(--series-pass);
-  --color-series-fail: var(--series-fail);
+  --color-dmarc-pass: var(--dmarc-pass);
+  --color-dmarc-fail: var(--dmarc-fail);
+  --color-proof-both: var(--proof-both);
+  --color-proof-spf: var(--proof-spf);
   --color-viz-grid: var(--viz-grid);
   --color-viz-axis: var(--viz-axis);
   --color-status-good: var(--status-good);
@@ -86,7 +89,12 @@
   --metric-teal: #0d9488;
   --metric-pink: #c026a3;
   --metric-blue: #0284c7;
-  --series-fail: #e5484d;
+  /* DMARC results: azure and coral, told apart by colour-blind readers and clear on light
+     and dark cards. The proof shades step the azure for each way to pass. */
+  --dmarc-pass: #3b8ef0;
+  --dmarc-fail: #ea5f42;
+  --proof-both: #1a4b96;
+  --proof-spf: #7db2f5;
   --viz-grid: #e1e0d9;
   --viz-axis: #898781;
   /* Status palette (icons only, always paired with a text label) */
@@ -141,7 +149,10 @@
   --metric-teal: #12a594;
   --metric-pink: #d44fb8;
   --metric-blue: #0e93d1;
-  --series-fail: #e5484d;
+  --dmarc-pass: #3b8ef0;
+  --dmarc-fail: #ea5f42;
+  --proof-both: #a9d0fb;
+  --proof-spf: #2c5fa3;
   --viz-grid: #2c2c2a;
   --viz-axis: #898781;
   /* Status palette (icons only, always paired with a text label) */

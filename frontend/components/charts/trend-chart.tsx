@@ -23,10 +23,10 @@ import {
 import { formatCount, formatExact, formatPercent, ratio } from "@/lib/format";
 import type { TrendPoint } from "@/lib/types";
 
-// Validated categorical slots 1-2 (see globals.css); identity also carried by the legend.
+// Checked for colour blindness and contrast (see globals.css); the legend names them too.
 const SERIES = [
-  { key: "dmarc_pass", label: "DMARC pass", color: "var(--series-pass)" },
-  { key: "dmarc_fail", label: "DMARC fail", color: "var(--series-fail)" },
+  { key: "dmarc_pass", label: "DMARC pass", color: "var(--dmarc-pass)" },
+  { key: "dmarc_fail", label: "DMARC fail", color: "var(--dmarc-fail)" },
 ] as const;
 
 function dayLabel(iso: string, interval: "day" | "week"): string {
@@ -151,7 +151,7 @@ export function TrendChart({
               <Bar
                 dataKey="dmarc_pass"
                 stackId="messages"
-                fill="var(--series-pass)"
+                fill="var(--dmarc-pass)"
                 stroke="var(--card)"
                 strokeWidth={2}
                 maxBarSize={24}
@@ -160,7 +160,7 @@ export function TrendChart({
               <Bar
                 dataKey="dmarc_fail"
                 stackId="messages"
-                fill="var(--series-fail)"
+                fill="var(--dmarc-fail)"
                 stroke="var(--card)"
                 strokeWidth={2}
                 radius={[4, 4, 0, 0]}
