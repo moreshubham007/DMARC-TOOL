@@ -162,7 +162,7 @@ function HealthCard({ overview, trends, qs }: { overview: Overview; trends: Tren
             <h.icon className="size-6" aria-hidden />
             {h.label}
           </p>
-          <p className="text-4xl font-semibold tabular-nums">{formatPercent(s.dmarc_pass_rate)}</p>
+          <p className={cn("text-4xl font-semibold tabular-nums", h.tone)}>{formatPercent(s.dmarc_pass_rate)}</p>
           <p className="text-xs text-muted-foreground">of messages passed DMARC in this period</p>
           {change !== null && Math.abs(change) >= 0.1 && (
             <p className={cn("flex items-center gap-1 text-xs", change > 0 ? "text-status-good" : "text-status-critical")}>
@@ -247,11 +247,11 @@ function DispositionCard({ summary }: { summary: Overview["summary"] }) {
   );
 }
 
-const POLICIES: { key: DmarcPolicy | null; label: string; hint: string }[] = [
-  { key: "reject", label: "p=reject", hint: "fully protected" },
-  { key: "quarantine", label: "p=quarantine", hint: "failing mail goes to spam" },
-  { key: "none", label: "p=none", hint: "monitoring only" },
-  { key: null, label: "No record found", hint: "not protected" },
+const POLICIES: { key: DmarcPolicy | null; label: string; hint: string; color: string }[] = [
+  { key: "reject", label: "p=reject", hint: "fully protected", color: "bg-status-good" },
+  { key: "quarantine", label: "p=quarantine", hint: "failing mail goes to spam", color: "bg-status-warning" },
+  { key: "none", label: "p=none", hint: "monitoring only", color: "bg-viz-axis" },
+  { key: null, label: "No record found", hint: "not protected", color: "bg-status-critical" },
 ];
 
 function PolicyCard({ domains }: { domains: Overview["domains"] }) {
@@ -270,8 +270,9 @@ function PolicyCard({ domains }: { domains: Overview["domains"] }) {
       <CardContent className="space-y-4">
         <ul className="space-y-2 text-sm">
           {POLICIES.map((p) => (
-            <li key={p.label} className="flex items-center justify-between gap-2">
-              <span>
+            <li key={p.label} className="flex items-center gap-2">
+              <span className={cn("size-2.5 rounded-[2px]", p.color)} aria-hidden />
+              <span className="flex-1">
                 <code className="font-mono">{p.label}</code>{" "}
                 <span className="text-xs text-muted-foreground">({p.hint})</span>
               </span>
@@ -338,24 +339,28 @@ function DashboardBody({
       <section aria-label="Summary" className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile
           icon={Mail}
+          color="var(--metric-teal)"
           label="Messages evaluated"
           value={formatCount(s.messages)}
           detail={`${formatExact(overview.reports)} reports`}
         />
         <StatTile
           icon={ShieldCheck}
+          color="var(--series-pass)"
           label="DMARC pass rate"
           value={formatPercent(s.dmarc_pass_rate)}
           detail={`${formatExact(s.dmarc_pass)} messages passed`}
         />
         <StatTile
           icon={ShieldX}
+          color="var(--series-fail)"
           label="DMARC fail rate"
           value={formatPercent(ratio(s.dmarc_fail, s.messages))}
           detail={`${formatExact(s.dmarc_fail)} messages failed`}
         />
         <StatTile
           icon={FileText}
+          color="var(--status-warning)"
           label="Quarantined or rejected"
           value={formatCount(s.disposition_quarantine + s.disposition_reject)}
           detail={`${formatExact(s.disposition_reject)} rejected by receivers`}
@@ -393,9 +398,9 @@ function DashboardBody({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Meter label="DKIM aligned pass" value={s.dkim_aligned_pass} total={s.messages} />
+            <Meter color="var(--metric-teal)" label="DKIM aligned pass" value={s.dkim_aligned_pass} total={s.messages} />
             <Meter label="SPF aligned pass" value={s.spf_aligned_pass} total={s.messages} />
-            <Meter label="Both aligned" value={s.both_aligned_pass} total={s.messages} />
+            <Meter color="var(--metric-pink)" label="Both aligned" value={s.both_aligned_pass} total={s.messages} />
             <p className="text-xs text-muted-foreground">
               Any DKIM pass (aligned or not): {formatExact(s.dkim_raw_pass)} · Any SPF pass:{" "}
               {formatExact(s.spf_raw_pass)} messages. A pass for an unrelated domain does not satisfy DMARC.

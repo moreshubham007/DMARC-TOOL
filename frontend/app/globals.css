@@ -82,8 +82,10 @@
   --chart-5: oklch(0.269 0 0);
   --radius: 0.7rem;
   /* Data-viz: categorical slots 1-2, validated (CVD + contrast) for light mode */
-  --series-pass: #2a78d6;
-  --series-fail: #eb6834;
+  --series-pass: #4f46e5;
+  --metric-teal: #0d9488;
+  --metric-pink: #c026a3;
+  --series-fail: #e5484d;
   --viz-grid: #e1e0d9;
   --viz-axis: #898781;
   /* Status palette (icons only, always paired with a text label) */
@@ -134,8 +136,10 @@
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
   /* Data-viz: same slots stepped for the dark surface, validated separately */
-  --series-pass: #3987e5;
-  --series-fail: #d95926;
+  --series-pass: #7470ee;
+  --metric-teal: #12a594;
+  --metric-pink: #d44fb8;
+  --series-fail: #e5484d;
   --viz-grid: #2c2c2a;
   --viz-axis: #898781;
   /* Status palette (icons only, always paired with a text label) */
