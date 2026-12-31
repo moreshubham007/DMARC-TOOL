@@ -104,7 +104,7 @@ export function OutboxBar({ held, onOpen }: { held: Held[]; onOpen: (mail: Outgo
       {held.map(({ mail, state }, i) => (
         <div
           key={i}
-          className="pointer-events-auto flex max-w-[calc(100%-4rem)] items-center gap-3 rounded-lg border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-lg"
+          className="pointer-events-auto flex max-w-[calc(100%-4rem)] items-center gap-3 rounded-lg bg-foreground py-2 pr-2 pl-4 text-sm text-background shadow-lg"
         >
           <span className="truncate">
             {state === "unsent" ? "Not sent: " : "Sending "}
@@ -112,7 +112,7 @@ export function OutboxBar({ held, onOpen }: { held: Held[]; onOpen: (mail: Outgo
             {state !== "unsent" && "…"}
           </span>
           {state !== "sending" && (
-            <Button variant="outline" size="sm" onClick={() => onOpen(mail)}>
+            <Button size="sm" onClick={() => onOpen(mail)}>
               {state === "waiting" ? "Undo" : "Open"}
             </Button>
           )}
