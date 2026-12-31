@@ -2773,3 +2773,14 @@ organization lets only its admin approve apps had no way to ask for that approva
 - **Migration `8e1f4c7a2b90`** enables `pg_trgm` and rebuilds the search columns, which locks
   `inbox_messages` meanwhile: 11 s for 10,000 made-up messages on a busy dev machine. Deploy
   at a quiet time.
+
+## Additional: Gmail-style touches in the master inbox (2026-12-31)
+
+- **One-line rows** when View → Reading pane is Off: sender, mailbox, label, subject, preview,
+  icons and date. The same markup stacks as before beside a reading pane and on phones
+  (`wide` in `message-list.tsx`). There a click opens the message; checkboxes, Ctrl+click,
+  Shift+click and a right-click only select it.
+- **Search** is larger and centered in the toolbar's first row; the message actions moved to a
+  second row.
+- **AI labels are tabs** above the list instead of a dropdown, still only once replies have
+  labels. They scroll sideways where the list is narrow.

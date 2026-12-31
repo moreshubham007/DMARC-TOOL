@@ -135,7 +135,7 @@ function InboxPage() {
   const openedBox = readable.find((b) => b.id === opened?.account_id);
   const replies = opened && canChange ? replyOptions(opened, openedBox) : null;
 
-  // With the reading pane off, a click picks a row and Enter or a double-click opens it.
+  // With the reading pane off, a click or Enter opens a row; this is the one chosen without opening.
   const [picked, setPicked] = useState<string | null>(null);
   const paneOff = layout.pane === "off";
   const activeId = paneOff ? (openId ?? picked) : openId;
@@ -621,8 +621,11 @@ function InboxPage() {
               viewKey={viewKey}
               activeId={activeId}
               chosen={many ? chosen : []}
-              onSelect={selectRow}
-              onOpen={open}
+              onSelect={(id, how) => {
+                selectRow(id, how);
+                // As in Gmail. Checkboxes, Ctrl+click and a right-click only select.
+                if (paneOff && !how.add && !how.range) open(id);
+              }}
               canChange={canChange}
               onAction={(choice, m) => run(choice, [m])}
               onDrag={(id) =>
@@ -634,6 +637,7 @@ function InboxPage() {
               }}
               menu={menu}
               density={layout.density}
+              wide={paneOff}
               sort={sort}
               ascending={ascending}
               onSort={(s, asc) => update({ sort: s === "date" ? null : s, order: asc ? "asc" : null })}

@@ -200,7 +200,7 @@ describe("master inbox", () => {
     await user.click(lunch);
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
     // No reply has an AI label, so there is nothing to filter by.
-    expect(screen.queryByRole("combobox", { name: "AI label" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "AI label" })).not.toBeInTheDocument();
   });
 
   it("shows each mailbox's folders as a tree in Outlook's order, below the favorites", async () => {
@@ -368,8 +368,9 @@ describe("master inbox", () => {
     expect(box).toHaveTextContent("AI summary, may be inaccurate");
     expect(box).toHaveTextContent("Priya asks for a 20-minute call on Tuesday.");
 
-    await user.click(screen.getByRole("combobox", { name: "AI label" }));
-    await user.click(await screen.findByRole("option", { name: "Interested" }));
+    const tabs = within(screen.getByRole("group", { name: "AI label" }));
+    expect(tabs.getByRole("button", { name: "Meeting request" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(tabs.getByRole("button", { name: "Interested" }));
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?label=interested", { scroll: false });
   }, 15_000);
 
@@ -823,26 +824,31 @@ describe("master inbox", () => {
     expect(click).toHaveBeenCalledOnce();
   });
 
-  it("opens messages with Enter or a double-click when the reading pane is off, and keeps the layout", async () => {
+  it("opens messages with a click or Enter when the reading pane is off, and keeps the layout", async () => {
     inboxApi("analyst", message({ seen: true }));
     renderWithAuth(<InboxPage />);
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "View" }));
-    await user.click(await screen.findByRole("menuitemradio", { name: "Off" }));
-    await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(await screen.findByRole("menuitemradio", { name: "Compact" }));
+    expect(screen.queryByText("Please find the invoice attached.")).not.toBeInTheDocument(); // no preview line
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Off" }));
+    expect(screen.getAllByText("Please find the invoice attached.")).toHaveLength(2); // on each message's one line
     expect(layout()).toMatchObject({ pane: "off", density: "compact" });
     expect(screen.queryByRole("separator", { name: "Resize the message list" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Please find the invoice attached.")).not.toBeInTheDocument(); // no preview line
 
     const invoice = await findRow(/Invoice 42/);
-    await user.click(invoice);
+    // Its checkbox and a right-click only choose it.
+    await user.click(screen.getByRole("checkbox", { name: "Select Invoice 42" }));
     expect(invoice).toHaveAttribute("aria-current", "true");
+    await user.pointer({ keys: "[MouseRight]", target: invoice });
+    await user.keyboard("{Escape}");
     expect(navigation.replace).not.toHaveBeenCalled();
+    invoice.focus();
     await user.keyboard("{Enter}");
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg1", { scroll: false });
-    await user.dblClick(await findRow(/Lunch\?/));
+    await user.click(await findRow(/Lunch\?/));
     expect(navigation.replace).toHaveBeenLastCalledWith("/inbox?message=msg2", { scroll: false });
 
     // The folder pane resizes from the keyboard too.

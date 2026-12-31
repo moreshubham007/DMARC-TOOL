@@ -3,7 +3,7 @@ import { AI_LABELS } from "@/lib/format";
 import type { AiLabel } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const LABEL_COLORS: Record<AiLabel, string> = {
+export const LABEL_COLORS: Record<AiLabel, string> = {
   interested: "var(--status-good)",
   not_interested: "var(--status-critical)",
   meeting_request: "var(--series-pass)",

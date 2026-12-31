@@ -26,20 +26,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { useApi } from "@/hooks/use-api";
 import { api, ApiError, withQuery } from "@/lib/api";
 import { AI_LABELS } from "@/lib/format";
 import type { AiLabel, MailSummary, MessagePage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { AiLabelBadge } from "./colors";
+import { AiLabelBadge, LABEL_COLORS } from "./colors";
 import type { Density } from "./layout";
 import type { ActionChoice } from "./mail-actions";
 
@@ -62,7 +55,6 @@ const FILTERS: [Filter, string][] = [
   ["flagged", "Flagged"],
   ["attachments", "Has attachments"],
 ];
-const ALL_LABELS = "all";
 
 async function pagesAfter(query: Query, page: MessagePage, count: number): Promise<MessagePage[]> {
   const pages: MessagePage[] = [];
@@ -282,11 +274,11 @@ function Row({
   selecting,
   tabbable,
   density,
+  wide,
   toRecipients,
   showMailbox,
   canChange,
   onSelect,
-  onOpen,
   onAction,
   onDrag,
 }: {
@@ -296,11 +288,11 @@ function Row({
   selecting: boolean; // several are selected, so every checkbox shows
   tabbable: boolean;
   density: Density;
+  wide: boolean; // on one line, as in Gmail; phones keep the stacked row
   toRecipients: boolean;
   showMailbox: boolean;
   canChange: boolean;
   onSelect: (id: string, how: SelectHow) => void;
-  onOpen: (id: string) => void;
   onAction: (choice: ActionChoice, m: MailSummary) => void;
   onDrag: (id: string | null) => void;
 }) {
@@ -316,6 +308,7 @@ function Row({
           onChange={() => onSelect(m.id, { add: true, range: false })}
           className={cn(
             "absolute top-3 left-3 z-10 size-4 accent-primary max-md:hidden",
+            wide && "md:top-1/2 md:-translate-y-1/2",
             !selecting && "opacity-0 group-hover:opacity-100 focus:opacity-100",
           )}
         />
@@ -326,7 +319,6 @@ function Row({
         data-id={m.id}
         tabIndex={tabbable ? 0 : -1}
         onClick={(e) => onSelect(m.id, { add: e.ctrlKey || e.metaKey, range: e.shiftKey })}
-        onDoubleClick={() => onOpen(m.id)}
         draggable={canChange}
         onDragStart={(e) => {
           e.dataTransfer.setData("text/plain", subject); // Firefox drags nothing without data
@@ -339,47 +331,81 @@ function Row({
           "relative block w-full space-y-0.5 px-3 text-left outline-none select-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           density === "compact" ? "py-1.5" : "py-2.5",
           canChange && "md:pl-9",
+          // The lines below dissolve into this one, and `order` puts their parts in Gmail's order.
+          wide && "md:flex md:items-center md:gap-3 md:space-y-0",
           !m.seen && "bg-primary/5",
           selected && "bg-accent hover:bg-accent",
           !m.seen && "before:absolute before:inset-y-0 before:left-0 before:w-1 before:bg-primary",
         )}
       >
-        <span className="flex items-center gap-2 text-sm">
-          <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold")}>
-            {!m.seen && <span className="sr-only">Unread: </span>}
-            {toRecipients ? recipients(m) : writers(m)}
+        <span className={cn("flex items-center gap-2 text-sm", wide && "md:contents")}>
+          <span className={cn("flex min-w-0 flex-1 items-center gap-2", wide && "md:w-44 md:flex-none")}>
+            <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold")}>
+              {!m.seen && <span className="sr-only">Unread: </span>}
+              {toRecipients ? recipients(m) : writers(m)}
+            </span>
+            {m.thread_count > 1 && (
+              <span className="shrink-0 text-xs text-muted-foreground">
+                ({m.thread_count})<span className="sr-only"> messages</span>
+              </span>
+            )}
           </span>
-          {m.thread_count > 1 && (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              ({m.thread_count})<span className="sr-only"> messages</span>
+          {showMailbox && (
+            <span className={cn("max-w-28 shrink-0 truncate text-xs text-muted-foreground", wide && "md:w-20")}>
+              {m.mailbox}
             </span>
           )}
-          {showMailbox && <span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{m.mailbox}</span>}
-          <time className="shrink-0 text-xs text-muted-foreground" dateTime={m.received_at}>
+          <time
+            className={cn("shrink-0 text-xs text-muted-foreground", wide && "md:order-3 md:w-20 md:text-right")}
+            dateTime={m.received_at}
+          >
             {listDate(m.received_at)}
           </time>
         </span>
-        <span className="flex items-center gap-1.5 text-sm">
-          <span className={cn("min-w-0 flex-1 truncate", !m.seen && "font-semibold text-primary")}>{subject}</span>
+        <span className={cn("flex items-center gap-1.5 text-sm", wide && "md:contents")}>
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate",
+              wide && "md:order-1 md:flex-initial",
+              !m.seen && "font-semibold text-primary",
+            )}
+          >
+            {subject}
+          </span>
           {m.ai_label && <AiLabelBadge label={m.ai_label} />}
-          {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0 text-muted-foreground" />}
-          {m.forwarded && (
-            <Forward role="img" aria-label="Forwarded" className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          {m.has_attachments && (
-            <Paperclip role="img" aria-label="Has attachments" className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          {m.flagged && (
-            <Flag role="img" aria-label="Flagged" className="size-3.5 shrink-0 fill-current text-status-critical" />
-          )}
+          <span className={cn("flex shrink-0 items-center gap-1.5 empty:hidden", wide && "md:order-2")}>
+            {m.answered && <Reply role="img" aria-label="Replied" className="size-3.5 shrink-0 text-muted-foreground" />}
+            {m.forwarded && (
+              <Forward role="img" aria-label="Forwarded" className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            {m.has_attachments && (
+              <Paperclip role="img" aria-label="Has attachments" className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            {m.flagged && (
+              <Flag role="img" aria-label="Flagged" className="size-3.5 shrink-0 fill-current text-status-critical" />
+            )}
+          </span>
         </span>
-        {density === "comfortable" && (
-          <span className="block truncate text-xs text-muted-foreground">{m.snippet || " "}</span>
+        {(wide || density === "comfortable") && (
+          <span
+            className={cn(
+              "block truncate text-xs text-muted-foreground",
+              wide && "md:order-1 md:min-w-0 md:flex-1",
+              density === "compact" && "max-md:hidden",
+            )}
+          >
+            {m.snippet || " "}
+          </span>
         )}
       </button>
       {canChange && (
         // Mouse shortcuts; the keyboard has Delete, Ctrl+Q, Ctrl+U and Insert.
-        <span className="absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-md bg-background shadow-xs group-hover:flex">
+        <span
+          className={cn(
+            "absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-md bg-background shadow-xs group-hover:flex",
+            wide && "md:top-1/2 md:-translate-y-1/2",
+          )}
+        >
           <Button
             variant="ghost"
             size="icon-xs"
@@ -423,13 +449,13 @@ export function MessageList({
   activeId,
   chosen,
   onSelect,
-  onOpen,
   canChange,
   onAction,
   onDrag,
   onContext,
   menu,
   density,
+  wide,
   sort,
   ascending,
   onSort,
@@ -451,13 +477,13 @@ export function MessageList({
   activeId: string | null;
   chosen: string[]; // the messages selected, when there are several
   onSelect: (id: string, how: SelectHow) => void;
-  onOpen: (id: string) => void;
   canChange: boolean;
   onAction: (choice: ActionChoice, m: MailSummary) => void;
   onDrag: (id: string | null) => void;
   onContext: (id: string) => void; // a row was right-clicked, or Shift+F10 pressed on it
   menu: ReactNode; // the right-click menu's items
   density: Density;
+  wide: boolean; // no reading pane beside it: each message on one line
   sort: Sort;
   ascending: boolean;
   onSort: (sort: Sort, ascending: boolean) => void;
@@ -478,6 +504,12 @@ export function MessageList({
   useEffect(() => {
     if (scroller.current) scroller.current.scrollTop = 0;
   }, [viewKey]);
+
+  // The chosen tab may be out of view, when the page opens on it.
+  const tabs = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabs.current?.querySelector("[aria-pressed=true]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [label]);
 
   // The next page loads as the end of the list comes into view.
   const [end, setEnd] = useState<HTMLButtonElement | null>(null);
@@ -514,24 +546,37 @@ export function MessageList({
               </Button>
             ))}
           </div>
-          {/* Only once replies have AI labels (AI is on for the organization). */}
-          {(label || rows.some((m) => m.ai_label)) && (
-            <Select value={label ?? ALL_LABELS} onValueChange={(v) => onLabel(v === ALL_LABELS ? null : (v as AiLabel))}>
-              <SelectTrigger size="sm" aria-label="AI label" className="ml-auto w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL_LABELS}>All labels</SelectItem>
-                {(Object.keys(AI_LABELS) as AiLabel[]).map((key) => (
-                  <SelectItem key={key} value={key}>
-                    {AI_LABELS[key]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
         </div>
       </div>
+      {/* Only once replies have AI labels (AI is on for the organization). */}
+      {(label || rows.some((m) => m.ai_label)) && (
+        <div
+          ref={tabs}
+          role="group"
+          aria-label="AI label"
+          className="flex shrink-0 overflow-x-auto border-b px-1 [scrollbar-width:thin]"
+        >
+          {[null, ...(Object.keys(AI_LABELS) as AiLabel[])].map((key) => {
+            const color = key ? LABEL_COLORS[key] : "var(--primary)";
+            return (
+              <button
+                key={key ?? "all"}
+                type="button"
+                aria-pressed={label === key}
+                onClick={() => onLabel(key)}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-xs whitespace-nowrap text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  label === key && "font-medium text-foreground",
+                )}
+                style={label === key ? { borderColor: color } : undefined}
+              >
+                {key && <span aria-hidden className="size-2 rounded-full" style={{ background: color }} />}
+                {key ? AI_LABELS[key] : "All labels"}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         {list.error ? (
           <ErrorState error={list.error} onRetry={list.reload} />
@@ -574,11 +619,11 @@ export function MessageList({
                           selecting={chosen.length > 0}
                           tabbable={m.id === tabbable}
                           density={density}
+                          wide={wide}
                           toRecipients={toRecipients(m)}
                           showMailbox={showMailbox}
                           canChange={canChange}
                           onSelect={onSelect}
-                          onOpen={onOpen}
                           onAction={onAction}
                           onDrag={onDrag}
                         />
