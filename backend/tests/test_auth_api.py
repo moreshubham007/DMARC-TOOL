@@ -4,6 +4,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
 from app.database.models import (
@@ -229,6 +230,31 @@ def test_login_is_rate_limited_per_email(api: ApiHarness) -> None:
     # Even the right password is refused while limited.
     good = {"email": "owner@acme.example", "password": PASSWORD}
     assert client.post(f"{API}/auth/login", json=good).status_code == 429
+
+
+def test_sign_up_is_rate_limited_per_email(api: ApiHarness) -> None:
+    # A new IP each time doesn't get around it, and nor does the address in capitals.
+    def register(ip: str, email: str) -> int:
+        client = TestClient(api.app, client=(ip, 50000))
+        body = {"email": email, "password": PASSWORD}
+        return client.post(f"{API}/auth/register", json=body).status_code
+
+    assert [register(f"192.0.2.{n}", "owner@acme.example") for n in range(5)] == [202] * 5
+    sent = len(api.mailer.sent)
+    assert register("192.0.2.9", "Owner@Acme.example") == 429
+    assert len(api.mailer.sent) == sent  # no email either
+    assert register("192.0.2.9", "other@acme.example") == 202
+
+
+def test_sign_up_is_rate_limited_per_ip(api: ApiHarness) -> None:
+    client = api.client()
+    statuses = [
+        client.post(
+            f"{API}/auth/register", json={"email": f"user{n}@acme.example", "password": PASSWORD}
+        ).status_code
+        for n in range(11)
+    ]
+    assert statuses == [202] * 10 + [429]
 
 
 def test_secrets_never_logged(api: ApiHarness, caplog: pytest.LogCaptureFixture) -> None:

@@ -97,6 +97,8 @@ def register(
     tasks: BackgroundTasks,
 ) -> Message:
     limiter.hit("register", client_ip(request), limit=10, window_seconds=HOUR)
+    # Every sign-up emails the address, registered or not.
+    limiter.hit("register-email", body.email.strip(), limit=5, window_seconds=HOUR)
     email = auth_service.register(
         db,
         email=body.email,

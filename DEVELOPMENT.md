@@ -657,7 +657,8 @@ Phase 7.
     notice instead of creating anything.
 - **Rate limits** ([core/rate_limit.py](backend/app/core/rate_limit.py)):
   - Redis fixed windows; keys are hashed, so no emails or IPs are stored in clear.
-  - Login: 10 per email and 30 per IP per 15 min. Register: 10 per IP per hour.
+  - Login: 10 per email and 30 per IP per 15 min. Register: 5 per email and
+    10 per IP per hour.
     Forgot-password: 5 per email and 10 per IP per hour. Also verify, reset, resend and
     invite.
   - If Redis is down, requests are let through (see decisions).
