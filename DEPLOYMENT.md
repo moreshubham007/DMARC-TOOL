@@ -380,12 +380,18 @@ files longer, raise `RAW_REPORT_RETENTION_DAYS` and run `$COMPOSE up -d`.
   requests rather than lock everyone out). Nginx also limits every client IP to 20 API
   requests/s (bursts of 100) and 2 sign-in-type requests/s (bursts of 20), answering
   `429`. Users behind one office NAT share an IP; raise the Nginx rates if they hit it.
+- **Sign-up check (optional):** Cloudflare Turnstile keeps bots off the sign-up form. In the
+  Cloudflare dashboard, Turnstile → Add widget: mode Managed, hostname your `APP_DOMAIN` (the
+  domain doesn't have to be on Cloudflare). Put both keys in `.env.production` as
+  `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`, recreate the API and reload Nginx, then sign
+  up once to try it. If Cloudflare can't answer, or the secret key is wrong, sign-ups are let
+  through and the API logs `Turnstile`. Empty both keys to turn it off.
 - **Outages:** if PostgreSQL restarts, requests during the gap get `503` with
   `Retry-After` and the API reconnects on its own. If Redis is down, pages keep working;
   new report jobs wait in the database and are sent once Redis is back.
 - **Security headers** (Nginx): HSTS, `X-Frame-Options: DENY`, `nosniff`, a referrer and
   permissions policy, and a Content-Security-Policy that allows only this site plus
-  Razorpay Checkout. Adding a third-party script or font means adding its origin there.
+  Razorpay Checkout and Cloudflare Turnstile. Adding a third-party script or font means adding its origin there.
 
 ## 13. Master inbox
 

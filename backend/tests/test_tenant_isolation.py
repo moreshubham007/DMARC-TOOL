@@ -40,6 +40,7 @@ PERIOD = {"start": "2026-03-01", "end": "2026-03-31"}  # when the victim's repor
 PUBLIC = {
     ("GET", "/api/v1/health"),
     ("GET", "/api/v1/health/ready"),
+    ("GET", "/api/v1/auth/register"),  # only the sign-up check's public key
     ("POST", "/api/v1/auth/register"),
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/auth/forgot-password"),

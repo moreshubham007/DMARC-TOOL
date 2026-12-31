@@ -12,7 +12,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 // sends (backend/app/inbox/ai.py, backend/app/services/insights_service.py).
 const PRODUCT = "Inbox Fairy";
 const CONTACT = "support@voltradix.com";
-const UPDATED = "25 December 2026";
+const UPDATED = "31 December 2026";
 
 export const metadata: Metadata = {
   title: "Privacy and cookies",
@@ -197,6 +197,20 @@ export default function PrivacyPage() {
                   Razorpay&apos;s privacy policy
                 </a>{" "}
                 applies to what you enter there.
+              </li>
+              <li>
+                <strong>Cloudflare</strong> checks that whoever fills in our sign-up form is a person, with
+                Cloudflare Turnstile. The check runs only on the sign-up page, and Cloudflare receives your IP address and
+                technical details of your browser. We don&apos;t send it your name, email address or password.{" "}
+                <a
+                  href="https://www.cloudflare.com/turnstile-privacy-policy/"
+                  className="text-foreground underline underline-offset-4"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Cloudflare&apos;s Turnstile privacy policy
+                </a>{" "}
+                applies to it.
               </li>
               <li>
                 <strong>Our email delivery service</strong> sends our emails to you.

@@ -11,6 +11,11 @@ class RegisterRequest(BaseModel):
     email: str = Field(max_length=320)
     password: str = Field(max_length=256)
     full_name: str | None = Field(default=None, max_length=200)
+    turnstile_token: str = Field(default="", max_length=2048)
+
+
+class SignUpCheck(BaseModel):
+    turnstile_site_key: str | None  # None: the form has no check
 
 
 class LoginRequest(BaseModel):

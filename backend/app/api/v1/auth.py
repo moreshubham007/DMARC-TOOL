@@ -17,11 +17,18 @@ from app.schemas.auth import (
     OrganizationSummary,
     RegisterRequest,
     ResetPasswordRequest,
+    SignUpCheck,
     TokenRequest,
     UpdateMeRequest,
     UserOut,
 )
-from app.services import announcement_service, auth_service, inbox_mail_service, org_service
+from app.services import (
+    announcement_service,
+    auth_service,
+    inbox_mail_service,
+    org_service,
+    turnstile,
+)
 from app.services.email import EmailSender, get_email_sender, send_safely
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -87,6 +94,11 @@ def _clear_session_cookies(response: Response) -> None:
         response.delete_cookie(name, path="/", secure=settings.cookies_secure, samesite="lax")
 
 
+@router.get("/register", response_model=SignUpCheck)
+def sign_up_check() -> SignUpCheck:
+    return SignUpCheck(turnstile_site_key=turnstile.site_key())
+
+
 @router.post("/register", status_code=status.HTTP_202_ACCEPTED, response_model=Message)
 def register(
     body: RegisterRequest,
@@ -97,6 +109,8 @@ def register(
     tasks: BackgroundTasks,
 ) -> Message:
     limiter.hit("register", client_ip(request), limit=10, window_seconds=HOUR)
+    # Before the email limit, so a bot can't use up someone else's tries.
+    turnstile.check(body.turnstile_token)
     # Every sign-up emails the address, registered or not.
     limiter.hit("register-email", body.email.strip(), limit=5, window_seconds=HOUR)
     email = auth_service.register(

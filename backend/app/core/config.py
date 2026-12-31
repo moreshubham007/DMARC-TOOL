@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     password_reset_ttl_minutes: int = Field(default=60, ge=5)
     invitation_ttl_days: int = Field(default=7, ge=1)
 
+    # Cloudflare Turnstile: a check on the sign-up form that the visitor is a person
+    # (app/services/turnstile.py). Both empty = no check.
+    turnstile_site_key: str = ""
+    turnstile_secret_key: SecretStr = SecretStr("")
+
     # --- Outgoing email (Phase 2) ---
     smtp_host: str = ""
     smtp_port: int = Field(default=587, ge=1, le=65535)
@@ -183,6 +188,8 @@ class Settings(BaseSettings):
             problems.append("SESSION_COOKIE_SECURE must not be false")
         if not self.smtp_host:
             problems.append("SMTP_HOST is required (verification and reset emails)")
+        if bool(self.turnstile_site_key) != bool(self.turnstile_secret_key.get_secret_value()):
+            problems.append("TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY must be set together")
         if not valid_fernet_keys(self.mailbox_encryption_keys.get_secret_value()):
             problems.append(
                 "MAILBOX_ENCRYPTION_KEYS must hold one or more keys made with "

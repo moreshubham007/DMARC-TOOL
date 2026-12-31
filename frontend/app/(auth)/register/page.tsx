@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { Field, FormMessage } from "@/components/form";
+import { Turnstile } from "@/components/turnstile";
 import { Button } from "@/components/ui/button";
+import { useApi } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import type { Message } from "@/lib/types";
 
@@ -12,6 +14,10 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const check = useApi<{ turnstile_site_key: string | null }>("/auth/register");
+  const siteKey = check.data?.turnstile_site_key;
+  const [token, setToken] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -25,11 +31,13 @@ export default function RegisterPage() {
           email: form.get("email"),
           password: form.get("password"),
           full_name: form.get("full_name") || null,
+          turnstile_token: token ?? "",
         },
       });
       setDone(result.detail);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Registration failed.");
+      setAttempt((n) => n + 1); // the check's pass is spent
     } finally {
       setBusy(false);
     }
@@ -71,7 +79,12 @@ export default function RegisterPage() {
         hint="At least 12 characters."
         required
       />
-      <Button type="submit" className="w-full" disabled={busy}>
+      {siteKey && <Turnstile key={attempt} siteKey={siteKey} onToken={setToken} />}
+      <Button
+        type="submit"
+        className="w-full"
+        disabled={busy || check.loading || (Boolean(siteKey) && token === null)}
+      >
         {busy ? "Creating account…" : "Create account"}
       </Button>
       <p className="text-center text-xs text-muted-foreground">

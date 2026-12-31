@@ -3,10 +3,13 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import func, select, update
 
+from app.core.config import get_settings
 from app.database.models import (
     AuditLog,
     Organization,
@@ -16,6 +19,7 @@ from app.database.models import (
     UserToken,
 )
 from app.database.models.enums import MemberRole
+from app.services import turnstile
 from tests.conftest import PASSWORD, ApiHarness
 
 pytestmark = pytest.mark.integration
@@ -255,6 +259,69 @@ def test_sign_up_is_rate_limited_per_ip(api: ApiHarness) -> None:
         for n in range(11)
     ]
     assert statuses == [202] * 10 + [429]
+
+
+def test_sign_up_check_is_off_without_keys(
+    api: ApiHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "turnstile_site_key", "site-key")
+    monkeypatch.setattr(get_settings(), "turnstile_secret_key", SecretStr(""))
+    monkeypatch.setattr(turnstile.httpx, "post", lambda *a, **k: pytest.fail("called Cloudflare"))
+    assert api.client().get(f"{API}/auth/register").json() == {"turnstile_site_key": None}
+    api.signup("owner@acme.example")
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (httpx.Response(200, json={"success": True, "error-codes": []}), 202),
+        (
+            httpx.Response(200, json={"success": False, "error-codes": ["missing-input-response"]}),
+            400,
+        ),
+        (
+            httpx.Response(200, json={"success": False, "error-codes": ["timeout-or-duplicate"]}),
+            400,
+        ),
+        # Nothing a token can cause lets a bot through.
+        (httpx.Response(400, json={"success": False, "error-codes": ["bad-request"]}), 400),
+        (httpx.Response(403, text="<html>blocked</html>"), 400),
+        # Cloudflare is down, or our secret key is wrong: people can still sign up.
+        (httpx.ConnectTimeout("no answer"), 202),
+        (httpx.Response(503, text="<html>down</html>"), 202),
+        (httpx.Response(200, json={"success": False, "error-codes": ["internal-error"]}), 202),
+        (
+            httpx.Response(400, json={"success": False, "error-codes": ["invalid-input-secret"]}),
+            202,
+        ),
+    ],
+)
+def test_sign_up_asks_cloudflare(
+    api: ApiHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: httpx.Response | Exception,
+    status: int,
+) -> None:
+    asked = []
+
+    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+        asked.append(data)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(get_settings(), "turnstile_site_key", "site-key")
+    monkeypatch.setattr(get_settings(), "turnstile_secret_key", SecretStr("the-secret"))
+    monkeypatch.setattr(turnstile.httpx, "post", post)
+    client = api.client()
+    assert client.get(f"{API}/auth/register").json() == {"turnstile_site_key": "site-key"}
+    body = {"email": "new@acme.example", "password": PASSWORD, "turnstile_token": "pass"}
+    assert client.post(f"{API}/auth/register", json=body).status_code == status
+    assert asked == [{"secret": "the-secret", "response": "pass"}]
+    signed_up = status == 202
+    assert len(api.mailer.sent) == signed_up  # refused: no account and no email
+    with api.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(User)) == signed_up
 
 
 def test_secrets_never_logged(api: ApiHarness, caplog: pytest.LogCaptureFixture) -> None:

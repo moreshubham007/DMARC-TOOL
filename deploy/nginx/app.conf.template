@@ -67,8 +67,9 @@ server {
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     # Next.js bootstraps with inline scripts, hence 'unsafe-inline' for scripts; the policy
     # still blocks scripts from other sites, framing, plugins, <base> hijacking and posting
-    # forms elsewhere. Razorpay Checkout needs its script, iframe and API.
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+    # forms elsewhere. Razorpay Checkout needs its script, iframe and API;
+    # Cloudflare Turnstile (the sign-up check) its script and iframe.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
 
     access_log /var/log/nginx/access.log json_lines;
 

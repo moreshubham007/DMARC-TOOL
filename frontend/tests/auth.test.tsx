@@ -1,6 +1,6 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import LoginPage from "@/app/(auth)/login/page";
 import RegisterPage from "@/app/(auth)/register/page";
@@ -67,7 +67,7 @@ describe("registration", () => {
     await user.click(screen.getByRole("button", { name: "Create account" }));
 
     expect(await screen.findByText("Check your email")).toBeInTheDocument();
-    const body = server.calls.find((c) => c.path === "/auth/register")?.body;
+    const body = server.calls.find((c) => c.method === "POST")?.body;
     expect(body).toMatchObject({ email: "new@acme.example", full_name: null });
     // The organization is named after verifying, not here.
     expect(body).not.toHaveProperty("organization_name");
@@ -87,6 +87,70 @@ describe("registration", () => {
     await user.type(screen.getByLabelText("Password"), "short");
     await user.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("at least 12 characters");
+  });
+});
+
+describe("sign-up security check", () => {
+  // Cloudflare's widget: `pass` is the visitor passing it.
+  const widgets: { pass: (token: string) => void; error: () => void }[] = [];
+  beforeEach(() => {
+    widgets.length = 0;
+    window.turnstile = {
+      render: (_, options) => {
+        widgets.push({ pass: options.callback, error: options["error-callback"] });
+        return String(widgets.length);
+      },
+      remove: vi.fn(),
+    };
+  });
+  afterEach(() => {
+    delete window.turnstile;
+  });
+
+  async function open(status: number, json: unknown) {
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { status: 401, json: {} });
+    server.on("GET", "/auth/register", { json: { turnstile_site_key: "site-key" } });
+    server.on("POST", "/auth/register", { status, json });
+    renderWithAuth(<RegisterPage />);
+    await waitFor(() => expect(widgets).toHaveLength(1));
+    return { server, button: screen.getByRole("button", { name: "Create account" }), user: userEvent.setup() };
+  }
+  const sent = (server: ReturnType<typeof fakeApi>) =>
+    server.calls.filter((c) => c.method === "POST").map((c) => (c.body as { turnstile_token: string }).turnstile_token);
+
+  it("waits for a pass, and gets a new one after an error", async () => {
+    const { server, button, user } = await open(400, { detail: "Password must be at least 12 characters." });
+    expect(button).toBeDisabled();
+    act(() => widgets[0].pass("first"));
+    await user.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("at least 12 characters");
+    await waitFor(() => expect(widgets).toHaveLength(2));
+    expect(button).toBeDisabled();
+    act(() => widgets[1].pass("second"));
+    await user.click(button);
+    await waitFor(() => expect(sent(server)).toEqual(["first", "second"]));
+  });
+
+  it("leaves it to the API when the check can't run", async () => {
+    const { server, button, user } = await open(202, { detail: "Sent." });
+    act(() => widgets[0].error());
+    expect(screen.getByText(/The security check couldn't run/)).toBeInTheDocument();
+    await user.click(button);
+    expect(await screen.findByText("Check your email")).toBeInTheDocument();
+    expect(sent(server)).toEqual([""]);
+  });
+
+  it("doesn't keep the form waiting for a check that never answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { button } = await open(202, {});
+      expect(button).toBeDisabled();
+      act(() => vi.advanceTimersByTime(10_000));
+      expect(button).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

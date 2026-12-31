@@ -38,6 +38,7 @@ def test_safe_production_settings_load() -> None:
         ({"smtp_host": ""}, "SMTP_HOST"),
         ({"mailbox_encryption_keys": ""}, "MAILBOX_ENCRYPTION_KEYS"),
         ({"mailbox_encryption_keys": "replace-me"}, "MAILBOX_ENCRYPTION_KEYS"),
+        ({"turnstile_site_key": "k", "turnstile_secret_key": ""}, "TURNSTILE_SECRET_KEY"),
     ],
 )
 def test_unsafe_production_settings_are_refused(overrides: dict[str, object], message: str) -> None:

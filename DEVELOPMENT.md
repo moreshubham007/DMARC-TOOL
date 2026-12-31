@@ -662,6 +662,12 @@ Phase 7.
     Forgot-password: 5 per email and 10 per IP per hour. Also verify, reset, resend and
     invite.
   - If Redis is down, requests are let through (see decisions).
+- **Sign-up check** ([services/turnstile.py](backend/app/services/turnstile.py), 2026-12-31):
+  Cloudflare Turnstile, off until both `TURNSTILE_*` keys are set. `GET /auth/register` gives
+  the form its site key; `POST` checks the token with Cloudflare before anything else but the
+  IP limit. Cloudflare is asked even when the form has no token: an outage lets people through,
+  a bot that sends none is refused. To try it locally, use Cloudflare's
+  [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/).
 - **Email** ([services/email.py](backend/app/services/email.py)):
   - SMTP with STARTTLS. In development without SMTP, emails go to
     `data/outbox/*.eml` (gitignored) and are never logged, because they contain tokens.
