@@ -42,14 +42,16 @@ import {
 import { useApi, usePolling } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
+import { SIGN_IN_WINDOW } from "@/lib/mailbox-sign-in";
 import { can, ROLE_LABELS } from "@/lib/permissions";
 import type { Mailbox, MailboxMember, SignInClient } from "@/lib/types";
 import { cn, leaveTo } from "@/lib/utils";
 
 const POLL_MS = 15_000; // while a first copy runs, so the status turns to Connected on its own
 
-// How a sign-in with Google or Microsoft ended: the API sends the browser back here with
-// ?oauth=<outcome>. Only these texts are shown, since anyone can make a link with any outcome.
+// How a sign-in with Google or Microsoft ended: it comes on the SIGN_IN_WINDOW channel, or as
+// ?oauth=<outcome> when the whole page went. Only these texts are shown, since anyone can make a
+// link with any outcome.
 const OUTCOMES: Record<string, string> = {
   connected: "Mailbox connected. Its mail is being copied now.",
   reconnected: "Mailbox reconnected.",
@@ -69,16 +71,44 @@ const SIGN_IN_LABELS: Partial<Record<Mailbox["provider"], string>> = {
   microsoft: "Microsoft",
 };
 
-/** Sends the browser to the provider's sign-in page; it comes back with ?oauth=<outcome>. */
-async function signIn(provider: Mailbox["provider"], accountId?: string, syncFrom: string | null = null) {
+/** Says how a sign-in with Google or Microsoft ended. */
+function showOutcome(outcome: string) {
+  const ok = outcome === "connected" || outcome === "reconnected";
+  const text = Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : OUTCOMES.failed;
+  (ok ? toast.success : toast.error)(text, { id: "oauth-outcome" });
+}
+
+/**
+ * Opens the provider's sign-in page in a window of its own, centered on this one, and returns
+ * that window. Where popups are blocked, the whole page goes instead and comes back with
+ * ?oauth=<outcome>.
+ */
+async function signIn(
+  provider: Mailbox["provider"],
+  accountId?: string,
+  syncFrom: string | null = null,
+): Promise<Window | null> {
+  const [width, height] = [500, 650];
+  const left = Math.round(window.screenX + (window.outerWidth - width) / 2);
+  const top = Math.round(window.screenY + (window.outerHeight - height) / 2);
+  // Opened before the API call, while the click still allows a popup.
+  const popup = window.open("", SIGN_IN_WINDOW, `popup,width=${width},height=${height},left=${left},top=${top}`);
   try {
     const { url } = await api<{ url: string }>(`/inbox/oauth/${provider}/start`, {
       method: "POST",
       body: { account_id: accountId ?? null, sync_from: syncFrom },
     });
-    leaveTo(url);
+    if (!popup || popup.closed) {
+      leaveTo(url);
+      return null;
+    }
+    popup.location.href = url;
+    popup.focus();
+    return popup;
   } catch (err) {
+    popup?.close();
     toast.error(err instanceof ApiError ? err.message : "Could not start the sign-in.");
+    return null;
   }
 }
 
@@ -185,15 +215,33 @@ const SIGN_IN_MAILBOXES = {
   microsoft: "Outlook and Microsoft 365 mailboxes of work or school accounts.", // the API signs in at /organizations
 };
 
-/** Asks which mail to copy, then sends the browser to the provider's sign-in page. */
-function SignInForm({ provider }: { provider: "google" | "microsoft" }) {
+/** Asks which mail to copy, then opens the provider's sign-in page in a window of its own. */
+function SignInForm({ provider, onSaved }: { provider: "google" | "microsoft"; onSaved: () => void }) {
   const [start, setStart] = useState("history");
+  const [popup, setPopup] = useState<Window | null>(null);
   const label = SIGN_IN_LABELS[provider];
+
+  useEffect(() => {
+    const channel = new BroadcastChannel(SIGN_IN_WINDOW);
+    channel.onmessage = ({ data }: MessageEvent) => {
+      if (data === "connected") onSaved(); // closes the dialog
+    };
+    return () => channel.close();
+  }, [onSaved]);
+
+  useEffect(() => {
+    if (!popup) return;
+    const timer = setInterval(() => {
+      if (popup.closed) setPopup(null); // signed in, or given up
+    }, 500);
+    return () => clearInterval(timer);
+  }, [popup]);
+
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        void signIn(provider, undefined, syncFrom(start, new FormData(event.currentTarget)));
+        void signIn(provider, undefined, syncFrom(start, new FormData(event.currentTarget))).then(setPopup);
       }}
       className="space-y-5"
     >
@@ -213,6 +261,11 @@ function SignInForm({ provider }: { provider: "google" | "microsoft" }) {
         ))}
       </ul>
       <SyncStartField value={start} onChange={setStart} />
+      {popup && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Finish signing in in the {label} window.
+        </p>
+      )}
       <PanelButtons>
         <Button type="submit">
           Continue to {label} <ArrowRight />
@@ -644,7 +697,7 @@ function ConnectMailbox({ available, onSaved }: { available: Mailbox["provider"]
   if (choice === "google" && google) {
     details = (
       <>
-        <SignInForm provider="google" />
+        <SignInForm provider="google" onSaved={onSaved} />
         <AdminSteps provider="google" />
         <p className="mt-4 text-center text-xs text-muted-foreground">
           Is Google sign-in blocked for this mailbox?{" "}
@@ -661,7 +714,7 @@ function ConnectMailbox({ available, onSaved }: { available: Mailbox["provider"]
   } else if (choice === "microsoft") {
     details = available.includes("microsoft") ? (
       <>
-        <SignInForm provider="microsoft" />
+        <SignInForm provider="microsoft" onSaved={onSaved} />
         <AdminSteps provider="microsoft" />
       </>
     ) : (
@@ -888,17 +941,25 @@ function MailboxesPage() {
   const router = useRouter();
   const outcome = useSearchParams().get("oauth");
   const mailboxes = useApi<Mailbox[]>("/inbox/accounts");
-  usePolling(mailboxes.data?.some((m) => m.status === "syncing") ?? false, mailboxes.reload, POLL_MS);
+  const reload = mailboxes.reload;
+  usePolling(mailboxes.data?.some((m) => m.status === "syncing") ?? false, reload, POLL_MS);
   const canConnect = can.connectMailbox(currentOrg?.role);
   const providers = useApi<Mailbox["provider"][]>(canConnect ? "/inbox/oauth/providers" : null);
 
   useEffect(() => {
     if (!outcome) return;
-    const ok = outcome === "connected" || outcome === "reconnected";
-    const text = Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : OUTCOMES.failed;
-    (ok ? toast.success : toast.error)(text, { id: "oauth-outcome" });
+    showOutcome(outcome);
     router.replace("/inbox/accounts"); // so reloading the page doesn't say it again
   }, [outcome, router]);
+
+  useEffect(() => {
+    const channel = new BroadcastChannel(SIGN_IN_WINDOW); // a sign-in in its own window ended
+    channel.onmessage = ({ data }: MessageEvent) => {
+      showOutcome(String(data));
+      reload();
+    };
+    return () => channel.close();
+  }, [reload]);
 
   const connect = canConnect && (
     <FormDialog
@@ -907,7 +968,7 @@ function MailboxesPage() {
           <Plus /> Connect mailbox
         </Button>
       }
-      onSaved={mailboxes.reload} // a sign-in with Google or Microsoft leaves the page instead
+      onSaved={reload}
       className="p-0 sm:max-w-4xl"
     >
       {(saved) => <ConnectMailbox available={providers.data ?? []} onSaved={saved} />}

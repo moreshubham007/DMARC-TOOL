@@ -161,7 +161,7 @@ def _back(client: TestClient, **params: str) -> str:
     """Come back from Google: the outcome the Mailboxes page is told."""
     resp = client.get(CALLBACK, params=params, follow_redirects=False)
     assert resp.status_code == 303, resp.text
-    return resp.headers["location"].removeprefix("/inbox/accounts?oauth=")
+    return resp.headers["location"].removeprefix("/mailbox-sign-in?oauth=")
 
 
 def _sign_in(client: TestClient, google: FakeGoogle, **body: str) -> tuple[str, dict[str, str]]:

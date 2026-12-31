@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import MailboxesPage from "@/app/(app)/inbox/accounts/page";
+import { SIGN_IN_WINDOW } from "@/lib/mailbox-sign-in";
 import type { Mailbox } from "@/lib/types";
 import { leaveTo } from "@/lib/utils";
 
@@ -17,6 +18,20 @@ beforeEach(() => {
   resetNavigation("/inbox/accounts");
   vi.mocked(leaveTo).mockReset();
 });
+
+/** The window a sign-in opens in, as window.open gives it: jsdom can't open one. */
+function signInWindow() {
+  const popup = { closed: false, location: { href: "" }, focus: vi.fn(), close: vi.fn() };
+  vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+  return popup;
+}
+
+/** What /mailbox-sign-in sends once the sign-in window lands there. */
+function broadcast(outcome: string) {
+  const channel = new BroadcastChannel(SIGN_IN_WINDOW);
+  channel.postMessage(outcome);
+  channel.close();
+}
 
 function mailbox(overrides: Partial<Mailbox> = {}): Mailbox {
   return {
@@ -154,12 +169,13 @@ describe("mailboxes", () => {
   it.each([
     ["Google", "google", "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1"],
     ["Microsoft", "microsoft", "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?x=1"],
-  ])("connects a mailbox by signing in with %s, copying only new mail", async (label, provider, url) => {
+  ])("connects a mailbox by signing in with %s in a popup, copying only new mail", async (label, provider, url) => {
     const server = fakeApi();
     server.on("GET", "/auth/me", { json: me("analyst") });
     server.on("GET", "/inbox/accounts", { json: [] });
     server.on("GET", "/inbox/oauth/providers", { json: ["google", "microsoft"] });
     server.on("POST", `/inbox/oauth/${provider}/start`, { json: { url } });
+    const popup = signInWindow();
     renderWithAuth(<MailboxesPage />);
     const user = userEvent.setup();
 
@@ -169,10 +185,37 @@ describe("mailboxes", () => {
     await user.click(await screen.findByRole("option", { name: "Only new mail, from now on" }));
     const before = Date.now();
     await user.click(screen.getByRole("button", { name: `Continue to ${label}` }));
-    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(url));
+    expect(await screen.findByText(`Finish signing in in the ${label} window.`)).toBeInTheDocument();
+    expect(popup.location.href).toBe(url);
+    expect(leaveTo).not.toHaveBeenCalled();
     const body = server.calls.find((c) => c.method === "POST")?.body;
     expect(body).toEqual({ account_id: null, sync_from: expect.any(String) });
     expect(Date.parse((body as { sync_from: string }).sync_from)).toBeGreaterThanOrEqual(before);
+
+    const loads = () => server.calls.filter((c) => c.path === "/inbox/accounts").length;
+    const loadsBefore = loads();
+    broadcast("connected"); // the window landed on /mailbox-sign-in
+
+    popup.closed = true;
+    expect(await screen.findByText("Mailbox connected. Its mail is being copied now.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(loads()).toBeGreaterThan(loadsBefore); // the new mailbox shows
+  }, 15_000);
+
+  it("leaves the page to sign in where the browser blocks the sign-in window", async () => {
+    const url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c1";
+    const server = fakeApi();
+    server.on("GET", "/auth/me", { json: me("analyst") });
+    server.on("GET", "/inbox/accounts", { json: [] });
+    server.on("GET", "/inbox/oauth/providers", { json: ["google"] });
+    server.on("POST", "/inbox/oauth/google/start", { json: { url } });
+    vi.spyOn(window, "open").mockReturnValue(null);
+    renderWithAuth(<MailboxesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await screen.findAllByRole("button", { name: "Connect mailbox" }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Continue to Google" }));
+    await waitFor(() => expect(leaveTo).toHaveBeenCalledWith(url));
   }, 15_000);
 
   it("connects Zoho in India, and explains Microsoft when its sign-in isn't set up", async () => {
@@ -322,11 +365,13 @@ describe("mailboxes", () => {
       status: 503,
       json: { detail: "Google sign-in is not set up on this server." },
     });
+    const popup = signInWindow();
     renderWithAuth(<MailboxesPage />);
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "Reconnect sales@acme.example" }));
     expect(await screen.findByText("Google sign-in is not set up on this server.")).toBeInTheDocument();
+    expect(popup.close).toHaveBeenCalled(); // the window opened for the click
     expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ account_id: "m1", sync_from: null });
     expect(leaveTo).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

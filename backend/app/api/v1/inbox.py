@@ -276,8 +276,8 @@ def finish_sign_in(
     error_description: str | None = None,
     admin_consent: str | None = None,
 ) -> RedirectResponse:
-    """Where the provider sends the browser back after signing in. Goes on to the Mailboxes
-    page with how it ended.
+    """Where the provider sends the browser back after signing in. Goes on to /mailbox-sign-in
+    with how it ended: that page hands it to the Mailboxes page that opened the sign-in window.
 
     A Microsoft 365 admin who approved Inbox Fairy for their organization (admin_consent_url)
     comes back here too, often without an account here: they go on to a public page instead."""
@@ -307,7 +307,7 @@ def finish_sign_in(
         except ServiceError as exc:
             logger.warning("Mailbox sign-in failed: %s", exc)
             outcome = "failed"
-    return RedirectResponse(f"/inbox/accounts?oauth={outcome}", status_code=303)
+    return RedirectResponse(f"/mailbox-sign-in?oauth={outcome}", status_code=303)
 
 
 @router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

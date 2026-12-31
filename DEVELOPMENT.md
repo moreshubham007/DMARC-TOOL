@@ -2727,6 +2727,38 @@ organization lets only its admin approve apps had no way to ask for that approva
   the moved pages with Settings highlighted, the old address shows the 404 page, and the
   card looks right in light and dark. Next.js reported no errors or compile issues.
 
+## Additional: Google and Microsoft sign-in in a popup (2026-12-26)
+
+- **Connect mailbox → Continue to Google / Microsoft**, and **Reconnect** on a Google or
+  Microsoft mailbox, open the provider's sign-in page in a popup centered on the page instead
+  of leaving it. The dialog says "Finish signing in in the Google window" while the popup is
+  open. Once the mailbox connects, the popup closes itself, the dialog closes and the list
+  updates, with the same messages as before.
+- **How the outcome comes back**: the API's callback now sends the browser to a new page,
+  `/mailbox-sign-in?oauth=<outcome>`, which posts the outcome on a `BroadcastChannel` and
+  closes the window. Not through `window.opener`: Google's error pages send
+  `Cross-Origin-Opener-Policy: same-origin`, which cuts it (its other pages, and Microsoft's,
+  send it report-only for now).
+- **Popups blocked**: the whole page goes to the provider as before. `/mailbox-sign-in` can't
+  close a tab the user opened, so it goes on to the Mailboxes page with `?oauth=`.
+- The popup opens before the start request, while the click still allows one: Safari blocks a
+  popup opened after an `await`.
+
+### Verification (2026-12-26)
+
+- Frontend: 187 tests pass (the popup, a blocked popup, the landing page closing or going on);
+  tsc and eslint clean.
+- Backend: the sign-in and tenant isolation tests pass (22) with the new callback target; ruff
+  clean.
+- Browser, with a throwaway admin (deleted afterwards): Continue to Google opened a popup on
+  Google's real sign-in page, and the dialog showed the waiting line. The popup kept its name
+  through Google's pages. Sent through the callback with `access_denied`, it closed itself and
+  the page said "The sign-in was cancelled." with the dialog still open. Opened as a whole
+  page, `/mailbox-sign-in` went on to Mailboxes with the same message. Next.js reported no
+  errors or compile issues.
+- Not checked: a completed Google or Microsoft sign-in (needs a real account), Safari and
+  Firefox.
+
 ## Additional: inbox search covers recipients and file names, typos and best match (2026-12-31)
 
 - **What is searched** (`inbox_messages.search`): also To and Cc names and addresses, and

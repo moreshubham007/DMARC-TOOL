@@ -144,7 +144,7 @@ def _sign_in(
         follow_redirects=False,
     )
     assert back.status_code == 303, back.text
-    return back.headers["location"].removeprefix("/inbox/accounts?oauth="), params
+    return back.headers["location"].removeprefix("/mailbox-sign-in?oauth="), params
 
 
 @pytest.mark.integration
