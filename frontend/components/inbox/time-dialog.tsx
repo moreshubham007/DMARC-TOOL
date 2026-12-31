@@ -3,6 +3,7 @@
 import { ChevronLeft, ChevronRight, Clock } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { cityOf, deviceZone, useTimeZone, ZoneButton, ZoneList } from "@/components/time-zone";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,36 +21,64 @@ const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const HALF_HOURS = Array.from({ length: 48 }, (_, i) => `${String(i >> 1).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
 const ARROWS: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
-/** Tomorrow and Monday at 8:00 in the user's own time; only tomorrow on a Sunday. */
-export function sendTimes(now: Date): [label: string, at: Date][] {
-  const at8 = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 8);
-  const toMonday = (8 - now.getDay()) % 7 || 7;
+/** Tomorrow and Monday at 8:00 in `zone`; only tomorrow on a Sunday. */
+export function sendTimes(now: Date, zone: string): [label: string, at: Date][] {
+  const today = clockIn(zone, now).day;
+  const at8 = (days: number) => momentIn(zone, addDays(today, days), "08:00");
+  const toMonday = (8 - today.getDay()) % 7 || 7;
   const tomorrow: [string, Date] = ["Tomorrow 8:00", at8(1)];
   return toMonday === 1 ? [tomorrow] : [tomorrow, ["Monday 8:00", at8(toMonday)]];
 }
 
 const addDays = (day: Date, days: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
 const addMonths = (day: Date, months: number) => new Date(day.getFullYear(), day.getMonth() + months, 1);
-const timeOf = (at: Date) => at.toTimeString().slice(0, 5);
+
+/** The calendar day and the time on the clocks in `zone` at that moment. */
+function clockIn(zone: string, at: Date): { day: Date; time: string } {
+  // Swedish writes "2027-01-08 14:30".
+  const [date, time] = at.toLocaleString("sv-SE", { timeZone: zone, dateStyle: "short", timeStyle: "short" }).split(" ");
+  const [year, month, day] = date.split("-").map(Number);
+  return { day: new Date(year, month - 1, day), time };
+}
+
+/** The moment the clocks in `zone` show `time` on `day`. A time skipped in spring is an hour later. */
+export function momentIn(zone: string, day: Date, time: string): Date {
+  const [hours, minutes] = time.split(":").map(Number);
+  const asUtc = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes);
+  const offset = (at: number) => {
+    const there = clockIn(zone, new Date(at));
+    const [h, m] = there.time.split(":").map(Number);
+    return Date.UTC(there.day.getFullYear(), there.day.getMonth(), there.day.getDate(), h, m) - at;
+  };
+  const near = asUtc - offset(asUtc);
+  const exact = asUtc - offset(near); // when the clocks change between the two
+  return new Date(clockIn(zone, new Date(exact)).time === time ? exact : Math.max(near, exact));
+}
+
+/** Names the zone where a time could be taken for the device's own. */
+export const zoneNote = (zone: string) => (zone === deviceZone() ? "" : ` in ${cityOf(zone)}`);
+export const dateIn = (zone: string, at: Date) =>
+  at.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: zone }) + zoneNote(zone);
 const longDay = (day: Date) =>
   day.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
-/** A month's calendar and the day's half hours, or any time typed in: all in the user's own time zone. */
+/** A month's calendar and the day's half hours, or any time typed in, in the time zone chosen: the one kept, else the device's, at first. */
 export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (at: Date) => void; onClose: () => void }) {
+  const { kept, home, keep } = useTimeZone();
   const [now] = useState(() => new Date());
-  const [day, setDay] = useState(() => addDays(first, 0));
-  const [time, setTime] = useState(() => timeOf(first)); // empty while it is being typed
-  const [month, setMonth] = useState(() => addMonths(first, 0));
+  const [zone, setZone] = useState(home);
+  const [choosing, setChoosing] = useState(false); // the list of zones is open
+  const [day, setDay] = useState(() => clockIn(zone, first).day);
+  const [time, setTime] = useState(() => clockIn(zone, first).time); // empty while it is being typed
+  const [month, setMonth] = useState(() => addMonths(day, 0));
   const days = useRef<HTMLDivElement>(null);
   const slots = useRef<HTMLDivElement>(null);
 
-  const today = addDays(now, 0);
-  const last = addDays(now, MAX_DAYS);
-  const on = (hhmm: string) => {
-    const [hours, minutes] = hhmm.split(":").map(Number);
-    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes);
-  };
-  const at = time ? on(time) : null;
+  const clock = clockIn(zone, now);
+  const today = clock.day;
+  const last = addDays(today, MAX_DAYS);
+  const at = time ? momentIn(zone, day, time) : null;
+  const here = at && zone !== home ? clockIn(home, at) : null; // the same moment for the user
   const ok = at !== null && at > now;
   const inMonth = Array.from({ length: addDays(addMonths(month, 1), -1).getDate() }, (_, i) => addDays(month, i));
   const allowed = (d: Date) => d >= today && d <= last;
@@ -61,20 +90,25 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
     setMonth(addMonths(to, 0));
   }
 
-  /** Bring the half hour `at` is in to the middle of the list. */
-  function showSlot(at: Date) {
+  /** Bring the half hour that `hhmm` is in to the middle of the list. */
+  function showSlot(hhmm: string) {
     const list = slots.current;
-    const slot = list?.querySelectorAll<HTMLElement>("button")[at.getHours() * 2 + (at.getMinutes() < 30 ? 0 : 1)];
+    const slot = list?.querySelectorAll<HTMLElement>("button")[HALF_HOURS.findLastIndex((slot) => slot <= hhmm)];
     if (list && slot) list.scrollTop = slot.offsetTop - list.clientHeight / 2 + slot.offsetHeight / 2;
   }
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
-        className="sm:max-w-lg"
+        className="max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-lg"
+        onEscapeKeyDown={(e) => {
+          if (!choosing) return;
+          e.preventDefault(); // closes the list of zones only
+          setChoosing(false);
+        }}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
-          showSlot(first); // not midnight
+          showSlot(time); // not midnight
           days.current?.querySelector<HTMLElement>("[tabindex='0']")?.focus();
         }}
       >
@@ -88,12 +122,33 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
         >
           <DialogHeader>
             <DialogTitle>Schedule send</DialogTitle>
-            <DialogDescription>
-              Times are in your time zone, {Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll("_", " ")}.
-            </DialogDescription>
+            <DialogDescription>Choose when it goes out.</DialogDescription>
           </DialogHeader>
-          <div className="flex flex-wrap gap-2">
-            {sendTimes(now).map(([label, preset]) => {
+          <div className="flex items-center gap-3">
+            <span className="text-muted-foreground">Time zone</span>
+            <ZoneButton zone={zone} home={home} open={choosing} onOpen={setChoosing} />
+          </div>
+          <label className={cn("flex items-center gap-2", choosing && "hidden")}>
+            <input
+              type="checkbox"
+              className="accent-primary"
+              checked={kept === zone}
+              onChange={(e) => void keep(e.target.checked ? zone : null)}
+            />
+            Always use this time zone
+          </label>
+          {choosing && (
+            <ZoneList
+              home={home}
+              zone={zone}
+              onPick={(picked) => {
+                setZone(picked);
+                setChoosing(false);
+              }}
+            />
+          )}
+          <div className={cn("flex flex-wrap gap-2", choosing && "hidden")}>
+            {sendTimes(now, zone).map(([label, preset]) => {
               const chosen = at !== null && +at === +preset;
               return (
                 <Button
@@ -104,9 +159,9 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                   className="rounded-full"
                   aria-pressed={chosen}
                   onClick={() => {
-                    choose(preset);
-                    setTime(timeOf(preset));
-                    showSlot(preset);
+                    choose(clockIn(zone, preset).day);
+                    setTime("08:00");
+                    showSlot("08:00");
                   }}
                 >
                   {label}
@@ -114,7 +169,7 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
               );
             })}
           </div>
-          <div className="flex flex-col gap-4 sm:flex-row">
+          <div className={cn("flex flex-col gap-4 sm:flex-row", choosing && "hidden")}>
             <div className="flex-1">
               <div className="mb-2 flex items-center justify-between">
                 <Button
@@ -203,14 +258,14 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
                 ref={slots}
                 role="group"
                 aria-label="Times"
-                className="relative grid max-h-32 grid-cols-4 gap-1 overflow-y-auto sm:max-h-60 sm:grid-cols-1"
+                className="relative grid max-h-24 grid-cols-4 gap-1 overflow-y-auto sm:max-h-60 sm:grid-cols-1"
               >
                 {HALF_HOURS.map((slot) => (
                   <button
                     key={slot}
                     type="button"
                     aria-pressed={slot === time}
-                    disabled={on(slot) <= now}
+                    disabled={day < today || (+day === +today && slot <= clock.time)}
                     onClick={() => setTime(slot)}
                     className={cn(
                       "rounded-md py-1.5 text-center text-sm tabular-nums outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-35",
@@ -228,7 +283,20 @@ export function TimeDialog({ first, onPick, onClose }: { first: Date; onPick: (a
             className={cn("flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm", at && !ok && "text-destructive")}
           >
             <Clock className="size-4 shrink-0" aria-hidden />
-            {at === null ? "Choose a time." : ok ? `${longDay(day)}, ${time}` : "That time has passed. Choose a later one."}
+            {at === null ? (
+              "Choose a time."
+            ) : !ok ? (
+              "That time has passed. Choose a later one."
+            ) : here ? (
+              <span>
+                {longDay(day)}, {time} in {cityOf(zone)}
+                <span className="block text-muted-foreground">
+                  {longDay(here.day)}, {here.time} your time
+                </span>
+              </span>
+            ) : (
+              `${longDay(day)}, ${time}`
+            )}
           </p>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>

@@ -1,14 +1,52 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 
 import { RequireOrg } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
 import { PageHeader } from "@/components/states";
 import { YesNo } from "@/components/status";
+import { useTimeZone, ZoneButton, ZoneList } from "@/components/time-zone";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ROLE_LABELS } from "@/lib/permissions";
+
+function TimeZoneCard() {
+  const { kept, home, keep } = useTimeZone();
+  const [choosing, setChoosing] = useState(false);
+  return (
+    <Card className="max-w-xl">
+      <CardHeader>
+        <CardTitle>Time zone</CardTitle>
+        <CardDescription>
+          Used when you send an email later.{" "}
+          {kept ? "It stays the same on every device." : "It follows this device until you choose one."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <ZoneButton zone={home} home={home} open={choosing} onOpen={setChoosing} />
+          {kept && (
+            <Button variant="ghost" onClick={() => void keep(null)}>
+              Use my device&apos;s
+            </Button>
+          )}
+        </div>
+        {choosing && (
+          <ZoneList
+            home={home}
+            zone={home}
+            onPick={(zone) => {
+              setChoosing(false);
+              void keep(zone);
+            }}
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 function ProfilePage() {
   const { me } = useAuth();
@@ -33,6 +71,7 @@ function ProfilePage() {
           </dl>
         </CardContent>
       </Card>
+      <TimeZoneCard />
       <Card className="max-w-xl">
         <CardHeader>
           <CardTitle>Password</CardTitle>

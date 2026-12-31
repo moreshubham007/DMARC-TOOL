@@ -5,14 +5,14 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { ConfirmButton } from "@/components/confirm-button";
+import { useTimeZone } from "@/components/time-zone";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import type { ApiState } from "@/hooks/use-api";
 import { api, ApiError } from "@/lib/api";
 import type { ScheduledMail } from "@/lib/types";
 
-import { fullDate } from "./reading-pane";
-import { sendTimes, TimeDialog } from "./time-dialog";
+import { dateIn, sendTimes, TimeDialog } from "./time-dialog";
 
 const PROBLEMS: Partial<Record<ScheduledMail["status"], string>> = {
   failed: "Not sent",
@@ -23,6 +23,7 @@ export const hasProblem = (mail: ScheduledMail) => mail.status in PROBLEMS;
 
 /** The user's own mail waiting to go out, and what couldn't. */
 export function ScheduledView({ scheduled, header }: { scheduled: ApiState<ScheduledMail[]>; header: React.ReactNode }) {
+  const { home } = useTimeZone();
   const [moving, setMoving] = useState<ScheduledMail | null>(null);
   const { data, error, reload } = scheduled;
 
@@ -38,7 +39,7 @@ export function ScheduledView({ scheduled, header }: { scheduled: ApiState<Sched
   const sendAt = (mail: ScheduledMail, at: Date | null) =>
     change(
       api(`/inbox/scheduled/${mail.id}`, { method: "PATCH", body: { send_at: at } }),
-      at ? `Scheduled for ${fullDate(at.toISOString())}.` : "Sending now.",
+      at ? `Scheduled for ${dateIn(home, at)}.` : "Sending now.",
     );
 
   return (
@@ -65,7 +66,7 @@ export function ScheduledView({ scheduled, header }: { scheduled: ApiState<Sched
                   ) : (
                     <CalendarClock className="size-4 shrink-0 text-(--metric-blue)" aria-hidden />
                   )}
-                  {PROBLEMS[mail.status] ?? (mail.status === "sending" ? "Sending…" : fullDate(mail.send_at))}
+                  {PROBLEMS[mail.status] ?? (mail.status === "sending" ? "Sending…" : dateIn(home, new Date(mail.send_at)))}
                 </p>
                 {mail.error && <p>{mail.error}</p>}
                 <p className="truncate">
@@ -118,7 +119,7 @@ export function ScheduledView({ scheduled, header }: { scheduled: ApiState<Sched
       )}
       {moving && (
         <TimeDialog
-          first={moving.status === "waiting" ? new Date(moving.send_at) : sendTimes(new Date())[0][1]}
+          first={moving.status === "waiting" ? new Date(moving.send_at) : sendTimes(new Date(), home)[0][1]}
           onPick={(at) => {
             setMoving(null);
             void sendAt(moving, at);

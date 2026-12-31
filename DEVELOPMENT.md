@@ -2790,7 +2790,11 @@ organization lets only its admin approve apps had no way to ask for that approva
 ## Additional: send later and undo send in the master inbox (2026-12-31)
 
 - **Send later**: the arrow next to Send offers tomorrow and Monday at 8:00 or any time up to a
-  year ahead, in the browser's time zone. The mail is checked and built when it is scheduled, and
+  year ahead, in the device's time zone or another one the user picks. "Always use this time
+  zone", or Profile → Time zone, keeps it on the account (`users.time_zone`, migration
+  `3b7e9d2c5a14`, `PATCH /auth/me`); times of scheduled mail then show in it. Other times in the
+  app stay in the device's. The server only
+  gets the moment, in UTC. The mail is checked and built when it is scheduled, and
   kept whole with its attachments in `inbox_scheduled_mail` (migration `1717968b4b03`), 50 per
   member at most. So a reply or forward still goes out if the original is deleted meanwhile.
 - **Sending**: beat runs `send_due_scheduled_mail` every minute, which queues one
@@ -2805,5 +2809,5 @@ organization lets only its admin approve apps had no way to ask for that approva
   text; it does not go back to a draft.
 - **Undo send** is in the browser (`outbox.tsx`): Send holds the mail for 10 seconds, then calls
   `POST /inbox/send`. Leaving the inbox or hiding the tab sends it at once, without Undo.
-- **Deploy**: run the migration, restart the API, workers and beat, and reload nginx: its 30 MB
+- **Deploy**: run the migrations, restart the API, workers and beat, and reload nginx: its 30 MB
   upload limit now covers `/api/v1/inbox/scheduled` too.

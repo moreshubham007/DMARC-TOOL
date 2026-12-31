@@ -36,6 +36,14 @@ class UserOut(BaseModel):
     full_name: str | None
     email_verified: bool
     is_platform_admin: bool
+    time_zone: str | None  # None: the device's
+
+
+class UpdateMeRequest(BaseModel):
+    # Only its form is checked: the browser knows the zones, and works out the times.
+    time_zone: str | None = Field(
+        max_length=64, pattern=r"^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$"
+    )
 
 
 class OrganizationSummary(BaseModel):

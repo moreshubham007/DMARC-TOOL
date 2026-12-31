@@ -43,6 +43,8 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     full_name: Mapped[str | None] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(default=True, server_default=true())
     email_verified_at: Mapped[datetime | None]
+    # An IANA name ("Asia/Kolkata") to schedule mail in; None: their device's.
+    time_zone: Mapped[str | None] = mapped_column(String(64))
     # Platform-wide operator access, crossing every tenant (app/api/deps.py PlatformAdmin).
     # Never settable through the API; only via the operator-only `app.cli` script.
     is_platform_admin: Mapped[bool] = mapped_column(default=False, server_default=false())

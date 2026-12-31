@@ -9,7 +9,7 @@ import { parseRecipients } from "@/components/inbox/address-input";
 import { subjectFor } from "@/components/inbox/composer";
 import { mailActions, moving } from "@/components/inbox/mail-actions";
 import { dateGroup } from "@/components/inbox/message-list";
-import { sendTimes } from "@/components/inbox/time-dialog";
+import { momentIn, sendTimes } from "@/components/inbox/time-dialog";
 import type { MailFolder, Mailbox, MailMessage, MailSummary, Role, ScheduledMail } from "@/lib/types";
 
 import { fakeApi, me, navigation, renderWithAuth, resetNavigation } from "./utils";
@@ -133,7 +133,13 @@ function inboxApi(role: Role = "analyst", opened: MailMessage = message(), mailb
   const server = fakeApi();
   let current = opened;
   const gone = new Set<string>();
-  server.on("GET", "/auth/me", { json: { ...me(role), inbox_unread: 5 } });
+  let zone: string | null = null;
+  const user = () => ({ json: { ...me(role, { time_zone: zone }), inbox_unread: 5 } });
+  server.on("GET", "/auth/me", user);
+  server.on("PATCH", "/auth/me", (body) => {
+    zone = (body as { time_zone: string | null }).time_zone;
+    return user();
+  });
   server.on("GET", "/inbox/accounts", { json: [mailbox] });
   server.on("GET", "/inbox/folders", { json: FOLDERS });
   server.on("GET", "/inbox/messages", () => {
@@ -573,6 +579,10 @@ describe("master inbox", () => {
       return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, h, m);
     };
     const [soon, dayAfter] = [inDays(20, 8), inDays(21, 9, 41)];
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const inTokyo = new Date(
+      `${dayAfter.getFullYear()}-${pad(dayAfter.getMonth() + 1)}-${pad(dayAfter.getDate())}T09:41:00+09:00`,
+    ).toISOString();
     const longDay = (d: Date) => d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     const waiting: ScheduledMail = {
       id: "s1",
@@ -627,7 +637,7 @@ describe("master inbox", () => {
     await user.click(within(second).getByRole("button", { name: "Send now" }));
     await user.click(within(first).getByRole("button", { name: "Change time" }));
     const picker = await screen.findByRole("dialog", { name: "Schedule send" });
-    const chosen = (name: string) => within(picker).getByRole("button", { name });
+    const chosen = (name: string | RegExp) => within(picker).getByRole("button", { name });
     expect(picker).toHaveTextContent(`${longDay(soon)}, 08:00`);
     await waitFor(() => expect(chosen(longDay(soon))).toHaveFocus());
     await user.keyboard("{ArrowRight}"); // the next day, in the next month if need be
@@ -637,23 +647,58 @@ describe("master inbox", () => {
     fireEvent.change(within(picker).getByLabelText("Time"), { target: { value: "" } });
     expect(chosen("Schedule")).toBeDisabled();
     fireEvent.change(within(picker).getByLabelText("Time"), { target: { value: "09:41" } });
+    await user.click(within(picker).getByRole("button", { name: /^Time zone/ }));
+    await user.keyboard("nowhere");
+    expect(picker).toHaveTextContent("No time zone found.");
+    await user.keyboard("{Escape}"); // closes only the list
+    await user.click(chosen(/^Time zone/));
+    await user.keyboard("tokyo{Enter}");
+    expect(picker).toHaveTextContent(`${longDay(dayAfter)}, 09:41 in Tokyo`); // the time stays, in the new zone
+    expect(picker).toHaveTextContent("your time");
+    const zones = () => server.calls.filter((c) => c.path === "/auth/me" && c.method === "PATCH").map((c) => c.body);
+    expect(zones()).toEqual([]); // for this email only, unless it is kept
+    await user.click(within(picker).getByRole("checkbox", { name: "Always use this time zone" }));
+    await waitFor(() => expect(within(picker).getByRole("checkbox", { name: "Always use this time zone" })).toBeChecked());
     await user.click(screen.getByRole("button", { name: "Schedule" }));
+    expect(await screen.findByText(/^Scheduled for .*09:41 in Tokyo\.$/)).toBeInTheDocument();
+    expect(first).toHaveTextContent("in Tokyo"); // times show in the zone kept
+    await user.click(within(first).getByRole("button", { name: "Change time" }));
+    expect(await screen.findByRole("button", { name: "Time zone: Tokyo (Asia)" })).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Always use this time zone" }));
+    expect(zones()).toEqual([{ time_zone: "Asia/Tokyo" }, { time_zone: null }]); // back to the device's
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click(within(first).getByRole("button", { name: "Cancel sending" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(server.calls.filter((c) => /scheduled\/s/.test(c.path)).map((c) => [c.method, c.path, c.body])).toEqual([
         ["PATCH", "/inbox/scheduled/s2", { send_at: null }],
-        ["PATCH", "/inbox/scheduled/s1", { send_at: dayAfter.toISOString() }],
+        ["PATCH", "/inbox/scheduled/s1", { send_at: inTokyo }],
         ["DELETE", "/inbox/scheduled/s1", undefined],
       ]),
     );
   });
 
   it("offers tomorrow and the next Monday at 8:00", () => {
-    const offered = (day: number) => sendTimes(new Date(2027, 0, day, 23)).map(([label, at]) => [label, at.getDate(), at.getHours()]);
+    const offered = (day: number) => sendTimes(new Date(2027, 0, day, 23), Intl.DateTimeFormat().resolvedOptions().timeZone).map(([label, at]) => [label, at.getDate(), at.getHours()]);
     expect(offered(1)).toEqual([["Tomorrow 8:00", 2, 8], ["Monday 8:00", 4, 8]]); // a Friday
     expect(offered(3)).toEqual([["Tomorrow 8:00", 4, 8]]); // a Sunday
     expect(offered(4)).toEqual([["Tomorrow 8:00", 5, 8], ["Monday 8:00", 11, 8]]); // a Monday
+  });
+
+  it("schedules in another time zone, also around its clock changes", () => {
+    const moment = (zone: string, month: number, day: number, time: string) =>
+      momentIn(zone, new Date(2027, month - 1, day), time).toISOString().slice(0, 16);
+    expect(moment("Asia/Kolkata", 1, 8, "14:30")).toBe("2027-01-08T09:00");
+    expect(moment("America/New_York", 1, 8, "08:00")).toBe("2027-01-08T13:00");
+    expect(moment("America/New_York", 7, 8, "08:00")).toBe("2027-07-08T12:00");
+    expect(moment("Pacific/Auckland", 1, 1, "08:00")).toBe("2026-12-31T19:00");
+    // New York's clocks go forward on 14 March at 2:00, and back on 7 November.
+    expect(moment("America/New_York", 3, 14, "01:30")).toBe("2027-03-14T06:30");
+    expect(moment("America/New_York", 3, 14, "03:30")).toBe("2027-03-14T07:30");
+    expect(moment("America/New_York", 3, 14, "02:30")).toBe("2027-03-14T07:30"); // skipped: 3:30
+    expect(moment("America/New_York", 11, 7, "08:00")).toBe("2027-11-07T13:00");
+    expect(moment("Europe/London", 3, 28, "00:30")).toBe("2027-03-28T00:30");
+    expect(moment("Australia/Sydney", 10, 3, "03:30")).toBe("2027-10-02T16:30");
   });
 
   it("doesn't replace another email being written when one is taken back", async () => {

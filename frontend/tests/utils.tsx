@@ -64,6 +64,7 @@ export function me(role: Role = "owner", overrides: Partial<Me["user"]> = {}): M
       full_name: "Olivia Owner",
       email_verified: true,
       is_platform_admin: false,
+      time_zone: null,
       ...overrides,
     },
     organizations: [

@@ -250,3 +250,19 @@ def test_secrets_never_logged(api: ApiHarness, caplog: pytest.LogCaptureFixture)
         stored_tokens = " ".join(t.token_hash for t in db.scalars(select(UserToken)))
     for secret in secrets_seen:
         assert secret not in details and secret not in stored_tokens
+
+
+def test_a_user_keeps_a_time_zone_or_goes_back_to_the_devices(api: ApiHarness) -> None:
+    client = api.signup("owner@acme.example")
+    other = api.signup("other@beta.example", "Beta")
+    url = f"{API}/auth/me"
+    assert client.get(url).json()["user"]["time_zone"] is None
+    for zone in ("America/Argentina/Buenos_Aires", "Etc/GMT+5", "UTC", None, "Asia/Kolkata"):
+        resp = client.patch(url, json={"time_zone": zone})
+        assert resp.status_code == 200 and resp.json()["user"]["time_zone"] == zone
+    for bad in ("<b>", "a/b/c/d", "", "x" * 65):
+        assert client.patch(url, json={"time_zone": bad}).status_code == 422, bad
+    assert client.patch(url, json={}).status_code == 422
+    assert client.get(url).json()["user"]["time_zone"] == "Asia/Kolkata"
+    assert other.get(url).json()["user"]["time_zone"] is None
+    assert api.client().patch(url, json={"time_zone": "UTC"}).status_code == 401

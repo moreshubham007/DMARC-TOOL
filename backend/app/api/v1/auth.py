@@ -18,6 +18,7 @@ from app.schemas.auth import (
     RegisterRequest,
     ResetPasswordRequest,
     TokenRequest,
+    UpdateMeRequest,
     UserOut,
 )
 from app.services import announcement_service, auth_service, inbox_mail_service, org_service
@@ -45,6 +46,7 @@ def _me(db: DbSession, user: User, session: UserSession) -> MeResponse:
             full_name=user.full_name,
             email_verified=user.email_verified_at is not None,
             is_platform_admin=user.is_platform_admin,
+            time_zone=user.time_zone,
         ),
         organizations=[
             OrganizationSummary(slug=org.slug, name=org.name, role=role, status=org.status)
@@ -178,4 +180,11 @@ def reset_password(
 
 @router.get("/me", response_model=MeResponse)
 def me(auth: CurrentAuth, db: DbSession) -> MeResponse:
+    return _me(db, auth.user, auth.session)
+
+
+@router.patch("/me", response_model=MeResponse)
+def update_me(body: UpdateMeRequest, auth: CurrentAuth, db: DbSession) -> MeResponse:
+    auth.user.time_zone = body.time_zone
+    db.commit()
     return _me(db, auth.user, auth.session)

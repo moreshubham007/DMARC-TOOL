@@ -4,6 +4,7 @@ import { ChevronDown, Paperclip, Send, Signature, Trash2, X } from "lucide-react
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useTimeZone } from "@/components/time-zone";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -36,7 +37,7 @@ import { AddressInput, isAddress, type Recipient } from "./address-input";
 import { asWritten, MailEditor, useMailEditor } from "./editor";
 import type { Outgoing } from "./outbox";
 import { fullDate, mailboxName } from "./reading-pane";
-import { sendTimes, TimeDialog } from "./time-dialog";
+import { dateIn, sendTimes, TimeDialog, zoneNote } from "./time-dialog";
 
 export type ComposeMode = "new" | "reply" | "all" | "forward";
 
@@ -115,6 +116,7 @@ export function Composer({
   onSend: (mail: Outgoing) => void;
   onScheduled: () => void;
 }) {
+  const { home } = useTimeZone();
   const key = draftKey(mode, message?.id);
   const [draft] = useState(() => restored?.draft ?? readDraft(key));
   const [initial] = useState(() => {
@@ -263,7 +265,7 @@ export function Composer({
     try {
       await api("/inbox/scheduled", { method: "POST", body: form });
       localStorage.removeItem(key);
-      toast.success(`Scheduled for ${fullDate(at.toISOString())}.`);
+      toast.success(`Scheduled for ${dateIn(home, at)}.`);
       onScheduled();
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not schedule the message.");
@@ -313,7 +315,7 @@ export function Composer({
             <Send aria-hidden />
             {busy ? "Scheduling…" : "Send"}
           </Button>
-          <DropdownMenu onOpenChange={(open) => open && setTimes(sendTimes(new Date()))}>
+          <DropdownMenu onOpenChange={(open) => open && setTimes(sendTimes(new Date(), home))}>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
@@ -330,6 +332,7 @@ export function Composer({
               {times.map(([label, at]) => (
                 <DropdownMenuItem key={label} onSelect={() => void schedule(at)}>
                   {label}
+                  {zoneNote(home)}
                 </DropdownMenuItem>
               ))}
               <DropdownMenuItem onSelect={() => setPicking(true)}>Pick date and time</DropdownMenuItem>
@@ -466,7 +469,7 @@ export function Composer({
       )}
       {picking && (
         <TimeDialog
-          first={sendTimes(new Date())[0][1]}
+          first={sendTimes(new Date(), home)[0][1]}
           onPick={(at) => {
             setPicking(false);
             void schedule(at);

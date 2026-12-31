@@ -26,6 +26,7 @@ export interface Me {
     full_name: string | null;
     email_verified: boolean;
     is_platform_admin: boolean;
+    time_zone: string | null; // the one the user keeps; null: the device's
   };
   organizations: OrganizationSummary[];
   current_organization: string | null;
